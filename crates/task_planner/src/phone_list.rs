@@ -52,14 +52,24 @@ pub fn phone_list(config: &Value, state: &Value, now: DateTime<Utc>) -> Value {
         Arc::new(NoFocus),
         Arc::new(|_settings: &AiSettings| Err(JudgeError::NoApiKey)),
     );
-    let todos: Vec<Value> = planner
-        .open_todos()
-        .into_iter()
+    let open = planner.open_todos();
+    let open_ids: Vec<&str> = open.iter().map(|todo| todo.id.as_str()).collect();
+    let todos: Vec<Value> = open
+        .iter()
         .map(|todo| {
+            // What it still waits for: finished to-dos count as done and are left out.
+            let after: Vec<&str> = todo
+                .after
+                .iter()
+                .map(String::as_str)
+                .filter(|waited| open_ids.contains(waited))
+                .collect();
             json!({
                 "id": todo.id,
                 "title": todo.title,
                 "notes": todo.notes,
+                "constraints": todo.constraints,
+                "after": after,
                 "deadline": todo.deadline,
                 "priority": todo.priority,
                 "estimate_minutes": todo.estimate_minutes,
@@ -94,8 +104,11 @@ mod tests {
         let now = Utc::now();
         let config = json!({
             "todos": [
-                { "id": "milk", "title": "Buy milk", "priority": 2 },
+                { "id": "milk", "title": "Buy milk", "priority": 2,
+                  "constraints": "after work, at the market", "repeat": true,
+                  "after": ["done", "bag"] },
                 { "id": "done", "title": "Already done", "priority": 3 },
+                { "id": "bag", "title": "Find the shopping bag", "priority": 3 },
             ],
             "appointments": [
                 { "id": "past", "title": "Yesterday", "start": now - chrono::Duration::days(1),
@@ -112,8 +125,13 @@ mod tests {
             .iter()
             .map(|todo| todo["title"].as_str().unwrap())
             .collect();
-        assert_eq!(titles, ["Buy milk"]);
+        assert_eq!(titles, ["Buy milk", "Find the shopping bag"]);
         assert_eq!(list["todos"][0]["priority"], 2);
+        // The phone sees the conditions, the repeat and what it still waits for (the owner:
+        // "휴대폰에도 조건, 반복, 먼저 끝낼 일 넣어줘"); a finished to-do is no longer waited for.
+        assert_eq!(list["todos"][0]["constraints"], "after work, at the market");
+        assert_eq!(list["todos"][0]["repeat"], true);
+        assert_eq!(list["todos"][0]["after"], json!(["bag"]));
         let appointments: Vec<&str> = list["appointments"]
             .as_array()
             .unwrap()

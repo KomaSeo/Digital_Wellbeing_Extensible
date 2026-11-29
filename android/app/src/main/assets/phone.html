@@ -57,6 +57,11 @@
     border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px;
   }
   textarea { min-height: 72px; resize: vertical; }
+  label.check { display: flex; align-items: flex-start; gap: 8px; margin: 14px 0 4px; color: var(--text); }
+  label.check input { width: auto; margin-top: 4px; }
+  .hint { color: var(--weak); font-size: 13px; margin: 4px 0 0; }
+  .chip-button { font-size: 14px; padding: 5px 10px; }
+  #after select { margin-top: 8px; }
   .pair #code { font-size: 22px; letter-spacing: 3px; text-transform: uppercase; text-align: center; }
   .inline { display: flex; gap: 8px; }
   .inline > * { flex: 1; min-width: 0; }
@@ -144,6 +149,31 @@ function todayText() {
 }
 
 function todos() { return (data && data.list && data.list.todos) || []; }
+// "묶음 › 묶음 › 제목": where a to-do sits, as the PC's to-do tab names it.
+function placeName(todo) {
+  const names = [todo.title];
+  const seen = new Set([todo.id]);
+  let parent = todo.parent;
+  while (parent && !seen.has(parent)) {
+    seen.add(parent);
+    const group = todos().find((item) => item.id === parent);
+    if (!group) break;
+    names.unshift(group.title);
+    parent = group.parent;
+  }
+  return names.join(" › ");
+}
+// The groups `groupId` sits in, and itself.
+function groupAndAbove(groupId) {
+  const ids = [];
+  let current = groupId;
+  while (current && !ids.includes(current)) {
+    ids.push(current);
+    const group = todos().find((item) => item.id === current);
+    current = group ? group.parent : null;
+  }
+  return ids;
+}
 function todoTitle(todoId) {
   const found = todos().find((todo) => todo.id === todoId);
   return found ? found.title : "(목록에 없는 할 일)";
@@ -329,8 +359,14 @@ function renderTodos() {
       view.open = opened ? null : todo.id; render();
     });
     if (opened) {
+      const waits = (todo.after || []).map((waited) => {
+        const found = todos().find((item) => item.id === waited);
+        return found ? placeName(found) : null;
+      }).filter(Boolean);
       row.append(el("div", { class: "details" }, [
         todo.notes ? el("div", { class: "notes", text: todo.notes }) : null,
+        todo.constraints ? el("div", { class: "meta", text: "조건: " + todo.constraints }) : null,
+        waits.length ? el("div", { class: "meta", text: "먼저 끝낼 일: " + waits.join(", ") }) : null,
         el("div", { class: "buttons" }, [
           el("button", { text: "고치기", onclick: () => openForm({ kind: "edit", todo }) }),
           el("button", { class: "danger", text: "지우기", onclick: () => openForm({ kind: "remove", todo }) }),
@@ -374,6 +410,48 @@ function field(labelText, input) {
   return [el("label", { for: input.id, text: labelText }), input];
 }
 
+// "먼저 끝낼 일": the chosen to-dos as buttons that take them off again, and a list to add
+// one. Never offered: the to-do itself, what is already chosen, and the group it goes in or
+// any group above that (it would wait for itself).
+function afterField(form, todo) {
+  if (!form.after) form.after = (todo.after || []).slice();
+  const box = el("div", { id: "after" });
+  const draw = () => {
+    const parentSelect = document.getElementById("parent");
+    const parentId = parentSelect ? parentSelect.value : (todo.parent || "");
+    const blocked = new Set([todo.id, ...groupAndAbove(parentId)].filter(Boolean));
+    const chips = form.after.map((waited) => {
+      const found = todos().find((item) => item.id === waited);
+      return el("button", {
+        class: "chip-button",
+        text: (found ? placeName(found) : "(목록에 없는 할 일)") + " ×",
+        onclick: () => { form.after = form.after.filter((other) => other !== waited); draw(); },
+      });
+    });
+    const choices = todos().filter((item) => !blocked.has(item.id) && !form.after.includes(item.id));
+    const picker = el("select", { id: "after-pick" }, [el("option", { value: "", text: "+ 고르기" })]
+      .concat(choices.map((item) => el("option", {
+        value: item.id,
+        text: placeName(item) + (item.group ? " (묶음 전체)" : ""),
+      }))));
+    picker.addEventListener("change", () => {
+      if (picker.value) { form.after.push(picker.value); draw(); }
+    });
+    box.replaceChildren(el("div", { class: "buttons" }, chips.length ? chips : [el("span", { class: "weak", text: "없음" })]), picker);
+  };
+  draw();
+  // The group it goes in changes what may come first.
+  setTimeout(() => {
+    const parentSelect = document.getElementById("parent");
+    if (parentSelect) parentSelect.addEventListener("change", draw);
+  });
+  return el("div", {}, [
+    el("label", { text: "먼저 끝낼 일" }),
+    box,
+    el("p", { class: "hint", text: "고른 일이 모두 끝나야 이 일을 받을 수 있습니다. 묶음을 고르면 그 안의 할 일이 모두 끝나야 합니다." }),
+  ]);
+}
+
 function reasonField() {
   const hint = data.strict
     ? "이유 (AI가 보고 승인할지 정합니다)"
@@ -398,12 +476,18 @@ function renderForm() {
     body.append(...field("제목", el("input", { id: "title", value: todo.title || "", maxlength: "200" })));
     body.append(...field("메모", el("textarea", { id: "notes" })));
     body.querySelector("#notes").value = todo.notes || "";
+    body.append(...field("조건 (비우면 AI가 적음)", el("input", { id: "constraints", value: todo.constraints || "", maxlength: "300", placeholder: "언제, 어디서, 무엇이 있어야 할 수 있는지" })));
+    body.append(el("p", { class: "hint", text: "AI가 할 일을 고를 때는 메모 대신 이 칸을 봅니다. 12월 1일 이후, 집에서만, 컴퓨터 필요처럼 언제 할지 정하는 데 필요한 것만 적습니다." }));
     body.append(el("div", { class: "inline" }, [
       el("div", {}, field("마감", el("input", { id: "deadline", type: "date", value: todo.deadline || "" }))),
       el("div", {}, field("중요도", priority)),
     ]));
     body.append(...field("예상 시간 (분, 비우면 AI가 정합니다)", el("input", { id: "estimate", type: "number", min: "1", max: "6000", inputmode: "numeric", value: todo.estimate_minutes || "" })));
     if (groups.length > 0) body.append(...field("묶음", parent));
+    const repeat = el("input", { id: "repeat", type: "checkbox" });
+    repeat.checked = !!todo.repeat;
+    body.append(el("label", { class: "check" }, [repeat, " 반복하는 할 일 (잠자기, 출근 준비, 운동처럼 끝내도 목록에 남음)"]));
+    body.append(afterField(form, todo));
   } else if (form.kind === "remove") {
     body.append(el("p", { text: "\"" + todo.title + "\"을(를) 목록에서 지웁니다." }));
   } else if (form.kind === "add_appointment") {
@@ -445,19 +529,27 @@ function buildChange() {
     const fields = {
       title,
       notes: value("notes"),
+      constraints: value("constraints"),
       deadline: value("deadline") || null,
       priority: Number(value("priority") || 3),
       estimate_minutes: estimate,
+      repeat: document.getElementById("repeat").checked,
     };
+    const after = form.after || [];
     const parent = document.getElementById("parent") ? value("parent") : (todo.parent || "");
     if (form.kind === "add") {
       if (parent) fields.parent = parent;
+      if (after.length) fields.after = after;
       return { change: { kind: "add", todo: fields } };
     }
     // Editing: only what changed (empty fields stay as they are).
     const changed = {};
     if (fields.title !== todo.title) changed.title = fields.title;
     if (fields.notes !== (todo.notes || "")) changed.notes = fields.notes;
+    if (fields.constraints !== (todo.constraints || "")) changed.constraints = fields.constraints;
+    if (fields.repeat !== !!todo.repeat) changed.repeat = fields.repeat;
+    const sameAfter = after.length === (todo.after || []).length && after.every((waited) => (todo.after || []).includes(waited));
+    if (!sameAfter) changed.after = after;
     if (fields.deadline && fields.deadline !== todo.deadline) changed.deadline = fields.deadline;
     if (fields.priority !== todo.priority) changed.priority = fields.priority;
     if (fields.estimate_minutes && fields.estimate_minutes !== todo.estimate_minutes) changed.estimate_minutes = fields.estimate_minutes;
