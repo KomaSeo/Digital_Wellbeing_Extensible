@@ -6,10 +6,11 @@
 //!   gives for it ([`newest_release`], [`sha256_hex`]).
 //! - Installing stops the service, so the blocks would lapse for a few seconds. The service
 //!   therefore hands the install to an **update guard**: a copy of its own program, run from
-//!   the data folder, that closes every app and browser in the users' sessions while the setup
-//!   program runs silently (keeping the owner's data), and until the new service has started
-//!   its agents again. So an update is never a way around the rules, whether the settings are
-//!   protected or not.
+//!   the data folder, that runs the setup program silently (keeping the owner's data). In
+//!   strict mode ([`closes_apps_while_installing`]) it also closes every app and browser in the
+//!   users' sessions until the new service has started its agents again, so an update is never
+//!   a way around the rules; outside strict mode it only installs (the owner: "이 앱을 업데이트
+//!   할 때, 엄격 모드일 때만 앱과 웹사이트를 다 끄고 하도록 해. 엄격 모드 아닐 때는 그냥 하고").
 //! - The service also updates on its own (the owner: "켤때 + 하루 한 번"): a minute and a half
 //!   after it starts (the PC was turned on, so little is open yet) and once a day from 4 o'clock,
 //!   it checks and installs a newer release like the "지금 업데이트" button
@@ -374,6 +375,13 @@ pub fn download_setup(data_directory: &Path, release: &Release) -> Result<PathBu
     Ok(path)
 }
 
+/// Whether the update guard closes every app and browser while it installs: only in strict
+/// mode, where the few seconds without the service must not be a way around the rules. Outside
+/// strict mode the settings can be changed at once anyway, so the update just installs.
+pub fn closes_apps_while_installing(data_directory: &Path) -> bool {
+    machine::settings::is_protected(data_directory)
+}
+
 /// The service's side of a request: check, or download and hand over to `start_guard` (which
 /// starts the update guard with the setup program's path). Runs every few seconds.
 pub fn handle_request(
@@ -621,6 +629,24 @@ mod tests {
         assert_eq!(*started.borrow(), 1);
         // While it installs, the service does not ask again.
         assert!(!request_automatic(&folder, Utc::now()));
+        let _ = fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn an_update_closes_every_app_only_in_strict_mode() {
+        // The owner: "엄격 모드일 때만 앱과 웹사이트를 다 끄고 하도록 해. 엄격 모드 아닐 때는 그냥 하고"
+        let folder =
+            std::env::temp_dir().join(format!("dw_self_update_strict_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        assert!(!closes_apps_while_installing(&folder));
+        machine::settings::protect(
+            &folder,
+            Utc::now(),
+            machine::settings::ProtectionChoice::Permanent,
+        )
+        .unwrap();
+        assert!(closes_apps_while_installing(&folder));
         let _ = fs::remove_dir_all(&folder);
     }
 }

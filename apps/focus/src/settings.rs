@@ -2148,9 +2148,10 @@ impl SettingsTab {
 
     // --- what the service does as administrator ----------------------------------------
 
-    /// This program's own update: check, then install through the update guard (every app
-    /// stays closed while it installs). Open whether the settings are protected or not.
-    fn self_update_ui(&mut self, ui: &mut egui::Ui) {
+    /// This program's own update: check, then install through the update guard (in strict
+    /// mode every app stays closed while it installs). Open whether the settings are protected
+    /// or not.
+    fn self_update_ui(&mut self, ui: &mut egui::Ui, protected: bool) {
         use system_care::self_update::RequestKind;
         crate::style::section(ui, "이 프로그램 업데이트");
         let status = match &self.self_update {
@@ -2166,18 +2167,29 @@ impl SettingsTab {
         ui.small(
             "새 버전은 GitHub의 릴리스 페이지에서 받습니다. 서비스가 PC를 켠 뒤 1분 30초쯤 지나서, \
              그리고 하루 한 번(새벽 4시 이후 PC가 켜져 있는 첫 때) 새 버전을 확인하고, 있으면 저절로 \
-             설치합니다. 아래 버튼으로 언제든 직접 할 수도 있습니다. 설치하는 동안(보통 1분 안) 이 \
-             PC의 모든 앱과 브라우저가 닫히고 Focus 앱도 닫힙니다. 그래서 엄격 모드여도 업데이트로 \
-             규칙을 피할 수는 없습니다. 끝나면 시작 메뉴에서 Focus 앱을 다시 엽니다. 할 일, 설정, \
-             로그인은 그대로 남습니다.",
+             설치합니다. 아래 버튼으로 언제든 직접 할 수도 있습니다. 설치하는 동안(보통 1분 안) \
+             Focus 앱이 닫히고, 끝나면 시작 메뉴에서 다시 엽니다. 할 일, 설정, 로그인은 그대로 \
+             남습니다.",
         );
+        ui.small(if protected {
+            "지금은 엄격 모드이므로, 설치하는 동안 이 PC의 모든 앱과 브라우저도 닫힙니다. 그래서 \
+             업데이트로 규칙을 피할 수는 없습니다."
+        } else {
+            "지금은 엄격 모드가 아니므로, 다른 앱과 브라우저는 닫지 않고 설치합니다. 엄격 모드에서는 \
+             설치하는 동안 모든 앱과 브라우저가 닫힙니다."
+        });
         let busy = status.pending.is_some() || state.busy.is_some();
         if let Some(since) = state.installing_since {
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.label(format!(
-                    "{}부터 업데이트를 설치하고 있습니다. 모든 앱이 잠시 닫힙니다.",
-                    local(since)
+                    "{}부터 업데이트를 설치하고 있습니다.{}",
+                    local(since),
+                    if protected {
+                        " 모든 앱이 잠시 닫힙니다."
+                    } else {
+                        ""
+                    }
                 ));
             });
         } else if busy {
@@ -2198,7 +2210,12 @@ impl SettingsTab {
                     ui.horizontal_wrapped(|ui| {
                         if !self.confirming_install {
                             if ui.button("지금 업데이트").clicked() {
-                                self.confirming_install = true;
+                                // Only strict mode closes every app: ask first there.
+                                if protected {
+                                    self.confirming_install = true;
+                                } else {
+                                    self.request_self_update("install");
+                                }
                             }
                         } else {
                             ui.label("모든 앱과 브라우저가 닫힙니다. 저장하지 않은 것을 먼저 저장하세요.");
@@ -2681,7 +2698,7 @@ impl SettingsTab {
             None => None,
         };
 
-        self.self_update_ui(ui);
+        self.self_update_ui(ui, protected);
         self.confirmations_ui(ui, snapshot, protected);
 
         crate::style::section(ui, "프로그램 업데이트");

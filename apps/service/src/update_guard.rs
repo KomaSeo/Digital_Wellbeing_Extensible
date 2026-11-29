@@ -4,8 +4,10 @@
 //! does not run the setup program itself: it copies its own program into the data folder and
 //! starts that copy as the **update guard** (`self-update-guard <setup program>`), a process of
 //! its own that the stopping service does not take down. The guard
-//! 1. closes every app in the users' sessions (browsers too) but Windows' own programs and the
-//!    always-allowed ones, every half second, like the "lock every app" lockdown;
+//! 1. in strict mode only ([`system_care::self_update::closes_apps_while_installing`]), closes
+//!    every app in the users' sessions (browsers too) but Windows' own programs and the
+//!    always-allowed ones, every half second, like the "lock every app" lockdown; outside
+//!    strict mode the other apps stay open (the owner: "엄격 모드 아닐 때는 그냥 하고");
 //! 2. runs the setup program silently (it keeps the owner's data), with this program's own
 //!    windows closed too: the Focus app (where the update was asked for) and the MCP server
 //!    Claude Desktop runs. The enforcer never closes them, and a program file in use makes
@@ -16,7 +18,8 @@
 //!    keep a file from being replaced. A failed setup is tried again twice, half a minute
 //!    apart. The setup's log goes to `logs\setup.log` (the last try's);
 //! 3. starts the service if the setup left it stopped, waits until the new agents run, and
-//!    only then stops closing apps and records the outcome (`self_update.json`).
+//!    only then stops closing apps (in strict mode) and records the outcome
+//!    (`self_update.json`).
 //!
 //! See `system_care::self_update` for the request and the check.
 
@@ -107,21 +110,33 @@ pub fn run(arguments: &[String]) -> anyhow::Result<()> {
         .and_then(|raw| serde_json::from_str(&raw).ok())
         .unwrap_or_default();
 
-    let enforcer = Arc::new(Enforcer::new(&app_identity::OWN_PROGRAMS));
-    // Only the users' sessions: session 0 holds the services and the setup program itself.
-    enforcer.set_process_filter(Arc::new(|process_id| {
-        machine::session::process_session_id(process_id).is_some_and(|session| session != 0)
-    }));
-    enforcer.register_rule(Arc::new(GuardRule { settings }));
-    let closing = enforcer.start_background(Duration::from_millis(500));
+    // Strict mode only: closing every app keeps the rules in force while the service is down.
+    let strict = system_care::self_update::closes_apps_while_installing(&data_directory);
+    let closing = strict.then(|| {
+        let enforcer = Arc::new(Enforcer::new(&app_identity::OWN_PROGRAMS));
+        // Only the users' sessions: session 0 holds the services and the setup program itself.
+        enforcer.set_process_filter(Arc::new(|process_id| {
+            machine::session::process_session_id(process_id).is_some_and(|session| session != 0)
+        }));
+        enforcer.register_rule(Arc::new(GuardRule { settings }));
+        let worker = enforcer.start_background(Duration::from_millis(500));
+        (enforcer, worker)
+    });
     info!(
-        "update guard: closing every app; running {}",
+        "update guard: {}; running {}",
+        if strict {
+            "strict mode, closing every app"
+        } else {
+            "not in strict mode, other apps stay open"
+        },
         setup.display()
     );
 
     let outcome = run_setup(&setup).and_then(|()| wait_for_the_new_service());
-    enforcer.stop();
-    let _ = closing.join();
+    if let Some((enforcer, worker)) = closing {
+        enforcer.stop();
+        let _ = worker.join();
+    }
     let _ = std::fs::remove_file(&setup);
 
     let to = installed_version().unwrap_or_default();
