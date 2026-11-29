@@ -23,10 +23,10 @@ use crate::focus_link::{FocusLink, WatchedTask};
 use crate::model::{
     occurrence_day, series_id, Appointment, AppointmentInput, Assignment, AssignmentSource,
     AssignmentSpan, ChangeKind, ChangeRecord, DoneRecord, EstimateMiss, Evidence, ExtensionOffer,
-    IdleSpan, MissCause, PlannerConfig, PlannerState, PlannerStatus, ProposalInput, SplitPart,
-    TaskNotes, TaskStep, TimetableEntry, TimetableKind, TodoChange, TodoChangeRecord, TodoItem,
-    TodoListWrite, WaitingItem, WeekPlan, WeekPlanDay, WeekPlanTodo, WhenTimeIsUp,
-    APPOINTMENT_GRACE_MINUTES,
+    IdleSpan, ListedAppointment, MissCause, PlannerConfig, PlannerState, PlannerStatus,
+    ProposalInput, SplitPart, TaskNotes, TaskStep, TimetableEntry, TimetableKind, TodoChange,
+    TodoChangeRecord, TodoItem, TodoListWrite, WaitingItem, WeekPlan, WeekPlanDay, WeekPlanTodo,
+    WhenTimeIsUp, APPOINTMENT_GRACE_MINUTES,
 };
 use crate::outline::Outline;
 use ai_client::JudgeError;
@@ -69,6 +69,8 @@ const APPOINTMENTS_KEPT_FOR: Duration = Duration::days(7);
 /// How many days ahead the occurrences of a repeating appointment are listed (to the user,
 /// to the AI, for the next appointment's start).
 const OCCURRENCE_DAYS_AHEAD: i64 = 7;
+/// How far the to-do tab's list looks for a repeating appointment's next day.
+const LISTED_DAYS_AHEAD: i64 = 366;
 
 /// Responsibility: Report why an assignment or a change request was refused.
 #[derive(Debug, Error)]
@@ -232,6 +234,46 @@ impl TaskPlanner {
             .collect();
         appointments.sort_by_key(|appointment| appointment.start);
         appointments
+    }
+
+    /// Every appointment on the list once ([`ListedAppointment`]), soonest first: a one-time
+    /// appointment until it has ended; a repeating one at its next day that has not ended or
+    /// been skipped, looking up to [`LISTED_DAYS_AHEAD`] days ahead.
+    pub fn appointment_list(&self, now: DateTime<Utc>) -> Vec<ListedAppointment> {
+        let state = self.state.get();
+        let today = now.with_timezone(&Local).date_naive();
+        let mut listed: Vec<ListedAppointment> = self
+            .config
+            .get()
+            .appointments
+            .iter()
+            .filter_map(|appointment| {
+                let occurrences = appointment.occurrences(
+                    today - Duration::days(1),
+                    today + Duration::days(LISTED_DAYS_AHEAD),
+                );
+                let next = occurrences.iter().find(|occurrence| {
+                    runs_until(&state, occurrence) > now
+                        && !state.ended_appointments.contains(&occurrence.id)
+                })?;
+                // Skipped: taken off before it began (one that ended early had begun).
+                let skipped_days = occurrences
+                    .iter()
+                    .filter(|occurrence| {
+                        occurrence.start > now
+                            && occurrence.start < next.start
+                            && state.ended_appointments.contains(&occurrence.id)
+                    })
+                    .filter_map(|occurrence| occurrence_day(&occurrence.id))
+                    .collect();
+                Some(ListedAppointment {
+                    next: next.clone(),
+                    skipped_days,
+                })
+            })
+            .collect();
+        listed.sort_by_key(|listed| listed.next.start);
+        listed
     }
 
     /// The appointments on the list as they take place from yesterday to
@@ -507,6 +549,7 @@ impl TaskPlanner {
             estimate_accuracy: crate::time::estimate_accuracy(&state.done).0,
             group_accuracy: crate::time::estimate_accuracy(&state.done).1,
             appointments: self.appointments(now),
+            appointment_list: self.appointment_list(now),
             waiting: state.waiting.clone(),
             cheat: self.cheat_view(&state, now),
             open_todos,

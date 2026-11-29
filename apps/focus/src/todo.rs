@@ -1959,15 +1959,11 @@ impl FocusApp {
     /// needs no AI.
     fn appointments_ui(&mut self, ui: &mut egui::Ui, planner: &PlannerStatus) {
         let idle = !self.pending.load(Ordering::SeqCst);
-        // A repeating appointment shows once, at its next day.
-        let mut shown_series = std::collections::BTreeSet::new();
-        let appointments: Vec<&task_planner::Appointment> = planner
-            .appointments
-            .iter()
-            .filter(|appointment| {
-                shown_series.insert(task_planner::series_id(&appointment.id).to_string())
-            })
-            .collect();
+        // Every appointment on the list once; a repeating one at its next day that was not
+        // skipped, even when that is more than a week off.
+        let listed = &planner.appointment_list;
+        let appointments: Vec<&task_planner::Appointment> =
+            listed.iter().map(|listed| &listed.next).collect();
         crate::style::section(ui, format!("약속 ({})", appointments.len()));
         ui.small(
             "약속은 시간이 정해진 일(만남, 수업, 병원)입니다. 약속 시간이 되면 하던 일 대신 약속이 \
@@ -1995,6 +1991,25 @@ impl FocusApp {
                 }
                 if !appointment.notes.is_empty() {
                     ui.small(&appointment.notes);
+                }
+                let skipped: Vec<String> = listed
+                    .iter()
+                    .find(|listed| listed.next.id == appointment.id)
+                    .map(|listed| {
+                        listed
+                            .skipped_days
+                            .iter()
+                            .map(|day| {
+                                let weekday = ["월", "화", "수", "목", "금", "토", "일"]
+                                    [chrono::Datelike::weekday(day).num_days_from_monday()
+                                        as usize];
+                                format!("{} ({weekday})", day.format("%m-%d"))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if !skipped.is_empty() {
+                    ui.colored_label(YELLOW, format!("{}은 이번만 뺐습니다", skipped.join(", ")));
                 }
                 if ui
                     .add_enabled(idle, egui::Button::new("고치기").small())

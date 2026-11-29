@@ -3864,3 +3864,55 @@ fn the_same_rules_run_once_and_a_stop_ends_an_automatic_run() {
         .contains("멈췄습니다"));
     assert!(!view.running);
 }
+
+#[test]
+fn skipping_the_only_day_of_a_weekly_appointment_keeps_it_on_the_list() {
+    // The owner: "이번만 뺴기를 눌렀을 때 아예 안 보여버리는데?"
+    let fixture = harness(true, &["a"]);
+    let now = Utc::now();
+    // Tomorrow: the planner's coming week then holds only this one day of it.
+    let start = now + chrono::Duration::days(1) + chrono::Duration::hours(2);
+    let weekday = chrono::Datelike::weekday(&start.with_timezone(&chrono::Local))
+        .num_days_from_monday() as u8;
+    let weekly = match appointment_change("lesson", start, 60, None) {
+        TodoChange::AddAppointment { mut appointment } => {
+            appointment.repeat_weekdays = vec![weekday];
+            TodoChange::AddAppointment { appointment }
+        }
+        _ => unreachable!(),
+    };
+    add_appointment(&fixture, now, weekly).unwrap();
+    let listed = fixture.planner.appointment_list(now);
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].next.start, start);
+    assert!(listed[0].skipped_days.is_empty());
+
+    // "이번만 빼기" on this week's day.
+    let this_week = listed[0].next.id.clone();
+    let record = fixture
+        .planner
+        .review_todo_change(
+            now,
+            TodoChange::RemoveAppointment {
+                appointment_id: this_week.clone(),
+            },
+            "",
+            "to-do tab",
+        )
+        .unwrap();
+    assert!(record.approved);
+    // The planner's coming week has no day of it left ...
+    assert!(fixture
+        .planner
+        .appointments(now)
+        .iter()
+        .all(|appointment| series_id(&appointment.id) != series_id(&this_week)));
+    // ... but the to-do tab's list still shows it, at next week's day, with the skipped day.
+    let listed = fixture.planner.status().appointment_list;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].next.start, start + chrono::Duration::days(7));
+    assert_eq!(
+        listed[0].skipped_days,
+        [start.with_timezone(&chrono::Local).date_naive()]
+    );
+}

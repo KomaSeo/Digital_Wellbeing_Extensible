@@ -197,6 +197,19 @@ impl Appointment {
     }
 }
 
+/// Responsibility: Show one appointment of the list in the to-do tab: a repeating one at its
+/// next day that was not skipped, however far off, so skipping the only day of the coming week
+/// ("이번만 빼기") does not take the whole appointment off the screen (the owner: "이번만
+/// 뺴기를 눌렀을 때 아예 안 보여버리는데?").
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ListedAppointment {
+    /// The next time it takes place (an occurrence's id for a repeating one).
+    pub next: Appointment,
+    /// The days skipped with "이번만 빼기" before `next`, soonest first.
+    #[serde(default)]
+    pub skipped_days: Vec<NaiveDate>,
+}
+
 /// How long an appointment goes on past its planned end: meetings with other people run
 /// late, and cutting them off at the minute would hurt.
 pub const APPOINTMENT_GRACE_MINUTES: i64 = 30;
@@ -1171,6 +1184,9 @@ pub struct PlannerStatus {
     /// Appointments that have not ended, soonest first.
     #[serde(default)]
     pub appointments: Vec<Appointment>,
+    /// Every appointment on the list once, for the to-do tab's list ([`ListedAppointment`]).
+    #[serde(default)]
+    pub appointment_list: Vec<ListedAppointment>,
     /// An appointment that just ended (within the last half hour) and may be extended.
     #[serde(default)]
     pub extension_offer: Option<ExtensionOffer>,
