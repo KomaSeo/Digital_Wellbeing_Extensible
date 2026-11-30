@@ -7,7 +7,7 @@ authors.workspace = true
 
 [dependencies]
 json_store = { workspace = true }
-web_client = { workspace = true }
+https_certificate = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

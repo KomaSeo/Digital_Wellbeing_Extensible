@@ -302,7 +302,7 @@ pub fn newest_release(releases: &Value, current: &str) -> Option<Release> {
 /// `DW_GITHUB_TOKEN` (CI only) lifts GitHub's limit for requests without a login, which
 /// shared CI machines reach; a PC asks a few times a day at most and needs none.
 pub fn fetch_releases() -> Result<Value, String> {
-    let agent = web_client::agent_builder()
+    let agent = https_certificate::agent_builder()
         .timeout(std::time::Duration::from_secs(60))
         .build();
     let mut request = agent
@@ -344,7 +344,7 @@ pub fn download_setup(data_directory: &Path, release: &Release) -> Result<PathBu
     }
     let mut bytes = Vec::new();
     use std::io::Read;
-    web_client::agent_builder()
+    https_certificate::agent_builder()
         .timeout(std::time::Duration::from_secs(600))
         .build()
         .get(&release.setup_url)

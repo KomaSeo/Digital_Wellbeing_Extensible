@@ -172,6 +172,7 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "chrono",
+ "https_certificate",
  "json_store",
  "parking_lot",
  "serde",
@@ -179,7 +180,6 @@ dependencies = [
  "thiserror 2.0.19",
  "tracing",
  "ureq",
- "web_client",
 ]
 
 [[package]]
@@ -2084,6 +2084,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c49c37c09c17a53d937dfbb742eb3a961d65a994e6bcdcf37e7399d0cc8ab5e"
 dependencies = [
  "digest",
+]
+
+[[package]]
+name = "https_certificate"
+version = "0.1.0"
+dependencies = [
+ "rustls",
+ "rustls-native-certs",
+ "tracing",
+ "ureq",
+ "webpki-roots 1.0.11",
 ]
 
 [[package]]
@@ -4370,6 +4381,7 @@ dependencies = [
  "chacha20poly1305",
  "chrono",
  "getrandom 0.2.17",
+ "https_certificate",
  "opaque-ke",
  "parking_lot",
  "rand_core 0.6.4",
@@ -4379,7 +4391,6 @@ dependencies = [
  "thiserror 2.0.19",
  "tracing",
  "ureq",
- "web_client",
  "windows-sys 0.59.0",
 ]
 
@@ -4427,6 +4438,7 @@ version = "0.1.0"
 dependencies = [
  "ai_focus_rule",
  "chrono",
+ "https_certificate",
  "machine",
  "serde",
  "serde_json",
@@ -4434,7 +4446,6 @@ dependencies = [
  "sha2",
  "tracing",
  "ureq",
- "web_client",
  "windows-sys 0.59.0",
 ]
 
@@ -5110,17 +5121,6 @@ checksum = "5a6580f308b1fad9207618087a65c04e7a10bc77e02c8e84e9b00dd4b12fa0bb"
 dependencies = [
  "js-sys",
  "wasm-bindgen",
-]
-
-[[package]]
-name = "web_client"
-version = "0.1.0"
-dependencies = [
- "rustls",
- "rustls-native-certs",
- "tracing",
- "ureq",
- "webpki-roots 1.0.11",
 ]
 
 [[package]]

@@ -14,7 +14,7 @@ members = [
     "crates/task_planner",
     "crates/machine",
     "crates/sync",
-    "crates/web_client",
+    "crates/https_certificate",
     "apps/service",
     "apps/focus",
     "apps/mcp",
@@ -53,7 +53,7 @@ ai_focus_rule = { path = "crates/ai_focus_rule" }
 machine = { path = "crates/machine" }
 task_planner = { path = "crates/task_planner" }
 sync = { path = "crates/sync" }
-web_client = { path = "crates/web_client" }
+https_certificate = { path = "crates/https_certificate" }
 
 # Password hashing (sync logins) is slow unoptimized; tests check passwords.
 [profile.dev.package.sha2]
