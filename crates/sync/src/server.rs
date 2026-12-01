@@ -783,9 +783,14 @@ impl SyncServer {
             .to_string();
         if version_order(&request.app_version) < version_order(&newest) {
             return Err(format!(
-                "이 PC의 프로그램(버전 {})이 다른 PC(버전 {newest})보다 오래되어 동기화를 멈췄습니다. \
+                "이 PC의 프로그램(버전 {})이 다른 PC(버전 {newest}){} \
                  이 PC를 {newest}로 업데이트하면 다시 동기화합니다",
-                if request.app_version.is_empty() { "알 수 없음" } else { &request.app_version }
+                if request.app_version.is_empty() {
+                    "알 수 없음"
+                } else {
+                    &request.app_version
+                },
+                format_args!("{}.", crate::protocol::OUTDATED_REFUSAL)
             ));
         }
         let outdated_devices: Vec<(String, String)> = devices

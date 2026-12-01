@@ -168,6 +168,22 @@ pub fn automatic_due(
     at_start || daily
 }
 
+/// Is an update due because the sync server refused this PC for running an older version than
+/// another PC (`behind`)? Then the service updates at once instead of waiting for the next day,
+/// but, like [`automatic_due`], not before [`AFTER_START`] and not within an hour of the last
+/// try: a release that cannot be installed is tried once an hour, not every few seconds.
+pub fn behind_due(
+    behind: bool,
+    last_automatic: Option<DateTime<Utc>>,
+    since_start: std::time::Duration,
+    now: DateTime<Utc>,
+) -> bool {
+    behind
+        && since_start >= AFTER_START
+        && last_automatic
+            .is_none_or(|last| now - last >= chrono::Duration::minutes(AUTOMATIC_GAP_MINUTES))
+}
+
 /// The service asks itself for an automatic update (unless a request waits or an update
 /// runs). Returns whether it did.
 pub fn request_automatic(data_directory: &Path, now: DateTime<Utc>) -> bool {
@@ -545,6 +561,34 @@ mod tests {
         handle_request(&folder, &|| Err("offline".into()), &download, &start_guard);
         assert_eq!(read_state(&folder).error, "offline");
         let _ = fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_pc_behind_another_updates_at_once_but_at_most_once_an_hour() {
+        // The owner: "다른 PC 보다 버전이 낮으면 그냥 자동으로 업데이트를 하게 만들면 되잖아"
+        let now = Utc::now();
+        let running = AFTER_START * 10;
+        assert!(behind_due(true, None, running, now));
+        assert!(behind_due(
+            true,
+            Some(now - chrono::Duration::minutes(61)),
+            running,
+            now
+        ));
+        // Not when nothing is newer, not right after the service starts, not twice an hour.
+        assert!(!behind_due(false, None, running, now));
+        assert!(!behind_due(
+            true,
+            None,
+            std::time::Duration::from_secs(10),
+            now
+        ));
+        assert!(!behind_due(
+            true,
+            Some(now - chrono::Duration::minutes(5)),
+            running,
+            now
+        ));
     }
 
     #[test]

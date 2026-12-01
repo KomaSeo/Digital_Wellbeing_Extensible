@@ -489,6 +489,13 @@ fn a_device_with_an_older_version_stops_syncing_until_it_is_updated() {
     )
     .unwrap_err();
     assert!(refused.contains("0.1.0-rc.31"), "{refused}");
+    // The PC knows it from the words, as its HTTP client hands them on, and updates itself.
+    assert!(sync::protocol::refused_as_outdated(&format!(
+        "the server refused (403): {refused}"
+    )));
+    assert!(!sync::protocol::refused_as_outdated(
+        "could not reach the server: timed out"
+    ));
     // Updated: it syncs again, and nobody is behind.
     let answer = send_raw(
         &server,

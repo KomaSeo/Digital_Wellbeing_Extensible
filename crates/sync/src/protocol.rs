@@ -1,6 +1,16 @@
 //! Responsibility: Define what a device and the server say to each other in one sync round
 //! (the plaintext inside an [`crate::envelope::Envelope`]).
 
+/// The words of the server's refusal of a PC whose program is older than another PC's
+/// (the same since rc.76, so a PC recognises it from older servers too).
+pub const OUTDATED_REFUSAL: &str = "보다 오래되어 동기화를 멈췄습니다";
+
+/// The server refused this PC because another PC runs a newer version: the PC updates
+/// itself (the owner: "다른 PC 보다 버전이 낮으면 그냥 자동으로 업데이트를 하게 만들면 되잖아").
+pub fn refused_as_outdated(error: &str) -> bool {
+    error.contains(OUTDATED_REFUSAL)
+}
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

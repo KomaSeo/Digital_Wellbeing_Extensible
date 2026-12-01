@@ -186,6 +186,10 @@ pub struct SyncStatus {
     pub refused: Vec<String>,
     /// Other PCs on an older version (they wait for an update): "<device> (<version>)".
     pub outdated_devices: Vec<String>,
+    /// The server refused this PC because another PC runs a newer version: the service
+    /// installs the update by itself ([`sync::protocol::refused_as_outdated`]).
+    #[serde(default)]
+    pub behind: bool,
     /// Every paired device: (id, name), as the server last told.
     pub devices: Vec<(String, String)>,
     /// The account this PC logged in with; none when it was paired with a code (then it does
@@ -273,6 +277,8 @@ pub fn sync_status(data_directory: &std::path::Path) -> Option<SyncStatus> {
             .ok()
             .flatten(),
         last_error: text(&state["last_error"]),
+        behind: text(&state["last_error"])
+            .is_some_and(|error| sync::protocol::refused_as_outdated(&error)),
         refused: state["refused"]
             .as_array()
             .map(|refusals| {

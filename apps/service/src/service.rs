@@ -224,14 +224,32 @@ fn care_loop(job: CareJob) {
             CareJob::SelfUpdate => {
                 use system_care::self_update;
                 let since_start = started.elapsed();
-                if self_update::automatic_due(
-                    self_update::read_state(&data_directory).last_automatic,
+                let last_automatic = self_update::read_state(&data_directory).last_automatic;
+                // The sync server refused this PC: another PC runs a newer version.
+                let behind = sync::client::SyncState::load(&data_directory)
+                    .last_error
+                    .as_deref()
+                    .is_some_and(sync::protocol::refused_as_outdated);
+                let due = self_update::automatic_due(
+                    last_automatic,
                     since_start,
                     checked_since_start,
                     chrono::Local::now(),
-                ) && self_update::request_automatic(&data_directory, chrono::Utc::now())
+                );
+                let behind_due = self_update::behind_due(
+                    behind,
+                    last_automatic,
+                    since_start,
+                    chrono::Utc::now(),
+                );
+                if (due || behind_due)
+                    && self_update::request_automatic(&data_directory, chrono::Utc::now())
                 {
-                    info!("automatic self-update check");
+                    if behind_due && !due {
+                        info!("self-update: another PC runs a newer version; updating now");
+                    } else {
+                        info!("automatic self-update check");
+                    }
                 }
                 if since_start >= self_update::AFTER_START {
                     checked_since_start = true;
