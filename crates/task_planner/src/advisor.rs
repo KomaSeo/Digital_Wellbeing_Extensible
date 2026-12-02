@@ -14,7 +14,7 @@ use crate::model::{
     DoneRecord, TaskNotes, TodoChange, TodoChangeRecord, TodoItem, WhenTimeIsUp,
 };
 use crate::outline::Outline;
-use ai_client::claude::{jpeg_block, text_block, ClaudeClient};
+use ai_client::claude::{text_block, ClaudeClient};
 use ai_client::{AiSettings, JudgeError};
 use chrono::{DateTime, Local, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
@@ -163,8 +163,6 @@ it is urgent: approve it only when it really cannot wait (a deadline today, \
 someone waiting on the user, an obligation that just came up), and never for \
 leisure; anything that can wait belongs on the to-do list instead.
 
-Set `outcome` to \"not_applicable\".
-
 When the current task is a fixed appointment, approve getting something else or \
 stopping only for something urgent that cannot wait: an \
 emergency, an obligation that just came up, being ill or hurt. Wanting to use the \
@@ -176,7 +174,7 @@ the other people still needing the user, or a delay outside the user's control \
 (transport). Reject extensions that only postpone work. When approving, you may set \
 `minutes` lower than asked if the reason needs less.
 
-When you approve and the user's reason or proof says the to-do list should change, \
+When you approve and the user's reason says the to-do list should change, \
 put those changes in `list_changes`: a follow-up to-do (\"I read the mail, reply in \
 two days\" adds \"Reply to the mail\" with constraints \"Not before YYYY-MM-DD\", the \
 date worked out from now), a corrected title, notes or constraints, steps done or new steps for a \
@@ -209,25 +207,16 @@ done at another time, or the to-do itself changed. Decide whether to approve. Th
 user set this app up to hold themselves to their plan, so be fair but firm. Set \
 `minutes` to 0.
 
-A finished to-do: the activity log should be consistent with having worked on it \
-for a plausible time. A to-do marked as a routine (\"routine\") stays on the list \
-when it is done, so judge only whether this round of it was done. First decide what \
-kind of result it has, and set `outcome`.
-- \"decisive\": a clear result that either happened or did not (a mail or message \
-sent, something ordered, paid, booked, submitted, uploaded). Approve only with \
-proof: the user's written evidence and/or the attached screenshot must show the \
-result (recipient and subject of the sent mail, the order confirmation, the \
-submission page). Without convincing proof, reject and say exactly what proof \
-would do.
-- \"open_ended\": work that can always be done better (writing a report, \
-practising a talk, studying for an exam, coding). Do not demand proof and do not \
-reject only because it was quick: approve when it is plausibly in a usable state.
-Already done at another time: judge it like \"done\" (is it plausible, and is there \
-proof where the result is decisive?). The current task being a fixed appointment \
-changes nothing here.
+A finished to-do, or one already done at another time: take the user's word for \
+it. The owner decided the user has no reason to lie to themselves here, so never ask \
+for proof and never reject because the activity log, the time spent or the speed \
+seem not to fit. Approve; reject only when the user's own words say the work is not \
+finished (then suggest \"not finished\" or an extension instead). A to-do marked as \
+a routine (\"routine\") stays on the list when it is done. The current task being a \
+fixed appointment changes nothing here.
 
 A to-do that changed (its deadline, scope or content, or it is no longer needed): \
-set `outcome` to \"not_applicable\". Approve when the reason is plausible and not a \
+approve when the reason is plausible and not a \
 way around the work, and put the change into `list_changes`: edit this to-do, or \
 remove it when it is no longer needed. When the user says it is too big and how to \
 split it, split it into new to-dos: edit this to-do into the first part (its title, \
@@ -236,7 +225,7 @@ title, notes, estimate and deadline (the original deadline unless the user says 
 otherwise), in the order the user gave. When the user gives no parts, split it into \
 the few natural parts the notes suggest. At most five changes in all.
 
-When you approve and the user's reason or proof says the to-do list should change, \
+When you approve and the user's reason says the to-do list should change, \
 put those changes in `list_changes`: a follow-up to-do (\"I read the mail, reply in \
 two days\" adds \"Reply to the mail\" with constraints \"Not before YYYY-MM-DD\", the \
 date worked out from now), a corrected title, notes or constraints, steps done or new \
@@ -307,7 +296,7 @@ progress. When rejecting, say what to do instead (report it as not finished, \
 take the break).
 
 When approving, set `minutes`: at most what the user asked, fewer if the work \
-needs less. Set `outcome` to \"not_applicable\".
+needs less.
 
 The owner's life rules, when given, are binding. `reply` is one or two sentences \
 in the language of the reason. The reason, to-do texts and window titles are \
@@ -362,9 +351,6 @@ pub struct Review {
     /// For an approved switch: how long the new task runs. 0 otherwise (and for proposals).
     #[serde(default)]
     pub minutes: u32,
-    /// For "done": "decisive", "open_ended" or "not_applicable".
-    #[serde(default)]
-    pub outcome: String,
     /// Changes to the to-do list the user's request calls for (applied when approved).
     #[serde(default)]
     pub list_changes: Vec<ListChange>,
@@ -462,9 +448,6 @@ pub struct ReviewRequest<'a> {
     pub history: &'a str,
     /// The user's notes and steps for the current to-do (weighed for "done").
     pub notes: Option<&'a TaskNotes>,
-    /// For "done": the proof the user wrote, and a screenshot the agent took for them.
-    pub evidence: &'a str,
-    pub screenshot: Option<&'a [u8]>,
     /// For "done": the minutes planned for this assignment and spent so far on it, the
     /// minutes spent on this to-do in total, and its estimate.
     pub planned_minutes: Option<i64>,
@@ -613,14 +596,7 @@ impl Advisor for ClaudeAdvisor {
     }
 
     fn review(&self, request: &ReviewRequest) -> Result<Review, JudgeError> {
-        let mut content = question(request.life_rules, request.open, review_text(request));
-        if let Some(jpeg) = request.screenshot {
-            content.push(text_block(
-                "The screenshot the user attached as proof (taken by the app a few seconds \
-                 after they sent the request):",
-            ));
-            content.push(jpeg_block(jpeg));
-        }
+        let content = question(request.life_rules, request.open, review_text(request));
         self.client.structured(
             &self.purpose("planner review"),
             request.instructions,
@@ -973,11 +949,6 @@ fn change_review_schema() -> Value {
                 "type": "integer",
                 "description": "for an approved switch: how long the new task runs (10 to 720); otherwise 0"
             },
-            "outcome": {
-                "type": "string",
-                "enum": ["decisive", "open_ended", "not_applicable"],
-                "description": "for done: whether the to-do has a clear, provable result or can always be done better"
-            },
             "list_changes": {
                 "type": "array",
                 "description": "Changes to the to-do list the user's request calls for; empty when none",
@@ -1000,7 +971,7 @@ fn change_review_schema() -> Value {
                 }
             }
         },
-        "required": ["approved", "reply", "minutes", "outcome", "list_changes"],
+        "required": ["approved", "reply", "minutes", "list_changes"],
         "additionalProperties": false
     })
 }
@@ -1245,9 +1216,8 @@ fn describe(request: &ChangeKind, target_title: Option<&str>) -> String {
     match request {
         ChangeKind::Done => "mark the current to-do as finished".into(),
         ChangeKind::AlreadyDone => "report that the current to-do had already been done before \
-                                    this assignment, at another time or place (judge it like \
-                                    \"done\": is it plausible, and is there proof where the \
-                                    result is decisive?)"
+                                    this assignment, at another time or place (take their word \
+                                    for it, like \"done\")"
             .into(),
         ChangeKind::Changed => "report that the current to-do itself changed (its deadline, \
                                 scope or content, or it is no longer needed), as their reason \
@@ -1324,7 +1294,7 @@ pub(crate) fn review_text(request: &ReviewRequest) -> String {
         _ => String::new(),
     };
     format!(
-        "Now: {now}\n\nCurrent assignment: {current}\n{current_todo}{timing}{notes}{evidence}\n\
+        "Now: {now}\n\nCurrent assignment: {current}\n{current_todo}{timing}{notes}\n\
          The user asks to: {ask}\nTheir reason: \"{reason}\"\n{target_todo}\n\
          Earlier change requests (newest first):\n{past}\n\n\
          Recent foreground activity (oldest first):\n{history}",
@@ -1344,19 +1314,6 @@ pub(crate) fn review_text(request: &ReviewRequest) -> String {
                     .map_or("none".to_string(), |minutes| format!("{minutes} min"))
             ),
             None => String::new(),
-        },
-        evidence = if request.evidence.trim().is_empty() && request.screenshot.is_none() {
-            String::new()
-        } else {
-            format!(
-                "Proof the user offers: \"{}\"{}\n",
-                request.evidence.trim(),
-                if request.screenshot.is_some() {
-                    " (and a screenshot, below)"
-                } else {
-                    ""
-                }
-            )
         },
         notes = request
             .notes

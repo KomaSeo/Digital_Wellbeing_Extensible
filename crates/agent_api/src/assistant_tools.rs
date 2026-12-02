@@ -115,8 +115,7 @@ pub fn tools() -> Value {
                 "properties": {
                     "change": { "type": "string", "enum": ["done", "already_done", "changed", "not_finished", "extend", "repick", "end"] },
                     "minutes": { "type": "integer", "minimum": 5, "maximum": 240, "description": "For extend: how many more minutes the user asks for" },
-                    "reason": { "type": "string", "description": "The user's reason, in their words" },
-                    "evidence": { "type": "string", "description": "For done: proof of the result in the user's words (what was sent, to whom, an order number). The app's AI asks for proof when the result is a fact like a sent mail or an order; work that can always be improved (a report, practice) is accepted and the planned time left comes back later as an \"Improve: ...\" to-do." }
+                    "reason": { "type": "string", "description": "The user's reason, in their words" }
                 },
                 "required": ["change", "reason"]
             }
@@ -350,7 +349,6 @@ pub fn call_tool(name: &str, arguments: &Value, agent: Agent, via: &str) -> Resu
                 json!({
                     "request": request,
                     "reason": reason,
-                    "evidence": arguments["evidence"].as_str().unwrap_or_default(),
                 }),
             )?;
             let decision = status

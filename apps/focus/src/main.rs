@@ -162,10 +162,6 @@ struct FocusApp {
     // planner mode
     choice: ChangeChoice,
     reason: String,
-    /// Proof that a finished to-do is really done, sent with "I finished it".
-    evidence: String,
-    /// Take a screenshot as proof a few seconds after sending "I finished it".
-    proof_screenshot: bool,
     /// When the last change request was sent, until its answer (or error) has come.
     change_sent_at: Option<chrono::DateTime<chrono::Utc>>,
     /// Minutes asked for with "연장하기".
@@ -266,8 +262,6 @@ impl FocusApp {
             pending: Arc::new(AtomicBool::new(false)),
             choice: ChangeChoice::Done,
             reason: String::new(),
-            evidence: String::new(),
-            proof_screenshot: false,
             change_sent_at: None,
             extend_minutes: 30,
             seen_time_up: None,

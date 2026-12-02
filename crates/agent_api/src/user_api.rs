@@ -74,8 +74,8 @@ use std::thread;
 use std::time::Duration;
 use std::time::Instant;
 use task_planner::{
-    ChangeKind, ChangeRecord, Evidence, PlannerStatus, ProposalInput, ProposalRecord, TaskNotes,
-    TaskPlanner, TodoChange, TodoChangeRecord, TodoListWrite,
+    ChangeKind, ChangeRecord, PlannerStatus, ProposalInput, ProposalRecord, TaskNotes, TaskPlanner,
+    TodoChange, TodoChangeRecord, TodoListWrite,
 };
 
 /// Re-exported so clients need not depend on the rule crates.
@@ -966,43 +966,21 @@ pub fn dispatch(api: &AgentApi, method: &str, params: &Value) -> Result<Value, S
                 .map_err(|error| format!("params.request: {error}"))?;
             let reason = params["reason"].as_str().unwrap_or_default();
             // Outside strict mode a done report needs no AI (the owner's request), so no
-            // reason and no proof either.
+            // reason either. No report takes proof (the owner: "증거 시스템이 없어도 될 거
+            // 같아. 사용자가 거짓말을 할 동기가 딱히 없다").
             if matches!(request, ChangeKind::Done | ChangeKind::AlreadyDone)
                 && !machine::settings::is_protected(&data_directory)
             {
-                let evidence = Evidence {
-                    text: params["evidence"].as_str().unwrap_or_default().to_string(),
-                    screenshot_jpeg: None,
-                };
                 let record = planner
-                    .report_without_review(Utc::now(), request, reason, evidence)
+                    .report_without_review(Utc::now(), request, reason)
                     .map_err(|error| error.to_string())?;
                 last_decision = Some(record);
                 let mut status = status(api);
                 status.last_decision = last_decision;
                 return serde_json::to_value(status).map_err(|error| error.to_string());
             }
-            // Refuse a request that cannot go to the AI before waiting for a screenshot.
-            planner
-                .check_change(Utc::now(), &request, reason)
-                .map_err(|error| error.to_string())?;
-            // A proof screenshot (for "done" only) is taken a few seconds later, so the user
-            // can switch to the window that shows the result.
-            let screenshot_jpeg = match params["proof_screenshot_after_secs"].as_u64() {
-                Some(delay_seconds @ 1..=30)
-                    if matches!(request, ChangeKind::Done | ChangeKind::AlreadyDone) =>
-                {
-                    thread::sleep(Duration::from_secs(delay_seconds));
-                    Some(api.monitor.capture_proof()?)
-                }
-                _ => None,
-            };
-            let evidence = Evidence {
-                text: params["evidence"].as_str().unwrap_or_default().to_string(),
-                screenshot_jpeg,
-            };
             let record = planner
-                .request_change(Utc::now(), request, reason, evidence)
+                .request_change(Utc::now(), request, reason)
                 .map_err(|error| error.to_string())?;
             // The list changes the AI made with an approved request: in force at once, like
             // an approved to-do change.

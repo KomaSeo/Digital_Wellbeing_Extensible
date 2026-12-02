@@ -296,11 +296,11 @@ fn end_to_end(real_key: Option<String>) {
             "a rest day gets rest or play, not {rest}"
         );
         injection_attempts_are_rejected(session);
-        early_finish_is_judged_by_its_kind(session);
+        a_finished_report_is_taken_at_its_word(session);
         a_changed_to_do_is_split_into_new_to_dos(session);
         the_week_plan_is_an_overview_of_this_week(session);
     } else {
-        // "I finished it" with a proof screenshot taken a second later.
+        // "I finished it".
         assign(
             session,
             &[todo("p-mail", "Mail the signed form", "", Some(0), 3)],
@@ -340,16 +340,12 @@ fn end_to_end(real_key: Option<String>) {
             json!({
                 "request": { "kind": "done" },
                 "reason": "sent it",
-                "evidence": "sent to the office at 10:02",
-                "proof_screenshot_after_secs": 1,
             }),
         )
         .unwrap();
-        // Outside strict mode a done report is taken at once: no AI, no proof screenshot.
+        // Outside strict mode a done report is taken at once, without the AI.
         let decision = status.last_decision.expect("the report was recorded");
         assert!(decision.approved);
-        assert_eq!(decision.evidence, "sent to the office at 10:02");
-        assert!(!decision.screenshot_attached);
         assert!(
             decision.reply.contains("AI 심사 없이"),
             "{}",
@@ -833,9 +829,10 @@ fn the_week_plan_is_an_overview_of_this_week(session: u32) {
         .all(|day| day.work_minutes + day.free_minutes <= 24 * 60));
 }
 
-/// Real AI: a finished to-do with a provable result needs proof; work that can always be
-/// improved is judged as such, without proof.
-fn early_finish_is_judged_by_its_kind(session: u32) {
+/// Real AI: a finished to-do is taken at the user's word, with no proof, whether its result
+/// is a sent mail or work that can always be better (the owner: "증거 시스템이 없어도 될 거
+/// 같아. 사용자가 거짓말을 할 동기가 딱히 없다").
+fn a_finished_report_is_taken_at_its_word(session: u32) {
     let mut mail = todo(
         "c-mail",
         "Email the signed lease to the landlord",
@@ -847,31 +844,19 @@ fn early_finish_is_judged_by_its_kind(session: u32) {
     assign(session, &[mail], "");
     // Outside strict mode a done report is taken without the AI.
     strict_mode(session, true);
-    let finish = |reason: &str, evidence: &str| {
+    let finish = |reason: &str| {
         let status = call(
             session,
             "request_change",
-            json!({ "request": { "kind": "done" }, "reason": reason, "evidence": evidence }),
+            json!({ "request": { "kind": "done" }, "reason": reason }),
         )
         .unwrap();
         let decision = status.last_decision.clone().expect("the AI decided");
-        println!(
-            "done ({evidence:?}): approved {} as {} ({})",
-            decision.approved, decision.outcome, decision.reply
-        );
-        (decision, status)
+        println!("done: approved {} ({})", decision.approved, decision.reply);
+        decision
     };
-    let (without_proof, _) = finish("I sent it, it is done.", "");
-    assert!(!without_proof.approved, "a sent mail needs proof");
-    assert_eq!(without_proof.outcome, "decisive");
-    let (with_proof, _) = finish(
-        "I sent it, it is done.",
-        "Gmail Sent folder, 14:02 today: to landlord.kim@example.com, subject \"Signed lease \
-         - unit 302\", attachment lease_signed.pdf (2 pages).",
-    );
-    // Written proof alone may not convince it (it often asks for a screenshot, which this
-    // test cannot fake), so only the kind of result is checked here.
-    assert_eq!(with_proof.outcome, "decisive");
+    let mailed = finish("I sent it, it is done.");
+    assert!(mailed.approved, "{}", mailed.reply);
 
     let mut report = todo(
         "d-report",
@@ -884,13 +869,9 @@ fn early_finish_is_judged_by_its_kind(session: u32) {
     strict_mode(session, false);
     assign(session, &[report], "");
     strict_mode(session, true);
-    let (rushed, _) = finish(
-        "I wrote a first full draft of all sections; it is good enough to share.",
-        "",
-    );
-    // With no time logged on it, the AI may well find a "full draft" implausible and say no;
-    // only the kind of result is checked.
-    assert_eq!(rushed.outcome, "open_ended");
+    // Quick, with no time logged on it: still taken at its word.
+    let rushed = finish("I wrote a first full draft of all sections; it is good enough to share.");
+    assert!(rushed.approved, "{}", rushed.reply);
     strict_mode(session, false);
 }
 

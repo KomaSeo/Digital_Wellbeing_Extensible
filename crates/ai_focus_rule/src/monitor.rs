@@ -1391,34 +1391,6 @@ impl FocusMonitor {
         }
     }
 
-    /// A screenshot of the foreground window offered as proof that a to-do is finished.
-    /// Refused, with the reason, when nothing is in front or a private app is on screen.
-    pub fn capture_proof(&self) -> Result<Vec<u8>, String> {
-        let config = self.store.get();
-        let foreground = self
-            .desktop
-            .foreground()
-            .ok_or("맨 앞에 창이 없어서 증거 화면을 찍지 못했습니다")?;
-        let private_on_screen = config.is_private(&foreground.process_name)
-            || (!config.private_apps.is_empty()
-                && self
-                    .desktop
-                    .visible_processes()
-                    .iter()
-                    .any(|name| config.is_private(name)));
-        if private_on_screen {
-            return Err(
-                "비공개 앱이 화면에 보여서 증거 화면을 찍지 않았습니다. 그 앱을 닫거나 화면 캡처 \
-                        없이 보내세요"
-                    .into(),
-            );
-        }
-        self.desktop
-            .screenshot(&foreground)
-            .and_then(encode_jpeg)
-            .ok_or_else(|| "증거 화면을 찍지 못했습니다".into())
-    }
-
     /// Ask the judge about the front window (when `judge_front`) and `others`, the models of
     /// [`CHECK_TIERS`] in turn, cheapest first, with the same screenshot. Only the windows a
     /// model finds off task go to the next model, whose verdict counts for them (the owner:

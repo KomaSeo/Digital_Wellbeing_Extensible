@@ -22,10 +22,6 @@ struct FakeAdvisor {
     saw_instructions: parking_lot::Mutex<String>,
     /// The repick reason the last pick carried.
     saw_repick_reason: parking_lot::Mutex<Option<String>>,
-    /// What the next done review says about the result: decisive, open_ended or not_applicable.
-    outcome: parking_lot::Mutex<String>,
-    /// Proof text and whether a screenshot came with the last review.
-    saw_evidence: parking_lot::Mutex<(String, bool)>,
     /// Planned, elapsed and spent minutes the last review carried.
     saw_minutes: parking_lot::Mutex<(Option<i64>, i64, i64)>,
     /// What the AI says about whether a picked session or an appointment is away from the
@@ -169,7 +165,6 @@ impl Advisor for FakeAdvisor {
         self.reviews.fetch_add(1, Ordering::SeqCst);
         *self.saw_rules.lock() = request.life_rules.to_string();
         *self.saw_instructions.lock() = request.instructions.to_string();
-        *self.saw_evidence.lock() = (request.evidence.to_string(), request.screenshot.is_some());
         self.saw_current_away.store(
             request
                 .current
@@ -186,7 +181,6 @@ impl Advisor for FakeAdvisor {
             approved,
             reply: if approved { "ok" } else { "no" }.into(),
             minutes: 30,
-            outcome: self.outcome.lock().clone(),
             list_changes: self.list_changes.lock().clone(),
         })
     }
@@ -279,8 +273,6 @@ fn harness_with_state(enabled: bool, ids: &[&str], state: JsonStore<PlannerState
         saw_rules: parking_lot::Mutex::new(String::new()),
         saw_instructions: parking_lot::Mutex::new(String::new()),
         saw_repick_reason: parking_lot::Mutex::new(None),
-        outcome: parking_lot::Mutex::new("not_applicable".into()),
-        saw_evidence: parking_lot::Mutex::new((String::new(), false)),
         saw_minutes: parking_lot::Mutex::new((None, 0, 0)),
         judges_away: AtomicBool::new(false),
         saw_appointment_rules: parking_lot::Mutex::new(String::new()),
@@ -386,12 +378,7 @@ fn life_rules_reach_every_question() {
     fixture.advisor.saw_rules.lock().clear();
     fixture
         .planner
-        .request_change(
-            Utc::now(),
-            ChangeKind::End,
-            "dinner time now",
-            Evidence::default(),
-        )
+        .request_change(Utc::now(), ChangeKind::End, "dinner time now")
         .unwrap();
     assert_eq!(*fixture.advisor.saw_rules.lock(), "No games before 18:00.");
     assert!(crate::advisor::rules_text("").is_empty());
@@ -412,10 +399,9 @@ fn bogus_pick_is_refused() {
 fn short_reason_is_refused_without_asking_the_ai() {
     let fixture = harness(true, &["a"]);
     fixture.planner.assign(Utc::now()).unwrap();
-    let result =
-        fixture
-            .planner
-            .request_change(Utc::now(), ChangeKind::End, " 응 ", Evidence::default());
+    let result = fixture
+        .planner
+        .request_change(Utc::now(), ChangeKind::End, " 응 ");
     assert!(matches!(result, Err(PlannerError::ReasonTooShort)));
     assert_eq!(fixture.advisor.reviews.load(Ordering::SeqCst), 0);
 }
@@ -433,7 +419,6 @@ fn rejected_request_is_logged_and_changes_nothing() {
                 task: "유튜브".into(),
             },
             "그냥 지루해서",
-            Evidence::default(),
         )
         .unwrap();
     assert!(!record.approved);
@@ -454,12 +439,7 @@ fn approved_done_waits_for_the_next_request_and_routines_stay() {
     fixture.planner.assign(Utc::now()).unwrap();
     fixture
         .planner
-        .request_change(
-            Utc::now(),
-            ChangeKind::Done,
-            "3장 초안 제출함",
-            Evidence::default(),
-        )
+        .request_change(Utc::now(), ChangeKind::Done, "3장 초안 제출함")
         .unwrap();
     // Nothing is assigned until the user asks; no pick happened.
     assert!(fixture.planner.status().assignment.is_none());
@@ -472,12 +452,7 @@ fn approved_done_waits_for_the_next_request_and_routines_stay() {
     assert_eq!(fixture.focus.state().task, "work on b");
     fixture
         .planner
-        .request_change(
-            Utc::now(),
-            ChangeKind::Done,
-            "운동 마침",
-            Evidence::default(),
-        )
+        .request_change(Utc::now(), ChangeKind::Done, "운동 마침")
         .unwrap();
     let status = fixture.planner.status();
     assert!(status.assignment.is_none());
@@ -500,7 +475,6 @@ fn approved_switches_set_the_task() {
                 todo_id: "b".into(),
             },
             "a는 교수님 답장 대기 중",
-            Evidence::default(),
         )
         .unwrap();
     assert_eq!(fixture.focus.state().task, "title b");
@@ -513,7 +487,6 @@ fn approved_switches_set_the_task() {
                 task: "은행 업무".into(),
             },
             "오늘 마감인 서류 제출",
-            Evidence::default(),
         )
         .unwrap();
     let status = fixture.planner.status();
@@ -531,7 +504,6 @@ fn switch_to_unknown_todo_is_refused() {
             todo_id: "zzz".into(),
         },
         "this one instead",
-        Evidence::default(),
     );
     assert!(matches!(result, Err(PlannerError::UnknownTodo(_))));
 }
@@ -795,11 +767,7 @@ fn outside_strict_mode_a_done_report_needs_neither_the_ai_nor_a_reason() {
     let reviews_before = fixture.advisor.reviews.load(Ordering::SeqCst);
     let record = fixture
         .planner
-        .report_done_without_review(
-            start + chrono::Duration::minutes(5),
-            "",
-            Evidence::default(),
-        )
+        .report_done_without_review(start + chrono::Duration::minutes(5), "")
         .unwrap();
     assert!(record.approved);
     assert_eq!(
@@ -809,9 +777,7 @@ fn outside_strict_mode_a_done_report_needs_neither_the_ai_nor_a_reason() {
     assert!(fixture.planner.status().assignment.is_none());
     // Nothing assigned: nothing to report.
     assert!(matches!(
-        fixture
-            .planner
-            .report_done_without_review(Utc::now(), "", Evidence::default()),
+        fixture.planner.report_done_without_review(Utc::now(), ""),
         Err(PlannerError::NothingAssigned)
     ));
 }
@@ -1034,7 +1000,7 @@ fn when_the_time_is_up_the_task_stays_until_the_user_reports() {
     let report = |now, kind: ChangeKind| {
         fixture
             .planner
-            .request_change(now, kind, "보고합니다 진행 상황", Evidence::default())
+            .request_change(now, kind, "보고합니다 진행 상황")
     };
 
     // Before the end the task just runs.
@@ -1103,7 +1069,7 @@ fn reports_and_requests_are_the_same_before_and_after_the_time_is_up() {
     let report = |now, kind: ChangeKind| {
         fixture
             .planner
-            .request_change(now, kind, "보고합니다 진행 상황", Evidence::default())
+            .request_change(now, kind, "보고합니다 진행 상황")
     };
 
     // "Not finished" before the end: taken without the AI, the to-do stays, nothing is
@@ -1149,7 +1115,6 @@ fn an_approved_switch_runs_for_the_time_the_review_gave_it() {
                 todo_id: "b".into(),
             },
             "waiting for the advisor's reply on a",
-            Evidence::default(),
         )
         .unwrap();
     let assignment = fixture.planner.status().assignment.unwrap();
@@ -1178,12 +1143,7 @@ fn the_owners_instructions_replace_the_built_in_ones() {
         .unwrap();
     fixture
         .planner
-        .request_change(
-            Utc::now(),
-            ChangeKind::End,
-            "dinner time now",
-            Evidence::default(),
-        )
+        .request_change(Utc::now(), ChangeKind::End, "dinner time now")
         .unwrap();
     assert_eq!(
         *fixture.advisor.saw_instructions.lock(),
@@ -1211,7 +1171,6 @@ fn time_spent_per_todo_is_counted_from_the_assignments() {
                 todo_id: "b".into(),
             },
             "blocked on data for a",
-            Evidence::default(),
         )
         .unwrap();
     let status = fixture.planner.status();
@@ -1262,8 +1221,6 @@ fn notes_are_saved_for_open_todos_and_reach_the_done_review() {
         recent_requests: &[],
         history: "",
         notes: state.task_notes.get("a"),
-        evidence: "",
-        screenshot: None,
         planned_minutes: None,
         elapsed_minutes: 0,
         spent_on_todo_minutes: 0,
@@ -1276,7 +1233,7 @@ fn notes_are_saved_for_open_todos_and_reach_the_done_review() {
 }
 
 #[test]
-fn open_ended_work_finished_early_is_simply_done() {
+fn work_finished_early_is_simply_done() {
     let fixture = harness(true, &["a", "b"]);
     fixture
         .planner
@@ -1285,29 +1242,13 @@ fn open_ended_work_finished_early_is_simply_done() {
         .unwrap();
     let start = Utc::now() - chrono::Duration::minutes(50);
     fixture.planner.assign(start).unwrap();
-    *fixture.advisor.outcome.lock() = "open_ended".into();
     // 30 minutes on a report the AI judged needs 240.
     let finished_at = start + chrono::Duration::minutes(30);
     let record = fixture
         .planner
-        .request_change(
-            finished_at,
-            ChangeKind::Done,
-            "the report is written",
-            Evidence {
-                text: "sent the draft to my advisor".into(),
-                screenshot_jpeg: Some(vec![1, 2, 3]),
-            },
-        )
+        .request_change(finished_at, ChangeKind::Done, "the report is written")
         .unwrap();
     assert!(record.approved);
-    assert_eq!(record.outcome, "open_ended");
-    assert_eq!(record.evidence, "sent the draft to my advisor");
-    assert!(record.screenshot_attached);
-    assert_eq!(
-        *fixture.advisor.saw_evidence.lock(),
-        ("sent the draft to my advisor".to_string(), true)
-    );
     let (planned, elapsed, spent) = *fixture.advisor.saw_minutes.lock();
     assert_eq!((planned, elapsed, spent), (Some(45), 30, 30));
     // The to-do is done and nothing takes its place (the "Improve: …" to-dos are gone).
@@ -1333,7 +1274,6 @@ fn repick_lets_the_ai_choose_what_comes_next() {
             Utc::now(),
             ChangeKind::Repick,
             "waiting for the data from the lab",
-            Evidence::default(),
         )
         .unwrap();
     assert!(record.approved);
@@ -1350,12 +1290,7 @@ fn repick_lets_the_ai_choose_what_comes_next() {
     let picks = fixture.advisor.picks.load(Ordering::SeqCst);
     let record = fixture
         .planner
-        .request_change(
-            Utc::now(),
-            ChangeKind::Repick,
-            "bored of it",
-            Evidence::default(),
-        )
+        .request_change(Utc::now(), ChangeKind::Repick, "bored of it")
         .unwrap();
     assert!(!record.approved);
     assert_eq!(fixture.advisor.picks.load(Ordering::SeqCst), picks);
@@ -1453,12 +1388,7 @@ fn nothing_is_done_away_from_the_computer_any_more() {
     assert!(!assignment.away_from_computer);
     fixture
         .planner
-        .request_change(
-            now,
-            ChangeKind::Repick,
-            "I want to play",
-            Evidence::default(),
-        )
+        .request_change(now, ChangeKind::Repick, "I want to play")
         .unwrap();
     assert!(!fixture.advisor.saw_current_away.load(Ordering::SeqCst));
     // A new to-do is not marked either, whatever the AI or the user says.
@@ -1939,7 +1869,7 @@ fn an_appointment_is_extended_only_with_an_approved_reason() {
     fixture.advisor.approve.store(false, Ordering::SeqCst);
     let record = fixture
         .planner
-        .request_change(after, extend(30), "I want more time", Evidence::default())
+        .request_change(after, extend(30), "I want more time")
         .unwrap();
     assert!(!record.approved);
     assert!(fixture.planner.status().assignment.is_none());
@@ -1947,12 +1877,7 @@ fn an_appointment_is_extended_only_with_an_approved_reason() {
     fixture.advisor.approve.store(true, Ordering::SeqCst);
     fixture
         .planner
-        .request_change(
-            after,
-            extend(45),
-            "the meeting is still going on",
-            Evidence::default(),
-        )
+        .request_change(after, extend(45), "the meeting is still going on")
         .unwrap();
     let assignment = fixture.planner.status().assignment.unwrap();
     assert!(assignment.appointment_id.is_some());
@@ -1997,12 +1922,7 @@ fn an_appointment_left_early_does_not_start_again() {
         .is_some());
     fixture
         .planner
-        .request_change(
-            during,
-            ChangeKind::Done,
-            "the lecture was cancelled",
-            Evidence::default(),
-        )
+        .request_change(during, ChangeKind::Done, "the lecture was cancelled")
         .unwrap();
     fixture
         .planner
@@ -2059,12 +1979,9 @@ fn reports_about_the_to_do_itself_use_the_completion_instruction() {
         ChangeKind::Changed,
     ] {
         now += chrono::Duration::minutes(1);
-        let _ = fixture.planner.request_change(
-            now,
-            request.clone(),
-            "the report's reason",
-            Evidence::default(),
-        );
+        let _ = fixture
+            .planner
+            .request_change(now, request.clone(), "the report's reason");
         assert_eq!(
             *fixture.advisor.saw_instructions.lock(),
             crate::advisor::COMPLETION_PROMPT,
@@ -2079,12 +1996,9 @@ fn reports_about_the_to_do_itself_use_the_completion_instruction() {
     if fixture.planner.status().assignment.is_none() {
         fixture.planner.assign(now).unwrap();
     }
-    let _ = fixture.planner.request_change(
-        now,
-        ChangeKind::End,
-        "dinner time now",
-        Evidence::default(),
-    );
+    let _ = fixture
+        .planner
+        .request_change(now, ChangeKind::End, "dinner time now");
     assert_eq!(
         *fixture.advisor.saw_instructions.lock(),
         crate::advisor::REVIEW_PROMPT
@@ -2183,7 +2097,6 @@ fn extending_a_task_uses_its_own_instruction_and_moves_the_end() {
             now,
             ChangeKind::Extend { minutes: 45 },
             "almost done with the draft",
-            Evidence::default(),
         )
         .unwrap();
     assert_eq!(
@@ -2200,7 +2113,6 @@ fn extending_a_task_uses_its_own_instruction_and_moves_the_end() {
             late,
             ChangeKind::Extend { minutes: 20 },
             "one more section to write",
-            Evidence::default(),
         )
         .unwrap();
     assert_eq!(
@@ -2249,12 +2161,7 @@ fn an_approved_done_can_add_a_follow_up_and_set_steps() {
     ];
     let record = fixture
         .planner
-        .request_change(
-            now,
-            ChangeKind::Done,
-            "read the mail, reply in two days",
-            Evidence::default(),
-        )
+        .request_change(now, ChangeKind::Done, "read the mail, reply in two days")
         .unwrap();
     assert!(record.approved);
     assert_eq!(
@@ -2278,7 +2185,7 @@ fn an_approved_done_can_add_a_follow_up_and_set_steps() {
     fixture.planner.assign(now).unwrap();
     let rejected = fixture
         .planner
-        .request_change(now, ChangeKind::Repick, "bored of it", Evidence::default())
+        .request_change(now, ChangeKind::Repick, "bored of it")
         .unwrap();
     assert!(rejected.list_writes.is_empty());
 }
@@ -2389,7 +2296,6 @@ fn a_to_do_done_before_counts_as_done_without_this_assignments_time() {
             start + chrono::Duration::minutes(30),
             ChangeKind::AlreadyDone,
             "",
-            Evidence::default(),
         )
         .unwrap();
     assert!(record.approved);
@@ -2427,7 +2333,6 @@ fn a_changed_to_do_is_edited_by_the_ai_and_the_task_ends() {
             now + chrono::Duration::minutes(5),
             ChangeKind::Changed,
             "the advisor moved the deadline to next week",
-            Evidence::default(),
         )
         .unwrap();
     assert!(record.approved);
@@ -2438,7 +2343,7 @@ fn a_changed_to_do_is_edited_by_the_ai_and_the_task_ends() {
     assert!(matches!(
         fixture
             .planner
-            .request_change(now, ChangeKind::Changed, "no", Evidence::default()),
+            .request_change(now, ChangeKind::Changed, "no"),
         Err(PlannerError::ReasonTooShort)
     ));
 }
@@ -2558,8 +2463,6 @@ fn a_question_about_one_to_do_shows_its_notes_the_list_does_not() {
         recent_requests: &[],
         history: "",
         notes: None,
-        evidence: "",
-        screenshot: None,
         planned_minutes: None,
         elapsed_minutes: 0,
         spent_on_todo_minutes: 0,
@@ -2981,7 +2884,6 @@ fn a_to_do_the_ai_adds_from_a_report_joins_the_group_of_the_current_one() {
             Utc::now(),
             ChangeKind::Done,
             "bought them, but one is the wrong size",
-            Evidence::default(),
         )
         .unwrap();
     assert!(record.approved);
@@ -3144,12 +3046,7 @@ fn going_over_the_estimate_is_recorded_with_its_cause_and_the_done_record_keeps_
     // Finished: the record keeps both estimates and the time it took.
     fixture
         .planner
-        .request_change(
-            Utc::now(),
-            ChangeKind::Done,
-            "finished it",
-            Evidence::default(),
-        )
+        .request_change(Utc::now(), ChangeKind::Done, "finished it")
         .unwrap();
     let done = fixture.planner.state_store_for_tests().get().done;
     let record = done.last().unwrap();
@@ -3914,5 +3811,23 @@ fn skipping_the_only_day_of_a_weekly_appointment_keeps_it_on_the_list() {
     assert_eq!(
         listed[0].skipped_days,
         [start.with_timezone(&chrono::Local).date_naive()]
+    );
+}
+
+#[test]
+fn a_finished_report_is_taken_at_its_word_without_proof() {
+    // The owner: "증거 시스템이 없어도 될 거 같아. 사용자가 거짓말을 할 동기가 딱히 없다."
+    let prompt = crate::advisor::COMPLETION_PROMPT;
+    assert!(prompt.contains("take the user's word"), "{prompt}");
+    assert!(
+        prompt.contains(
+            "never ask \
+for proof"
+        ),
+        "{prompt}"
+    );
+    assert!(
+        !prompt.contains("decisive") && !prompt.contains("outcome"),
+        "{prompt}"
     );
 }

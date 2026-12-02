@@ -36,8 +36,6 @@ const WAITING_TEXT: &str =
      고르고, 그때부터 시간이 갑니다.";
 
 const YELLOW: egui::Color32 = egui::Color32::from_rgb(200, 150, 40);
-/// Seconds between sending "I finished it" and the proof screenshot, to switch windows.
-const PROOF_SCREENSHOT_DELAY_SECONDS: u64 = 5;
 
 /// Responsibility: Keep what the user types into the To-do tab's forms.
 #[derive(Default)]
@@ -1256,7 +1254,7 @@ impl FocusApp {
     ) {
         let idle = !self.pending.load(Ordering::SeqCst);
         // The answer to the request sent last has come (or the request failed): an answer
-        // clears the reason, an approval also the proof. After an error both stay.
+        // clears the reason. After an error it stays.
         if let Some(sent_at) = self.change_sent_at.filter(|_| idle) {
             self.change_sent_at = None;
             let answer = self
@@ -1266,12 +1264,8 @@ impl FocusApp {
                 .as_ref()
                 .filter(|decision| decision.at >= sent_at)
                 .map(|decision| decision.approved);
-            if let Some(approved) = answer {
+            if answer.is_some() {
                 self.reason.clear();
-                if approved {
-                    self.evidence.clear();
-                    self.proof_screenshot = false;
-                }
             }
         }
         // The same before and after the time is up (the owner: "시간 끝나고 보고하는 것과 시간
@@ -1365,8 +1359,7 @@ impl FocusApp {
                     }
                     _ => {}
                 }
-                // The text the request is judged by comes first, named, so it is not mistaken
-                // for the proof below it.
+                // The text the request is judged by, named.
                 ui.label(match (self.choice, done_at_once) {
                     (ChangeChoice::Done, true) => "끝낸 것(선택)",
                     (ChangeChoice::Done, false) => "끝낸 것(4글자 이상)",
@@ -1382,28 +1375,15 @@ impl FocusApp {
                         .desired_width(f32::INFINITY)
                         .hint_text(if done_at_once {
                             "엄격 모드가 아니라서 AI 없이 바로 끝낸 것으로 기록됩니다"
+                        } else if matches!(
+                            self.choice,
+                            ChangeChoice::Done | ChangeChoice::AlreadyDone
+                        ) {
+                            "무엇을 끝냈는지 적으세요. 증거는 필요 없고, AI는 이 말을 믿습니다"
                         } else {
                             "충분한 이유인지 AI가 정합니다"
                         }),
                 );
-                if matches!(self.choice, ChangeChoice::Done | ChangeChoice::AlreadyDone)
-                    && !done_at_once
-                {
-                    ui.label("증거(선택)");
-                    ui.add(
-                        egui::TextEdit::multiline(&mut self.evidence)
-                            .desired_rows(2)
-                            .desired_width(f32::INFINITY)
-                            .hint_text(
-                                "결과가 분명한 일(메일이나 메시지 보내기, 주문하기)이면 결과를 적으세요",
-                            ),
-                    );
-                    ui.checkbox(
-                        &mut self.proof_screenshot,
-                        "증거로 화면 캡처 붙이기(보내고 5초 뒤에 찍습니다. 그 사이에 결과가 보이는 \
-                         창으로 바꾸세요)",
-                    );
-                }
                 let request = match self.choice {
                     ChangeChoice::Done => Some(ChangeKind::Done),
                     ChangeChoice::AlreadyDone => Some(ChangeKind::AlreadyDone),
@@ -1443,16 +1423,7 @@ impl FocusApp {
                         .clicked()
                     {
                         if let Some(request) = request {
-                            let done =
-                                matches!(request, ChangeKind::Done | ChangeKind::AlreadyDone);
-                            let mut params = json!({ "request": request, "reason": self.reason });
-                            if done {
-                                params["evidence"] = json!(self.evidence);
-                                if self.proof_screenshot {
-                                    params["proof_screenshot_after_secs"] =
-                                        json!(PROOF_SCREENSHOT_DELAY_SECONDS);
-                                }
-                            }
+                            let params = json!({ "request": request, "reason": self.reason });
                             if matches!(request, ChangeKind::NotFinished) {
                                 if let (Some(todo), Some(time), Some(cause)) =
                                     (current_todo, over_estimate, self.todo_ui.miss_cause.take())

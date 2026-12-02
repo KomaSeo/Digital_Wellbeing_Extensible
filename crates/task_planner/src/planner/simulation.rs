@@ -19,7 +19,7 @@ use crate::advisor::{
 };
 use crate::focus_link::{FocusLink, WatchedTask};
 use crate::model::{
-    Assignment, ChangeKind, Evidence, PlannerConfig, PlannerInstructions, PlannerState, TodoChange,
+    Assignment, ChangeKind, PlannerConfig, PlannerInstructions, PlannerState, TodoChange,
     TodoListWrite,
 };
 use ai_client::{AiSettings, JudgeError};
@@ -642,7 +642,7 @@ impl Sandbox {
         let label = request_label(request);
         match self
             .planner
-            .request_change(self.clock, request.clone(), reason, Evidence::default())
+            .request_change(self.clock, request.clone(), reason)
         {
             Ok(record) => {
                 if record.approved {

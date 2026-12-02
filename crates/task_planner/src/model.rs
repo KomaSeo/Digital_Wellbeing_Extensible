@@ -641,15 +641,6 @@ pub struct ChangeRecord {
     pub approved: bool,
     /// The AI's answer to the user.
     pub reply: String,
-    /// What the user offered as proof that the to-do is finished ("done").
-    #[serde(default)]
-    pub evidence: String,
-    #[serde(default)]
-    pub screenshot_attached: bool,
-    /// For "done": "decisive" (a clear result such as a sent mail), "open_ended" (work that
-    /// can always be better) or empty, as the AI judged it.
-    #[serde(default)]
-    pub outcome: String,
     /// Approved only: the writes to the to-do list the AI made with this request (a follow-up
     /// to-do, a corrected title); the agent applies them to `planner.json`.
     #[serde(default)]
@@ -657,14 +648,6 @@ pub struct ChangeRecord {
     /// Approved only: what the AI changed in the list, one line each, for the user.
     #[serde(default)]
     pub list_summary: Vec<String>,
-}
-
-/// Responsibility: Carry the proof the user offers with "I finished it": what they write,
-/// and a screenshot the agent took for them. Not stored (the screenshot is not kept).
-#[derive(Debug, Clone, Default)]
-pub struct Evidence {
-    pub text: String,
-    pub screenshot_jpeg: Option<Vec<u8>>,
 }
 
 /// Responsibility: Say what the user asks to change in the to-do list.

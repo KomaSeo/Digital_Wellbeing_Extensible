@@ -22,11 +22,11 @@ use crate::advisor::{
 use crate::focus_link::{FocusLink, WatchedTask};
 use crate::model::{
     occurrence_day, series_id, Appointment, AppointmentInput, Assignment, AssignmentSource,
-    AssignmentSpan, ChangeKind, ChangeRecord, DoneRecord, EstimateMiss, Evidence, ExtensionOffer,
-    IdleSpan, ListedAppointment, MissCause, PlannerConfig, PlannerState, PlannerStatus,
-    ProposalInput, SplitPart, TaskNotes, TaskStep, TimetableEntry, TimetableKind, TodoChange,
-    TodoChangeRecord, TodoItem, TodoListWrite, WaitingItem, WeekPlan, WeekPlanDay, WeekPlanTodo,
-    WhenTimeIsUp, APPOINTMENT_GRACE_MINUTES,
+    AssignmentSpan, ChangeKind, ChangeRecord, DoneRecord, EstimateMiss, ExtensionOffer, IdleSpan,
+    ListedAppointment, MissCause, PlannerConfig, PlannerState, PlannerStatus, ProposalInput,
+    SplitPart, TaskNotes, TaskStep, TimetableEntry, TimetableKind, TodoChange, TodoChangeRecord,
+    TodoItem, TodoListWrite, WaitingItem, WeekPlan, WeekPlanDay, WeekPlanTodo, WhenTimeIsUp,
+    APPOINTMENT_GRACE_MINUTES,
 };
 use crate::outline::Outline;
 use ai_client::JudgeError;
@@ -1788,12 +1788,10 @@ impl TaskPlanner {
         now: DateTime<Utc>,
         request: ChangeKind,
         reason: &str,
-        evidence: Evidence,
     ) -> Result<ChangeRecord, PlannerError> {
         let _busy = self.busy.try_lock().ok_or(PlannerError::Busy)?;
         self.check_change(now, &request, reason)?;
         let reason = reason.trim();
-        let evidence_text: String = evidence.text.trim().chars().take(MAX_NOTES_CHARS).collect();
         if request == ChangeKind::NotFinished {
             // Keeping the to-do on the list loosens nothing: no need to ask the AI.
             return self.record_and_apply(
@@ -1806,7 +1804,6 @@ impl TaskPlanner {
                     ..Default::default()
                 },
                 &self.open_todos(),
-                (evidence_text, false),
             );
         }
         let open = self.open_todos();
@@ -1852,8 +1849,6 @@ impl TaskPlanner {
                 .as_ref()
                 .and_then(|assignment| assignment.todo_id.as_ref())
                 .and_then(|todo_id| state.task_notes.get(todo_id)),
-            evidence: &evidence_text,
-            screenshot: evidence.screenshot_jpeg.as_deref(),
             planned_minutes: state.assignment.as_ref().and_then(|assignment| {
                 assignment
                     .until
@@ -1871,15 +1866,7 @@ impl TaskPlanner {
                 .and_then(|todo_id| open.iter().find(|todo| todo.id == todo_id))
                 .and_then(|todo| todo.estimate_minutes),
         })?;
-        let screenshot_attached = evidence.screenshot_jpeg.is_some();
-        self.record_and_apply(
-            now,
-            request,
-            reason,
-            review,
-            &open,
-            (evidence_text, screenshot_attached),
-        )
+        self.record_and_apply(now, request, reason, review, &open)
     }
 
     /// "끝냈다" without the AI's review, approved at once and logged like a reviewed report:
@@ -1889,9 +1876,8 @@ impl TaskPlanner {
         &self,
         now: DateTime<Utc>,
         reason: &str,
-        evidence: Evidence,
     ) -> Result<ChangeRecord, PlannerError> {
-        self.report_without_review(now, ChangeKind::Done, reason, evidence)
+        self.report_without_review(now, ChangeKind::Done, reason)
     }
 
     /// [`Self::report_done_without_review`] for "끝냈다" ([`ChangeKind::Done`]) or "이미
@@ -1901,7 +1887,6 @@ impl TaskPlanner {
         now: DateTime<Utc>,
         report: ChangeKind,
         reason: &str,
-        evidence: Evidence,
     ) -> Result<ChangeRecord, PlannerError> {
         let _busy = self.busy.try_lock().ok_or(PlannerError::Busy)?;
         if self.state.get().assignment.is_none() {
@@ -1912,7 +1897,6 @@ impl TaskPlanner {
         } else {
             ChangeKind::Done
         };
-        let evidence_text: String = evidence.text.trim().chars().take(MAX_NOTES_CHARS).collect();
         let already = report == ChangeKind::AlreadyDone;
         self.record_and_apply(
             now,
@@ -1926,17 +1910,14 @@ impl TaskPlanner {
                     "엄격 모드가 아니어서 AI 심사 없이 끝낸 것으로 기록했습니다."
                 }
                 .into(),
-                outcome: "not_applicable".into(),
                 ..Default::default()
             },
             &self.open_todos(),
-            (evidence_text, false),
         )
     }
 
     /// Refuse a change request that cannot be sent to the AI: the planner is off, the reason
-    /// is too short, or the request names no open to-do or an empty task. Callers may check
-    /// before doing slow work for the request (such as waiting for a proof screenshot).
+    /// is too short, or the request names no open to-do or an empty task.
     pub fn check_change(
         &self,
         now: DateTime<Utc>,
@@ -2022,7 +2003,6 @@ impl TaskPlanner {
         reason: &str,
         review: Review,
         open: &[TodoItem],
-        (evidence, screenshot_attached): (String, bool),
     ) -> Result<ChangeRecord, PlannerError> {
         let state = self.state.get();
         // The list changes the AI made with an approved request (applied by the agent).
@@ -2043,9 +2023,6 @@ impl TaskPlanner {
         let record = ChangeRecord {
             list_writes,
             list_summary,
-            evidence,
-            screenshot_attached,
-            outcome: review.outcome.clone(),
             at: now,
             request: request.clone(),
             from_task: state
