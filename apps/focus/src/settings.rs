@@ -433,7 +433,9 @@ impl SettingsTab {
             protect_days: 7,
             protect_hours: 0,
             protect_later: false,
-            protect_start_day: "내일".to_string(),
+            protect_start_day: nearest_morning_day(Local::now().naive_local())
+                .format("%Y-%m-%d")
+                .to_string(),
             protect_start_clock: "08:00".to_string(),
             protect_password: String::new(),
             protect_password_again: String::new(),
@@ -974,8 +976,18 @@ impl SettingsTab {
                         self.protect_start_clock = start.format("%H:%M").to_string();
                     }
                 }
-                if ui.small_button("내일 아침 8시").clicked() {
-                    self.protect_start_day = "내일".to_string();
+                // The nearest 8 o'clock: today's before it, tomorrow's after it (the owner:
+                // "다음 날 8시 예약 보다는 가장 가까운 8시 예약으로 해줘 새벽에도 가까운 8시로
+                // 예약할 수 있게").
+                let now = Local::now().naive_local();
+                let morning = nearest_morning_day(now);
+                let label = if morning == now.date() {
+                    "오늘 아침 8시"
+                } else {
+                    "내일 아침 8시"
+                };
+                if ui.small_button(label).clicked() {
+                    self.protect_start_day = morning.format("%Y-%m-%d").to_string();
                     self.protect_start_clock = "08:00".to_string();
                 }
             });
@@ -4159,4 +4171,41 @@ fn copyable(ui: &mut egui::Ui, text: &str) {
             ui.ctx().copy_text(text.to_string());
         }
     });
+}
+
+/// The day of the nearest 8 o'clock in the morning from `now`: today before 08:00 (also in the
+/// small hours), tomorrow from 08:00 on.
+fn nearest_morning_day(now: chrono::NaiveDateTime) -> chrono::NaiveDate {
+    let eight = chrono::NaiveTime::from_hms_opt(8, 0, 0).expect("08:00 is a time");
+    if now.time() < eight {
+        now.date()
+    } else {
+        now.date() + chrono::Duration::days(1)
+    }
+}
+
+#[cfg(test)]
+mod nearest_morning_tests {
+    use super::nearest_morning_day;
+
+    #[test]
+    fn the_nearest_eight_o_clock_is_today_before_it_and_tomorrow_after_it() {
+        let at = |day: u32, hour: u32, minute: u32| {
+            chrono::NaiveDate::from_ymd_opt(2026, 12, day)
+                .unwrap()
+                .and_hms_opt(hour, minute, 0)
+                .unwrap()
+        };
+        let day = |day: u32| chrono::NaiveDate::from_ymd_opt(2026, 12, day).unwrap();
+        // In the small hours: this morning's 8 o'clock, not tomorrow's.
+        assert_eq!(nearest_morning_day(at(5, 2, 30)), day(5));
+        assert_eq!(nearest_morning_day(at(5, 7, 59)), day(5));
+        assert_eq!(nearest_morning_day(at(5, 8, 0)), day(6));
+        assert_eq!(nearest_morning_day(at(5, 23, 10)), day(6));
+        // The last day of a month.
+        assert_eq!(
+            nearest_morning_day(at(31, 21, 0)),
+            chrono::NaiveDate::from_ymd_opt(2027, 1, 1).unwrap()
+        );
+    }
 }
