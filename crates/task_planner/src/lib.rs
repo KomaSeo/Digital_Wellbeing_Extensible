@@ -38,10 +38,11 @@ pub use model::{
     occurrence_day, series_id, weekdays_korean, Appointment, AppointmentInput, Assignment,
     AssignmentSource, AssignmentSpan, ChangeKind, ChangeRecord, CheatConfig, CheatMode,
     CheatSession, CheatSpan, CheatView, Confirmations, DoneRecord, EstimateMiss, ExtensionOffer,
-    IdleSpan, ListedAppointment, MissCause, PlannerConfig, PlannerInstructions, PlannerState,
-    PlannerStatus, ProposalInput, ProposalRecord, SplitPart, TaskNotes, TaskStep, TimetableEntry,
-    TimetableKind, TodoChange, TodoChangeRecord, TodoItem, TodoListWrite, UsageRule, WaitingItem,
-    WeekPlan, WeekPlanDay, WeekPlanTodo, WhenTimeIsUp, APPOINTMENT_GRACE_MINUTES,
+    GraphPlace, IdleSpan, ListedAppointment, MissCause, PlannerConfig, PlannerInstructions,
+    PlannerState, PlannerStatus, ProposalInput, ProposalRecord, SplitPart, TaskNotes, TaskStep,
+    TimetableEntry, TimetableKind, TodoChange, TodoChangeRecord, TodoItem, TodoListWrite,
+    UsageRule, WaitingItem, WeekPlan, WeekPlanDay, WeekPlanTodo, WhenTimeIsUp,
+    APPOINTMENT_GRACE_MINUTES,
 };
 pub use phone_list::phone_list;
 pub use planner::simulation::{

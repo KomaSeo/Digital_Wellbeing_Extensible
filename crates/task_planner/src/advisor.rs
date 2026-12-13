@@ -683,7 +683,7 @@ impl Advisor for ClaudeAdvisor {
         let answer: UsageRulesAnswer = self.small.structured(
             &self.purpose("usage rules"),
             USAGE_RULES_PROMPT,
-            vec![text_block(&usage_rules_text(request))],
+            vec![text_block(usage_rules_text(request))],
             usage_rules_schema(request.usage_rules),
             "low",
         )?;

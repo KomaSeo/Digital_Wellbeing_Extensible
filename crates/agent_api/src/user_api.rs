@@ -27,6 +27,7 @@
 //! | `todo_change`    | `{ "change": TodoChange, "reason": "…", "via": "…" }` | [`Status`], `last_todo_change` set; approved = in force |
 //! | `todo_change_schedule` | `{ "id": "…" }` (a change the AI did not approve) | [`Status`], `last_todo_change` set |
 //! | `task_notes_put` | `{ "todo_id": "…", "notes": TaskNotes }` | [`Status`] |
+//! | `graph_positions_put` | `{ "positions": { "<to-do id>": { "left": …, "top": … }, … } }` (boxes in the graph view; no review) | [`Status`] |
 //! | `simulation_start` | `task_planner::SimulationSetup` (`{ at, situation, draft? }`) | `{ active, view, cost }` |
 //! | `simulation_act` | `{ action: task_planner::SimulationAction }` (runs on its own thread) | `{ active, view, cost }` |
 //! | `simulation_status` / `simulation_stop` / `simulation_end` | `{}` | `{ active, view?, cost? }` |
@@ -1084,6 +1085,15 @@ pub fn dispatch(api: &AgentApi, method: &str, params: &Value) -> Result<Value, S
                 .map_err(|error| format!("params.notes: {error}"))?;
             planner
                 .put_task_notes(todo_id, notes)
+                .map_err(|error| error.to_string())?;
+        }
+        "graph_positions_put" => {
+            let planner = api.planner.as_ref().ok_or("no task planner")?;
+            let positions: std::collections::BTreeMap<String, task_planner::GraphPlace> =
+                serde_json::from_value(params["positions"].clone())
+                    .map_err(|error| format!("params.positions: {error}"))?;
+            planner
+                .put_graph_positions(&positions)
                 .map_err(|error| error.to_string())?;
         }
         // Why a to-do went over its estimate, asked when it is reported unfinished.

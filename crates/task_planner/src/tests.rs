@@ -4024,3 +4024,36 @@ fn the_review_question_lists_the_rules_and_the_users_choice() {
     );
     assert!(crate::advisor::PROPOSAL_PROMPT.contains("usage_rules"));
 }
+
+#[test]
+fn graph_positions_are_kept_without_review_and_forgotten_with_their_to_do() {
+    // The owner: "할 일 graph를 이렇게 좀 깔끔한 UI로 만들 수 있나" (boxes stay where they are put).
+    let fixture = harness(true, &["a", "b"]);
+    let reviews = fixture.advisor.reviews.load(Ordering::SeqCst);
+    let place = |left: f32, top: f32| crate::GraphPlace { left, top };
+    let positions = std::collections::BTreeMap::from([
+        ("a".to_string(), place(120.0, 40.0)),
+        ("b".to_string(), place(f32::NAN, 10.0)),
+    ]);
+    fixture.planner.put_graph_positions(&positions).unwrap();
+    let status = fixture.planner.status();
+    assert_eq!(status.graph_positions.get("a"), Some(&place(120.0, 40.0)));
+    // A position that is not a number is not kept.
+    assert!(!status.graph_positions.contains_key("b"));
+    assert_eq!(fixture.advisor.reviews.load(Ordering::SeqCst), reviews);
+    assert!(fixture.planner.status().recent_todo_changes.is_empty());
+    // A to-do that is not on the list is refused.
+    let unknown = std::collections::BTreeMap::from([("gone".to_string(), place(0.0, 0.0))]);
+    assert!(fixture.planner.put_graph_positions(&unknown).is_err());
+    // Once "a" is off the list, its box is forgotten at the next write.
+    fixture
+        .planner
+        .config_store()
+        .update(|config| config.todos.retain(|todo| todo.id != "a"))
+        .unwrap();
+    let positions = std::collections::BTreeMap::from([("b".to_string(), place(5.0, 6.0))]);
+    fixture.planner.put_graph_positions(&positions).unwrap();
+    let status = fixture.planner.status();
+    assert!(!status.graph_positions.contains_key("a"));
+    assert_eq!(status.graph_positions.get("b"), Some(&place(5.0, 6.0)));
+}

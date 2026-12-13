@@ -949,6 +949,17 @@ pub struct TimetableEntry {
     pub todo_id: Option<String>,
 }
 
+/// Responsibility: Hold where the user put one box (a to-do or a group) in the graph view:
+/// its top-left corner, in the graph's own units (one unit is one point at 100%).
+///
+/// An object rather than a pair of numbers, because sync merges objects field by field but
+/// joins the items of plain lists: two PCs moving the same box would make a pair of four.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct GraphPlace {
+    pub left: f32,
+    pub top: f32,
+}
+
 /// Responsibility: Hold the user's own working notes and steps for one to-do.
 ///
 /// They change nothing the rules depend on, so they are saved at once; the AI sees them
@@ -1100,6 +1111,10 @@ pub struct PlannerState {
     /// The user's notes and steps per to-do id.
     #[serde(default)]
     pub task_notes: BTreeMap<String, TaskNotes>,
+    /// Where the user put each to-do's box in the graph view, by to-do id. Synced like the
+    /// notes: two PCs' boxes merge one by one.
+    #[serde(default)]
+    pub graph_positions: BTreeMap<String, GraphPlace>,
     /// The last overview of this week the user asked for.
     #[serde(default)]
     pub week_plan: Option<WeekPlan>,
@@ -1182,6 +1197,10 @@ pub struct PlannerStatus {
     /// The user's notes and steps of the open to-dos.
     #[serde(default)]
     pub task_notes: BTreeMap<String, TaskNotes>,
+    /// Where the user put the open to-dos' boxes in the graph view; a box without one is
+    /// placed by the Focus app.
+    #[serde(default)]
+    pub graph_positions: BTreeMap<String, GraphPlace>,
     /// The last overview of this week.
     #[serde(default)]
     pub week_plan: Option<WeekPlan>,

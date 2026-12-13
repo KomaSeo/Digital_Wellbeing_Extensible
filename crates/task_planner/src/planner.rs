@@ -22,11 +22,11 @@ use crate::advisor::{
 use crate::focus_link::{FocusLink, WatchedTask};
 use crate::model::{
     occurrence_day, series_id, Appointment, AppointmentInput, Assignment, AssignmentSource,
-    AssignmentSpan, ChangeKind, ChangeRecord, DoneRecord, EstimateMiss, ExtensionOffer, IdleSpan,
-    ListedAppointment, MissCause, PlannerConfig, PlannerState, PlannerStatus, ProposalInput,
-    SplitPart, TaskNotes, TaskStep, TimetableEntry, TimetableKind, TodoChange, TodoChangeRecord,
-    TodoItem, TodoListWrite, UsageRule, WaitingItem, WeekPlan, WeekPlanDay, WeekPlanTodo,
-    WhenTimeIsUp, APPOINTMENT_GRACE_MINUTES,
+    AssignmentSpan, ChangeKind, ChangeRecord, DoneRecord, EstimateMiss, ExtensionOffer, GraphPlace,
+    IdleSpan, ListedAppointment, MissCause, PlannerConfig, PlannerState, PlannerStatus,
+    ProposalInput, SplitPart, TaskNotes, TaskStep, TimetableEntry, TimetableKind, TodoChange,
+    TodoChangeRecord, TodoItem, TodoListWrite, UsageRule, WaitingItem, WeekPlan, WeekPlanDay,
+    WeekPlanTodo, WhenTimeIsUp, APPOINTMENT_GRACE_MINUTES,
 };
 use crate::outline::Outline;
 use ai_client::JudgeError;
@@ -34,7 +34,7 @@ use chrono::{DateTime, Duration, Local, NaiveDate, Utc};
 use json_store::JsonStore;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use thiserror::Error;
 use tracing::info;
@@ -539,6 +539,12 @@ impl TaskPlanner {
                 .filter(|(todo_id, _)| open_todos.iter().any(|todo| &todo.id == *todo_id))
                 .map(|(todo_id, notes)| (todo_id.clone(), notes.clone()))
                 .collect(),
+            graph_positions: state
+                .graph_positions
+                .iter()
+                .filter(|(todo_id, _)| open_todos.iter().any(|todo| &todo.id == *todo_id))
+                .map(|(todo_id, position)| (todo_id.clone(), *position))
+                .collect(),
             week_plan: state.week_plan.clone(),
             report_due: state
                 .assignment
@@ -705,6 +711,37 @@ impl TaskPlanner {
         })?;
         // The window check reads the steps left of the current to-do: new ones count at once.
         self.follow_assignment()?;
+        Ok(())
+    }
+
+    /// Keep where the user put these to-dos' (and groups') boxes in the graph view. Only a
+    /// layout: no review, no record. Boxes of to-dos no longer on the list are forgotten.
+    pub fn put_graph_positions(
+        &self,
+        positions: &BTreeMap<String, GraphPlace>,
+    ) -> Result<(), PlannerError> {
+        let open: BTreeSet<String> = self.open_todos().into_iter().map(|todo| todo.id).collect();
+        if let Some(unknown) = positions.keys().find(|todo_id| !open.contains(*todo_id)) {
+            return Err(PlannerError::UnknownTodo(unknown.clone()));
+        }
+        self.state.update(|planner_state| {
+            for (todo_id, place) in positions {
+                if place.left.is_finite() && place.top.is_finite() {
+                    // Far enough for any list, near enough that a box cannot get lost.
+                    let limit = 100_000.0;
+                    planner_state.graph_positions.insert(
+                        todo_id.clone(),
+                        GraphPlace {
+                            left: place.left.clamp(-limit, limit),
+                            top: place.top.clamp(-limit, limit),
+                        },
+                    );
+                }
+            }
+            planner_state
+                .graph_positions
+                .retain(|todo_id, _| open.contains(todo_id));
+        })?;
         Ok(())
     }
 

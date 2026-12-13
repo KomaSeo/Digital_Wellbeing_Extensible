@@ -171,6 +171,19 @@ mod tests {
     }
 
     #[test]
+    fn a_box_moved_on_both_pcs_keeps_one_place() {
+        // The graph view keeps each box as { left, top }, not [left, top]: a plain list would
+        // join both PCs' numbers into four, which no longer reads as a place.
+        let base = json!({ "graph_positions": { "a": { "left": 0.0, "top": 0.0 } } });
+        let local = json!({ "graph_positions": { "a": { "left": 300.0, "top": 0.0 } } });
+        let remote = json!({ "graph_positions": { "a": { "left": 10.0, "top": 90.0 } } });
+        assert_eq!(
+            merge(&base, &local, &remote, &[]),
+            json!({ "graph_positions": { "a": { "left": 10.0, "top": 90.0 } } })
+        );
+    }
+
+    #[test]
     fn the_server_wins_a_real_conflict() {
         let base = json!({ "life_rules": "a" });
         let local = json!({ "life_rules": "local" });

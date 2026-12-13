@@ -19,7 +19,7 @@ use agent_api::user_api::{call, Status};
 use chrono::{DateTime, Local, NaiveDate, NaiveTime, Utc};
 use eframe::egui;
 use serde_json::json;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::thread;
@@ -58,6 +58,14 @@ pub struct TodoUiState {
     removing_order: Option<(String, String)>,
     /// How tall the opened box in the graph was last time it was drawn.
     opened_box_height: f32,
+    /// The part of the graph's canvas in view.
+    graph: graph::GraphView,
+    /// What the user is dragging in the graph.
+    graph_drag: Option<graph::GraphDrag>,
+    /// Boxes the user just put somewhere: shown there until the planner has the place.
+    graph_moved: BTreeMap<String, task_planner::GraphPlace>,
+    /// Places not sent to the agent yet (one request at a time).
+    graph_unsent: BTreeMap<String, task_planner::GraphPlace>,
     /// Add (when `editing` is `None`) or edit form.
     form: TodoForm,
     form_open: bool,
@@ -1494,7 +1502,7 @@ impl FocusApp {
             } else {
                 (
                     "그래프로 보기",
-                    "묶음은 구역, 순서는 화살표로 보고, 상자를 끌어서 순서와 묶음을 정합니다",
+                    "묶음은 틀, 순서는 선으로 보고, 상자를 원하는 곳에 놓고 점을 이어 순서를 정합니다",
                 )
             };
             if ui.button(label).on_hover_text(hint).clicked() {
