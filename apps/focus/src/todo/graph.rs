@@ -42,6 +42,11 @@ const ZOOM_RANGE: (f32, f32) = (0.1, 1.6);
 /// The first layout puts the top-level groups side by side in this many columns.
 const TOP_GROUP_COLUMNS: usize = 3;
 const GROUP_GAP_ACROSS: f32 = 100.0;
+/// Text drawn on the graph's own dark canvas. The canvas is dark in both themes, so the
+/// theme's text colour (black in the light theme) would be unreadable there.
+const GRAPH_TEXT: egui::Color32 = egui::Color32::from_gray(235);
+/// Smaller, less important text on the dark canvas (details, dot names).
+const GRAPH_WEAK_TEXT: egui::Color32 = egui::Color32::from_gray(175);
 
 /// Responsibility: Hold the part of the canvas the user sees: the canvas point at the view's
 /// top left, and how big things are drawn.
@@ -370,7 +375,7 @@ impl FocusApp {
                     && pointer
                         .is_some_and(|pointer| distance_to_curve(pointer, &points) <= LINE_REACH);
                 let color = if pointed {
-                    ui.visuals().strong_text_color()
+                    GRAPH_TEXT
                 } else if outline.is_finished(waited_id) {
                     GREY
                 } else {
@@ -476,7 +481,7 @@ impl FocusApp {
                         painter.circle_stroke(
                             center,
                             (PORT_RADIUS + 3.0) * zoom.max(0.4),
-                            egui::Stroke::new(1.5_f32, ui.visuals().strong_text_color()),
+                            egui::Stroke::new(1.5_f32, GRAPH_TEXT),
                         );
                         paint_at_pointer(
                             ui,
@@ -1339,12 +1344,15 @@ fn paint_frame(
     if let Some((text, _, _)) = due_label(outline, group) {
         details.push(text);
     }
-    let strong = painter.ctx().style().visuals.strong_text_color();
     let galley = one_line_galley(
         painter,
         title,
         15.0 * zoom,
-        if blockers.is_empty() { strong } else { YELLOW },
+        if blockers.is_empty() {
+            GRAPH_TEXT
+        } else {
+            YELLOW
+        },
         (frame.width() - 24.0 * zoom).max(10.0),
     );
     let title_width = galley.size().x;
@@ -1352,13 +1360,13 @@ fn paint_frame(
     painter.galley(
         egui::pos2(frame.left() + 14.0 * zoom, text_top),
         galley,
-        strong,
+        GRAPH_TEXT,
     );
     let details_galley = one_line_galley(
         painter,
         details.join(" · "),
         12.0 * zoom,
-        GREY,
+        GRAPH_WEAK_TEXT,
         (frame.width() - title_width - 40.0 * zoom).max(10.0),
     );
     painter.galley(
@@ -1367,7 +1375,7 @@ fn paint_frame(
             header.center().y - details_galley.size().y / 2.0,
         ),
         details_galley,
-        GREY,
+        GRAPH_WEAK_TEXT,
     );
     let port_y = header.center().y;
     paint_port(
@@ -1441,8 +1449,11 @@ fn paint_node(
         title.push_str("🔒 ");
     }
     title.push_str(&todo.title);
-    let strong = painter.ctx().style().visuals.strong_text_color();
-    let title_color = if waiting && !is_current { GREY } else { strong };
+    let title_color = if waiting && !is_current {
+        GRAPH_WEAK_TEXT
+    } else {
+        GRAPH_TEXT
+    };
     let galley = one_line_galley(
         painter,
         title,
@@ -1475,14 +1486,14 @@ fn paint_node(
         egui::Align2::LEFT_CENTER,
         "먼저 끝낼 일",
         egui::FontId::proportional(small),
-        GREY,
+        GRAPH_WEAK_TEXT,
     );
     painter.text(
         egui::pos2(place.right() - 10.0 * zoom, port_y),
         egui::Align2::RIGHT_CENTER,
         "다음 일",
         egui::FontId::proportional(small),
-        GREY,
+        GRAPH_WEAK_TEXT,
     );
     let mut details: Vec<String> = Vec::new();
     if let Some((text, _, _)) = due_label(outline, todo) {
@@ -1508,7 +1519,7 @@ fn paint_node(
         painter,
         details.join(" · "),
         12.0 * zoom,
-        GREY,
+        GRAPH_WEAK_TEXT,
         place.width() - 20.0 * zoom,
     );
     painter.galley(
@@ -1517,7 +1528,7 @@ fn paint_node(
             place.bottom() - 9.0 * zoom - galley.size().y,
         ),
         galley,
-        GREY,
+        GRAPH_WEAK_TEXT,
     );
 }
 
