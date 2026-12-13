@@ -256,6 +256,14 @@ impl Advisor for CountingAdvisor {
         self.inner.review_todo_change(request)
     }
 
+    fn choose_usage_rules(
+        &self,
+        request: &crate::advisor::UsageRulesRequest,
+    ) -> Result<Vec<String>, JudgeError> {
+        self.count();
+        self.inner.choose_usage_rules(request)
+    }
+
     fn plan_week(&self, request: &WeekPlanRequest) -> Result<WeekPlanAnswer, JudgeError> {
         self.count();
         self.inner.plan_week(request)

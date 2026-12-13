@@ -71,6 +71,34 @@ pub struct TodoItem {
     /// a group waits for all of its to-dos. Ids that are no longer open count as finished.
     #[serde(default)]
     pub after: Vec<String>,
+    /// The program usage rules ([`UsageRule`]) that apply while it is the task, by id: chosen
+    /// by the AI (or the user) when it is added or edited. Ids no longer in
+    /// [`PlannerConfig::usage_rules`] are ignored.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub usage_rules: Vec<String>,
+}
+
+/// Responsibility: Describe one of the owner's program usage rules (the owner: "AI 금지 규칙을
+/// 추가로 설정할 수 있게 하자 … 각 프로그램 사용 규칙은 적용할 시점과 적용할 내용으로
+/// 처리됨"): when it applies ("취미 생활일 경우") and what it says ("노래 듣는 걸 허용").
+/// A to-do names the rules that fit it ([`TodoItem::usage_rules`]); while it is the task, the
+/// window check follows them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UsageRule {
+    /// Stable id (`u<milliseconds>`); lists of rules merge by it in a sync.
+    pub id: String,
+    /// When it applies: which kind of to-do it is for.
+    pub when: String,
+    /// What it says while such a to-do runs.
+    pub rule: String,
+}
+
+impl UsageRule {
+    /// "취미 생활일 경우 → 노래 듣는 걸 허용", as the AI and the screens show it.
+    pub fn text(&self) -> String {
+        format!("{} → {}", self.when.trim(), self.rule.trim())
+    }
 }
 
 fn default_priority() -> u8 {
@@ -97,6 +125,7 @@ impl TodoItem {
             parent: None,
             rank: 0.0,
             after: Vec::new(),
+            usage_rules: Vec::new(),
         }
     }
 }
@@ -259,6 +288,9 @@ pub struct PlannerConfig {
     /// so they could be used to dodge work; like the life rules they change only in the
     /// settings.
     pub appointment_rules: String,
+    /// The owner's program usage rules ([`UsageRule`]); like the life rules they change only
+    /// in the settings (scheduled in strict mode).
+    pub usage_rules: Vec<UsageRule>,
     /// The owner's standing rules for how time is spent ("no leisure before
     /// 18:00 on weekdays", "a 30-minute break after two hours of work"). Every
     /// AI decision of the planner follows them. They change only in the settings
@@ -828,6 +860,11 @@ pub struct ProposalInput {
     pub parent: Option<String>,
     /// [`TodoItem::after`]; `None` leaves it as it is when editing.
     pub after: Option<Vec<String>>,
+    /// [`TodoItem::usage_rules`] the user chose (in strict mode the AI checks that they fit);
+    /// `None`: the AI chooses them when the to-do is added or its title, notes or
+    /// conditions change.
+    #[serde(default)]
+    pub usage_rules: Option<Vec<String>>,
 }
 
 /// Responsibility: Record one proposed to-do and the AI's decision.
@@ -1167,6 +1204,9 @@ pub struct PlannerStatus {
     /// Appointments that have not ended, soonest first.
     #[serde(default)]
     pub appointments: Vec<Appointment>,
+    /// The owner's program usage rules, to name the ones a to-do has.
+    #[serde(default)]
+    pub usage_rules: Vec<UsageRule>,
     /// Every appointment on the list once, for the to-do tab's list ([`ListedAppointment`]).
     #[serde(default)]
     pub appointment_list: Vec<ListedAppointment>,

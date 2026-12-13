@@ -224,6 +224,11 @@ struct TodoForm {
     /// Editing: where it was and what it waited for, so only a change of them is sent.
     original_parent: Option<String>,
     original_after: Vec<String>,
+    /// The program usage rules the user chose ("직접 고르기"); `None`: the AI chooses them
+    /// (the owner: "사용자도 고를 수 있음").
+    usage_rules: Option<Vec<String>>,
+    /// Editing: the rules the to-do has now, to show next to the choice.
+    current_usage_rules: Vec<String>,
 }
 
 impl TodoForm {
@@ -245,6 +250,9 @@ impl TodoForm {
             "repeat": self.repeat,
             "group": self.group,
         });
+        if let Some(usage_rules) = &self.usage_rules {
+            draft["usage_rules"] = json!(usage_rules);
+        }
         if !editing {
             draft["parent"] = json!(self.parent);
             draft["after"] = json!(self.after);
@@ -484,6 +492,13 @@ impl FocusApp {
                         }
                         if !todo.constraints.is_empty() {
                             ui.label(format!("조건: {}", todo.constraints));
+                        }
+                        // What the window check follows while this task runs.
+                        if !todo.usage_rules.is_empty() {
+                            ui.label(format!(
+                                "프로그램 사용 규칙: {}",
+                                usage_rules_text(&todo.usage_rules, &planner.usage_rules)
+                            ));
                         }
                         let time = current_time(planner, todo);
                         let left = match time.remaining {
@@ -1227,6 +1242,8 @@ impl FocusApp {
             after: todo.after.clone(),
             original_parent: todo.parent.clone(),
             original_after: todo.after.clone(),
+            usage_rules: None,
+            current_usage_rules: todo.usage_rules.clone(),
         };
         self.todo_ui.editing = Some(todo.id.clone());
         self.todo_ui.form_open = true;
@@ -1527,6 +1544,12 @@ impl FocusApp {
             } else {
                 format!("조건: {}", todo.constraints)
             });
+            if !todo.group && !planner.usage_rules.is_empty() {
+                ui.label(format!(
+                    "프로그램 사용 규칙: {}",
+                    usage_rules_text(&todo.usage_rules, &planner.usage_rules)
+                ));
+            }
             ui.small(format!(
                 "마감 {} · 중요도 {} · 예상 {} · 들인 시간 {}",
                 todo.deadline
@@ -1604,6 +1627,8 @@ impl FocusApp {
             after: draft.after.clone().unwrap_or_default(),
             original_parent: None,
             original_after: Vec::new(),
+            usage_rules: draft.usage_rules.clone(),
+            current_usage_rules: Vec::new(),
         };
         match &record.change {
             TodoChange::Add { todo } => {
@@ -1616,6 +1641,7 @@ impl FocusApp {
                 let mut form = from_draft(todo);
                 if let Some(before) = &record.before {
                     form.group = before.group;
+                    form.current_usage_rules = before.usage_rules.clone();
                     form.original_parent = before.parent.clone();
                     form.original_after = before.after.clone();
                     if todo.parent.is_none() {
@@ -1790,6 +1816,7 @@ impl FocusApp {
                     ui.end_row();
                 } else {
                     todo_only_rows_ui(ui, form, priority_zero, estimate_zero);
+                    usage_rules_rows_ui(ui, form, &planner.usage_rules);
                 }
                 ui.label("이유");
                 ui.add(
@@ -2795,4 +2822,70 @@ mod tests {
             std::time::Instant::now() - NOTES_SAVE_WAIT - std::time::Duration::from_secs(1);
         assert!(save_arrived(&ticked, long_ago, &older));
     }
+}
+
+/// The rules `ids` names, as "적용할 내용(적용할 때)", or "없음".
+fn usage_rules_text(ids: &[String], rules: &[task_planner::UsageRule]) -> String {
+    let named: Vec<String> = rules
+        .iter()
+        .filter(|rule| ids.contains(&rule.id))
+        .map(|rule| format!("{}({})", rule.rule.trim(), rule.when.trim()))
+        .collect();
+    if named.is_empty() {
+        "없음".to_string()
+    } else {
+        named.join(", ")
+    }
+}
+
+/// The form's row for the program usage rules: the AI chooses them, or the user does (in
+/// strict mode the AI checks that the chosen ones fit).
+fn usage_rules_rows_ui(ui: &mut egui::Ui, form: &mut TodoForm, rules: &[task_planner::UsageRule]) {
+    if rules.is_empty() {
+        return;
+    }
+    ui.label("프로그램 사용 규칙");
+    ui.vertical(|ui| {
+        let mut by_hand = form.usage_rules.is_some();
+        ui.horizontal(|ui| {
+            ui.radio_value(&mut by_hand, false, "AI가 정함");
+            ui.radio_value(&mut by_hand, true, "직접 고르기");
+        });
+        if by_hand && form.usage_rules.is_none() {
+            form.usage_rules = Some(form.current_usage_rules.clone());
+        } else if !by_hand {
+            form.usage_rules = None;
+        }
+        if let Some(chosen) = &mut form.usage_rules {
+            for rule in rules {
+                let mut on = chosen.contains(&rule.id);
+                if ui
+                    .checkbox(
+                        &mut on,
+                        format!("{} → {}", rule.when.trim(), rule.rule.trim()),
+                    )
+                    .changed()
+                {
+                    if on {
+                        chosen.push(rule.id.clone());
+                    } else {
+                        chosen.retain(|id| id != &rule.id);
+                    }
+                }
+            }
+            ui.small("엄격 모드에서는 고른 규칙이 이 할 일에 맞는지 AI가 심사합니다.");
+        } else {
+            ui.small(
+                "할 일을 추가하거나 제목, 메모, 조건을 고치면 AI가 규칙 목록에서 이 할 일에 맞는 \
+                 규칙을 고릅니다.",
+            );
+        }
+        if !form.current_usage_rules.is_empty() {
+            ui.small(format!(
+                "지금: {}",
+                usage_rules_text(&form.current_usage_rules, rules)
+            ));
+        }
+    });
+    ui.end_row();
 }

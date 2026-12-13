@@ -16,6 +16,13 @@ window title, how long it was in front), the window that is in front right now \
 and usually a screenshot of that screen. Decide whether the window in front right \
 now is plausibly needed for the declared task.
 
+The declared task may end with the owner's program usage rules for it, marked \
+\"프로그램 사용 규칙\" (for example \"노래 듣는 걸 허용\", listening to music is \
+allowed). The owner set them for this kind of task and they are binding: a window \
+that a rule allows is on_task or not_related, even when the task itself does not \
+need it; a window that a rule forbids is off_task. Apply a rule only to what it \
+says, never beyond it.
+
 Answer on_task when it serves the task directly, or is a short, ordinary support \
 activity for it (documentation, search, reference material, communication about \
 the task, file managers, terminals, settings). Answer off_task when it is clearly \

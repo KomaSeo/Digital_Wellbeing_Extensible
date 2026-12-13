@@ -17,7 +17,7 @@
 
 use crate::advisor::{
     AdvisorProvider, AppointmentRequest, PickRequest, Review, ReviewRequest, ReviewedTodo,
-    TodoChangeRequest, WeekPlanAnswer, WeekPlanRequest,
+    TodoChangeRequest, UsageRulesRequest, WeekPlanAnswer, WeekPlanRequest,
 };
 use crate::focus_link::{FocusLink, WatchedTask};
 use crate::model::{
@@ -25,8 +25,8 @@ use crate::model::{
     AssignmentSpan, ChangeKind, ChangeRecord, DoneRecord, EstimateMiss, ExtensionOffer, IdleSpan,
     ListedAppointment, MissCause, PlannerConfig, PlannerState, PlannerStatus, ProposalInput,
     SplitPart, TaskNotes, TaskStep, TimetableEntry, TimetableKind, TodoChange, TodoChangeRecord,
-    TodoItem, TodoListWrite, WaitingItem, WeekPlan, WeekPlanDay, WeekPlanTodo, WhenTimeIsUp,
-    APPOINTMENT_GRACE_MINUTES,
+    TodoItem, TodoListWrite, UsageRule, WaitingItem, WeekPlan, WeekPlanDay, WeekPlanTodo,
+    WhenTimeIsUp, APPOINTMENT_GRACE_MINUTES,
 };
 use crate::outline::Outline;
 use ai_client::JudgeError;
@@ -550,6 +550,7 @@ impl TaskPlanner {
             group_accuracy: crate::time::estimate_accuracy(&state.done).1,
             appointments: self.appointments(now),
             appointment_list: self.appointment_list(now),
+            usage_rules: self.config.get().usage_rules,
             waiting: state.waiting.clone(),
             cheat: self.cheat_view(&state, now),
             open_todos,
@@ -818,6 +819,24 @@ impl TaskPlanner {
         // rules and instructions (the AI also sees the recent to-do changes).
         let state = self.state.get();
         let change = clean_change(change, now)?;
+        // Rules the user chose: only ones on the owner's list.
+        let change = match change {
+            TodoChange::Add { mut todo } => {
+                let rules = self.config.get().usage_rules;
+                todo.usage_rules = todo
+                    .usage_rules
+                    .map(|chosen| known_usage_rules(&chosen, &rules));
+                TodoChange::Add { todo }
+            }
+            TodoChange::Edit { todo_id, mut todo } => {
+                let rules = self.config.get().usage_rules;
+                todo.usage_rules = todo
+                    .usage_rules
+                    .map(|chosen| known_usage_rules(&chosen, &rules));
+                TodoChange::Edit { todo_id, todo }
+            }
+            other => other,
+        };
         let outline = Outline::new(&open);
         // Groups, moves and the order are put in force without asking the AI.
         let review_by = if review_by == TodoChangeReview::ByTheAi && needs_no_review(&change, &open)
@@ -949,7 +968,13 @@ impl TaskPlanner {
             };
             let after = match &change {
                 // The user's own fields, and the defaults for the empty ones (no AI fills them).
-                TodoChange::Add { todo } => Some(completed_todo(now, todo, None, &outline)),
+                TodoChange::Add { todo } => Some(completed_todo(
+                    now,
+                    todo,
+                    None,
+                    &outline,
+                    &config.usage_rules,
+                )),
                 TodoChange::Edit { todo, .. } => {
                     target.as_ref().map(|before| edited(before, todo, &outline))
                 }
@@ -962,17 +987,51 @@ impl TaskPlanner {
                 TodoChange::Split { .. } => split.as_ref().map(|(kept, _)| kept.clone()),
                 _ => None,
             };
+            // Outside strict mode no review chooses the program usage rules: the AI is asked
+            // for them alone (the owner: "그때도 AI가 정함").
+            let rules_due = match &change {
+                TodoChange::Add { todo } => todo.usage_rules.is_none(),
+                TodoChange::Edit { todo, .. } => content_changed(todo),
+                _ => false,
+            };
+            let mut rules_failed = None;
+            let after = match after {
+                Some(mut item) if rules_due && !item.group && !config.usage_rules.is_empty() => {
+                    let chosen = (self.advisor)(&self.focus.ai_settings()).and_then(|advisor| {
+                        advisor.choose_usage_rules(&UsageRulesRequest {
+                            todo: &item,
+                            usage_rules: &config.usage_rules,
+                        })
+                    });
+                    match chosen {
+                        Ok(chosen) => {
+                            item.usage_rules = known_usage_rules(&chosen, &config.usage_rules)
+                        }
+                        Err(error) => rules_failed = Some(error.to_string()),
+                    }
+                    Some(item)
+                }
+                other => other,
+            };
             let record = TodoChangeRecord {
                 id: format!("c{}", now.timestamp_millis()),
                 at: now,
-                reply: if review_by == TodoChangeReview::None {
-                    "아직 엄격 모드가 아니어서 AI 심사 없이 바로 적용했습니다."
-                } else if matches!(change, TodoChange::Split { .. }) {
-                    "같은 일을 단계의 경계로 나눈 것이라서 AI 심사 없이 바로 적용했습니다."
-                } else {
-                    "묶음, 위치, 먼저 끝낼 일, 예상 시간의 변경이라서 AI 심사 없이 바로 적용했습니다."
-                }
-                .to_string(),
+                reply: format!(
+                    "{}{}",
+                    if review_by == TodoChangeReview::None {
+                        "아직 엄격 모드가 아니어서 AI 심사 없이 바로 적용했습니다."
+                    } else if matches!(change, TodoChange::Split { .. }) {
+                        "같은 일을 단계의 경계로 나눈 것이라서 AI 심사 없이 바로 적용했습니다."
+                    } else {
+                        "묶음, 위치, 먼저 끝낼 일, 예상 시간의 변경이라서 AI 심사 없이 바로 적용했습니다."
+                    },
+                    rules_failed
+                        .map(|error| format!(
+                            " 프로그램 사용 규칙은 AI가 정하지 못했습니다({error}). 할 일을 고쳐서 \
+                             직접 고를 수 있습니다."
+                        ))
+                        .unwrap_or_default()
+                ),
                 change,
                 reason,
                 via: via.trim().chars().take(40).collect(),
@@ -999,6 +1058,7 @@ impl TaskPlanner {
                 open: &open,
                 recent_changes: &recent,
                 history: &history,
+                usage_rules: &config.usage_rules,
             })
         });
         let (approved, reply, ai_failed, filled) = match review {
@@ -1011,7 +1071,13 @@ impl TaskPlanner {
             ),
         };
         let after = match &change {
-            TodoChange::Add { todo } => Some(completed_todo(now, todo, filled.as_ref(), &outline)),
+            TodoChange::Add { todo } => Some(completed_todo(
+                now,
+                todo,
+                filled.as_ref(),
+                &outline,
+                &config.usage_rules,
+            )),
             TodoChange::Move { parent, .. } => target
                 .as_ref()
                 .map(|before| moved(before, parent.as_deref())),
@@ -1026,6 +1092,14 @@ impl TaskPlanner {
                 {
                     if let Some(filled) = &filled {
                         after.constraints = clip(&filled.constraints, MAX_CONSTRAINTS_CHARS);
+                    }
+                }
+                // What the to-do is changed: the AI's program usage rules, unless the user
+                // chose them.
+                if content_changed(todo) {
+                    if let Some(filled) = &filled {
+                        after.usage_rules =
+                            known_usage_rules(&filled.usage_rules, &config.usage_rules);
                     }
                 }
                 after
@@ -1259,6 +1333,11 @@ impl TaskPlanner {
                     if todo.constraints.is_empty() && before.constraints != after.constraints {
                         changed_fields
                             .insert("constraints".into(), json!(after.constraints.clone()));
+                    }
+                    // The program usage rules the AI chose for the changed to-do.
+                    if todo.usage_rules.is_none() && before.usage_rules != after.usage_rules {
+                        changed_fields
+                            .insert("usage_rules".into(), json!(after.usage_rules.clone()));
                     }
                     // Into another group: at the end of it.
                     if before.rank != after.rank {
@@ -2518,6 +2597,15 @@ impl TaskPlanner {
             if !steps_left.is_empty() {
                 task.push_str(&format!("\n(남은 단계: {})", steps_left.join(", ")));
             }
+            // The program usage rules the to-do names: the window check follows them (the
+            // owner: "금지 여부를 판단하는 프롬프트에 … 프로그램 사용 규칙을 넣는 방식으로").
+            let rules = self.usage_rules_of(assignment.todo_id.as_deref());
+            if !rules.is_empty() {
+                task.push_str(&format!(
+                    "\n(프로그램 사용 규칙, 이 할 일을 하는 동안 꼭 따릅니다: {})",
+                    rules.join("; ")
+                ));
+            }
             task
         };
         let scope = assignment
@@ -2525,6 +2613,24 @@ impl TaskPlanner {
             .clone()
             .unwrap_or_else(|| "free".to_string());
         WatchedTask { task, scope }
+    }
+
+    /// What the program usage rules of the to-do `todo_id` say, in the owner's order.
+    fn usage_rules_of(&self, todo_id: Option<&str>) -> Vec<String> {
+        let Some(todo) = todo_id.and_then(|todo_id| {
+            self.open_todos()
+                .into_iter()
+                .find(|todo| todo.id == todo_id)
+        }) else {
+            return Vec::new();
+        };
+        self.config
+            .get()
+            .usage_rules
+            .iter()
+            .filter(|rule| todo.usage_rules.contains(&rule.id) && !rule.rule.trim().is_empty())
+            .map(|rule| rule.rule.trim().to_string())
+            .collect()
     }
 
     fn end(&self, now: DateTime<Utc>) -> Result<(), PlannerError> {
@@ -2842,6 +2948,8 @@ fn split_todos(
             proposed: true,
             repeat: false,
             away_from_computer: before.away_from_computer,
+            // The same work, cut into parts: the same program usage rules.
+            usage_rules: before.usage_rules.clone(),
             group: false,
             parent: if keep_first {
                 before.parent.clone()
@@ -3121,6 +3229,7 @@ fn completed_todo(
     draft: &ProposalInput,
     filled: Option<&ReviewedTodo>,
     outline: &Outline,
+    rules: &[UsageRule],
 ) -> TodoItem {
     let filled = filled.cloned().unwrap_or_default();
     let deadline = draft
@@ -3163,7 +3272,21 @@ fn completed_todo(
         parent: draft.parent.clone(),
         rank: next_rank(outline, draft.parent.as_deref()),
         after: draft.after.clone().unwrap_or_default(),
+        // The user's choice, or the AI's: only rules on the owner's list.
+        usage_rules: known_usage_rules(
+            draft.usage_rules.as_ref().unwrap_or(&filled.usage_rules),
+            rules,
+        ),
     }
+}
+
+/// `chosen` rule ids that are on the owner's list `rules`, in the list's order, once each.
+fn known_usage_rules(chosen: &[String], rules: &[UsageRule]) -> Vec<String> {
+    rules
+        .iter()
+        .filter(|rule| chosen.iter().any(|id| id == &rule.id))
+        .map(|rule| rule.id.clone())
+        .collect()
 }
 
 /// `before` with the fields the user set in `draft`; moved into another group, at its end.
@@ -3276,7 +3399,17 @@ fn edited_fields(draft: &ProposalInput) -> Map<String, Value> {
     if let Some(after) = &draft.after {
         changed_fields.insert("after".into(), json!(after));
     }
+    if let Some(usage_rules) = &draft.usage_rules {
+        changed_fields.insert("usage_rules".into(), json!(usage_rules));
+    }
     changed_fields
+}
+
+/// The edit changes what the to-do is (its title, notes or conditions): the AI chooses its
+/// program usage rules again, unless the user chose them.
+fn content_changed(draft: &ProposalInput) -> bool {
+    draft.usage_rules.is_none()
+        && (!draft.title.is_empty() || !draft.notes.is_empty() || !draft.constraints.is_empty())
 }
 
 /// `now` in local time as the AI reads it (the real time, or a simulation's).

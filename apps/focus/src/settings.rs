@@ -144,6 +144,12 @@ const APPOINTMENT_RULES: Block = Block {
     paths: &[&["appointment_rules"]],
     has_default: false,
 };
+const USAGE_RULES: Block = Block {
+    id: "usage_rules",
+    file: "planner",
+    paths: &[&["usage_rules"]],
+    has_default: false,
+};
 const CHEAT: Block = Block {
     id: "cheat",
     file: "planner",
@@ -251,12 +257,13 @@ const TIME_ZONE: Block = Block {
     has_default: false,
 };
 /// Every group; an edit outside them (such as a timestamp) is not the user's.
-const BLOCKS: [&Block; 24] = [
+const BLOCKS: [&Block; 25] = [
     &API_KEY,
     &MODEL,
     &BUDGET,
     &LIFE_RULES,
     &APPOINTMENT_RULES,
+    &USAGE_RULES,
     &APPOINTMENT_INSTRUCTION,
     &EXTENSION_INSTRUCTION,
     &PICK_INSTRUCTION,
@@ -1591,6 +1598,19 @@ impl SettingsTab {
         }
         self.block_bar(ui, &APPOINTMENT_RULES, snapshot, protected);
 
+        crate::style::section(ui, "프로그램 사용 규칙");
+        ui.label(
+            "할 일의 종류에 따라 창 검사가 따를 규칙입니다. 규칙마다 적용할 때(어떤 할 일에)와 \
+             적용할 내용을 적습니다. 할 일을 만들거나 고칠 때 AI가 이 목록에서 그 할 일에 맞는 \
+             규칙을 고르고(할 일 탭에서 직접 고를 수도 있습니다), 그 할 일을 하는 동안 창 검사와 \
+             접근 요청 심사가 그 규칙을 따릅니다. 목록을 바꿔도 이미 있는 할 일의 규칙은 그 할 일을 \
+             고칠 때 다시 정해집니다.",
+        );
+        if let Some(drafts) = &mut self.drafts {
+            usage_rules_ui(ui, &mut drafts.planner.usage_rules);
+        }
+        self.block_bar(ui, &USAGE_RULES, snapshot, protected);
+
         self.cheat_ui(ui, snapshot, protected, cheat_now);
 
         crate::style::section(ui, "AI 지시문");
@@ -2901,9 +2921,14 @@ impl SettingsTab {
                         _ => (GREEN, "적용하면 바로"),
                     }
                 };
+                let described = if block.id == USAGE_RULES.id {
+                    usage_rule_edit_text(edit, &current[index], &in_force)
+                } else {
+                    redact(&edit.describe())
+                };
                 ui.horizontal_wrapped(|ui| {
                     ui.colored_label(color, when);
-                    ui.small(redact(&edit.describe()));
+                    ui.small(described);
                 });
             }
             let secret = block.id == API_KEY.id;
@@ -4207,5 +4232,95 @@ mod nearest_morning_tests {
             nearest_morning_day(at(31, 21, 0)),
             chrono::NaiveDate::from_ymd_opt(2027, 1, 1).unwrap()
         );
+    }
+}
+
+/// The list of program usage rules: when each applies and what it says, a button to take it
+/// off, and one to add a rule (the owner: "프로그램 사용 규칙은 리스트 형식").
+/// One change to the program usage rules in words, e.g. "규칙 추가·바꿈: 취미 생활일 경우 → 노래 듣는 걸 허용"
+/// (the generic line would show the rule's JSON).
+fn usage_rule_edit_text(edit: &Edit, draft: &Value, in_force: &Value) -> String {
+    let rule_text = |item: &Value| {
+        format!(
+            "{} → {}",
+            item.get("when")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim(),
+            item.get("rule")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+        )
+    };
+    let find = |file: &Value, wanted: &str| {
+        file.get("usage_rules")
+            .and_then(Value::as_array)
+            .and_then(|rules| {
+                rules
+                    .iter()
+                    .find(|rule| rule.get("id").and_then(Value::as_str) == Some(wanted))
+            })
+            .map(rule_text)
+            .unwrap_or_else(|| wanted.to_string())
+    };
+    match edit {
+        Edit::PutListItem {
+            item: Some(item), ..
+        } => format!("규칙 추가·바꿈: {}", rule_text(item)),
+        Edit::PutListItem { id, item: None, .. } => format!("규칙 지움: {}", find(in_force, id)),
+        Edit::MergeListItem { id, .. } => format!("규칙 바꿈: {}", find(draft, id)),
+        _ => edit.describe(),
+    }
+}
+
+fn usage_rules_ui(ui: &mut egui::Ui, rules: &mut Vec<task_planner::UsageRule>) {
+    let mut removed = None;
+    // Fixed widths per row (a Grid squeezes text boxes to its columns' first-frame width).
+    let when_width = 200.0;
+    let rule_width = (ui.available_width() - when_width - 80.0).clamp(240.0, 640.0);
+    let row_height = ui.spacing().interact_size.y;
+    let left = egui::Layout::left_to_right(egui::Align::Center);
+    ui.horizontal(|ui| {
+        ui.allocate_ui_with_layout(egui::vec2(when_width, row_height), left, |ui| {
+            ui.set_min_width(when_width);
+            ui.strong("적용할 때");
+        });
+        ui.allocate_ui_with_layout(egui::vec2(rule_width, row_height), left, |ui| {
+            ui.set_min_width(rule_width);
+            ui.strong("적용할 내용");
+        });
+    });
+    for (index, rule) in rules.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            ui.add_sized(
+                [when_width, row_height],
+                egui::TextEdit::singleline(&mut rule.when).hint_text("예: 취미 생활일 경우"),
+            );
+            ui.add_sized(
+                [rule_width, row_height],
+                egui::TextEdit::singleline(&mut rule.rule).hint_text("예: 노래 듣는 걸 허용"),
+            );
+            if ui.small_button("지우기").clicked() {
+                removed = Some(index);
+            }
+        });
+    }
+    if let Some(index) = removed {
+        rules.remove(index);
+    }
+    if rules.is_empty() {
+        ui.weak("아직 규칙이 없습니다.");
+    }
+    if ui.button("+ 규칙 추가").clicked() {
+        // A new id that no other rule has, even when two are added in the same millisecond.
+        let mut stamp = Utc::now().timestamp_millis();
+        while rules.iter().any(|rule| rule.id == format!("u{stamp}")) {
+            stamp += 1;
+        }
+        rules.push(task_planner::UsageRule {
+            id: format!("u{stamp}"),
+            ..Default::default()
+        });
     }
 }
