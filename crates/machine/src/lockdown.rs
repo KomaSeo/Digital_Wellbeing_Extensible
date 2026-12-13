@@ -27,10 +27,10 @@
 //! In every lock but a broken connection, nothing is closed: the Focus app covers every
 //! screen, always in front ([`Lockdown::covers_screen`]); only a program kept in front of it
 //! is closed, and every program when the Focus app does not run.
-//! Walkthrough (Korean): `docs/ai_focus_rule.md` 5.13.
+//! Walkthrough (Korean): `docs/ai_window_check.md` 5.13.
 
 use ai_client::connection::{Connection, KeyProblem};
-use ai_focus_rule::AiFocusStore;
+use ai_window_check::AiFocusStore;
 use enforcer::{normalize_process_name, BlockEvent, BlockRule, ProcessSnapshot};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -290,7 +290,7 @@ impl LockdownRule {
     fn held_in_front(
         &self,
         processes: &[ProcessSnapshot],
-        config: &ai_focus_rule::AiFocusConfig,
+        config: &ai_window_check::AiFocusConfig,
         lockdown: &Lockdown,
     ) -> Vec<BlockEvent> {
         let mut in_front_since = self.in_front_since.lock();
@@ -385,7 +385,7 @@ impl BlockRule for LockdownRule {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ai_focus_rule::AiFocusConfig;
+    use ai_window_check::AiFocusConfig;
 
     fn process(name: &str, exe: &str) -> ProcessSnapshot {
         ProcessSnapshot {

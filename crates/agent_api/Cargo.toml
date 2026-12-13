@@ -10,7 +10,7 @@ machine = { workspace = true }
 system_care = { workspace = true }
 setting_edits = { workspace = true }
 ai_client = { workspace = true }
-ai_focus_rule = { workspace = true }
+ai_window_check = { workspace = true }
 task_planner = { workspace = true }
 enforcer = { workspace = true }
 sync = { workspace = true }

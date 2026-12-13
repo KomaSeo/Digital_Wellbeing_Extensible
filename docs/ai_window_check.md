@@ -1,6 +1,6 @@
-# AI 집중 규칙(AI Focus Rule) 코드 설명서
+# AI 창 검사(AI window check) 코드 설명서
 
-이 문서는 `crates/ai_focus_rule` 모듈이 무엇을 하는지, 어떤 순서로 동작하는지, 개발자가 왜 그렇게 만들었는지 설명합니다.
+이 문서는 `crates/ai_window_check` 모듈이 무엇을 하는지, 어떤 순서로 동작하는지, 개발자가 왜 그렇게 만들었는지 설명합니다.
 독자가 코드를 옆에 열어 놓고 함께 읽는 것을 전제로 썼습니다. 이 문서는 함수 이름을 `파일::함수` 형태로 적습니다.
 
 ---
@@ -11,6 +11,7 @@
 
 | 말 | 뜻 |
 |---|---|
+| **AI 창 검사** (`ai_window_check`) | 이 문서가 설명하는 모듈입니다. 맨 앞 창을 3초마다 확인하고, 지금 할 일과 맞는지 AI에게 판정을 받아, 딴짓으로 판정된 앱과 탭을 막습니다. Focus 앱의 화면은 이 모듈이 하는 일을 "AI 검사" 또는 "창 검사"라고 부릅니다. 예전 이름은 "AI 집중 규칙"(`ai_focus_rule`)이었습니다. "규칙"이라는 말은 사용자가 적는 규칙(생활 규칙, 약속 규칙, 프로그램 사용 규칙)에 쓰려고 rc.116부터 이름을 바꿨습니다. 설정 파일 이름 `ai_focus.json`과 그 설정 묶음의 이름 `ai_focus`는 예전 설치와 동기화 때문에 그대로 둡니다. |
 | **현재 할 일** (task) | 사용자가 "지금 이 일을 한다"고 적은 문장입니다. AI는 이 문장을 기준으로 창을 판정합니다. |
 | **데일리 웰빙(daily wellbeing)** | AI가 창을 검사하는 상태입니다. 이 앱은 하루 종일 돌고, 데일리 웰빙이 켜져 있을 때만 AI 검사가 돌아갑니다. 머신 설치에서는 할 일 플래너가 할 일을 할당하면 켜집니다. 플래너는 언제나 켜져 있고, 사용자는 지금 할 일을 직접 적지 않습니다([`task_planner.md`](task_planner.md) 4.1절). Windows 로그인 세션과는 관계가 없습니다. 코드에서는 설정의 `session_active` 값이 이 상태를 나타내고, 요청 이름도 `start_session`, `stop_session`입니다. |
 | **AI 검사 멈추기** | 사용자가 데일리 웰빙을 끄는 것입니다. 머신 설치의 Focus 앱에서는 일하기 탭에서 변경 요청 "AI 검사 멈추기"를 보내고, AI가 그 이유를 승인해야 멈춥니다. AI 검사를 멈춰도 블랙리스트, 항상 막을 웹사이트, 이미 걸린 차단은 그대로 적용됩니다. |
@@ -51,7 +52,7 @@
 ## 1. 파일 구성
 
 ```
-crates/ai_focus_rule/src/
+crates/ai_window_check/src/
 ├── lib.rs           다른 모듈이 쓸 타입을 밖으로 내보낸다
 ├── config.rs        설정(AiFocusConfig)과, 설정 파일을 읽어 들이는 저장소(AiFocusStore)를 정의한다. 탭 제목이 항상 막을 웹사이트와 맞는지도 정한다
 ├── judge.rs         "이 창이 할 일에 필요한가?"를 판단하는 Judge 트레이트와 Claude 구현(ClaudeJudge)을 정의한다
@@ -62,13 +63,13 @@ crates/ai_focus_rule/src/
     └── windows.rs   Windows 구현: 맨 앞 창 조회, 화면 캡처, Ctrl+W 보내기
 ```
 
-Claude API 호출(`claude.rs`), AI 연결 상태(`connection.rs`), 토큰 사용량(`usage.rs`), 모델 비교(`comparison.rs`)는 rc.80부터 `crates/ai_client`에, JSON 파일 저장소(`JsonStore`)는 `crates/json_store`에 있습니다. 브라우저에 관한 지식(브라우저 프로그램 이름과 제목 속 이름의 목록, 탭 제목에서 페이지·사이트 읽기, YouTube 채널, 검색어, 잠금 중 남길 페이지)은 `crates/browser_pages`에 있습니다. 모니터는 탭을 어떻게 다룰지(닫을지, 막을지)만 정하고, 제목은 직접 해석하지 않습니다. 할 일 플래너도 이 둘을 쓰고, 이 크레이트(`ai_focus_rule`)에는 의존하지 않습니다.
+Claude API 호출(`claude.rs`), AI 연결 상태(`connection.rs`), 토큰 사용량(`usage.rs`), 모델 비교(`comparison.rs`)는 rc.80부터 `crates/ai_client`에, JSON 파일 저장소(`JsonStore`)는 `crates/json_store`에 있습니다. 브라우저에 관한 지식(브라우저 프로그램 이름과 제목 속 이름의 목록, 탭 제목에서 페이지·사이트 읽기, YouTube 채널, 검색어, 잠금 중 남길 페이지)은 `crates/browser_pages`에 있습니다. 모니터는 탭을 어떻게 다룰지(닫을지, 막을지)만 정하고, 제목은 직접 해석하지 않습니다. 할 일 플래너도 이 둘을 쓰고, 이 크레이트(`ai_window_check`)에는 의존하지 않습니다.
 
 각 파일이 다른 파일을 쓰는 관계는 다음과 같습니다. 화살표는 "왼쪽이 오른쪽을 쓴다"는 뜻입니다.
 
 ```
 apps/service (agent.rs)
-   │  FocusMonitor::new(...) → AiFocusRuleHandle
+   │  FocusMonitor::new(...) → AiWindowCheckHandle
    ▼
 rule.rs ──────► monitor.rs ──────► judge.rs ──► ai_client::claude   (HTTP로 Claude API 호출)
    │               │  └──────────► platform/                (Win32 API, xcap)
@@ -92,7 +93,7 @@ rule.rs ──────► monitor.rs ──────► judge.rs ──�
 | **화면 스레드** (egui의 `update`) | 화면을 다시 그릴 때마다 | 상태를 화면에 보여 주고, 사용자가 바꾼 설정을 저장합니다. | 모니터 상태를 읽습니다("unblock" 버튼은 차단을 지웁니다). 설정을 씁니다. |
 
 세 스레드가 함께 쓰는 객체는 다음과 같습니다.
-- `Arc<FocusMonitor>`: 세 스레드가 같은 모니터 객체를 봅니다. `AiFocusRule`이 이 객체를 들고 있습니다.
+- `Arc<FocusMonitor>`: 세 스레드가 같은 모니터 객체를 봅니다. `AiWindowCheck`이 이 객체를 들고 있습니다.
 - `FocusMonitor.state: Mutex<MonitorState>`: 실행 중의 상태입니다. 활동 기록, 경고 횟수, 차단 목록이 여기에 있습니다.
   agent는 차단 목록을 파일에 저장합니다(9장 3번).
 - `AiFocusStore.inner: Arc<RwLock<AiFocusConfig>>`: 설정입니다. 저장소는 설정이 바뀔 때마다 디스크에 저장합니다.
@@ -334,7 +335,7 @@ fn close_active_tab(&self, foreground: &Foreground) -> bool;         // 그 창�
 
 ### 5.6 Enforcer와의 연결: `active_process_blocks()`
 
-`AiFocusRule::evaluate()`는 0.8초마다 이 함수를 부릅니다. 이 함수는 두 가지 일을 합니다.
+`AiWindowCheck::evaluate()`는 0.8초마다 이 함수를 부릅니다. 이 함수는 두 가지 일을 합니다.
 1. 이 함수는 기한이 지난 차단 항목을 지웁니다. 차단을 풀기 위한 타이머가 따로 없습니다. 대신 이 함수가 목록을 확인할 때마다 지난 항목을 정리합니다.
 2. 이 함수는 남은 차단 항목의 (프로그램 이름, 이유) 목록을 돌려줍니다.
 
@@ -528,7 +529,7 @@ Other open windows (title only; judge each in `others`):
 - **접근 요청으로 풀리지 않습니다.** 모니터는 이 목록을 볼 때 허용(grant)을 보지 않습니다. 이 목록에서 항목을 빼는 것만이 이 차단을 푸는 방법입니다.
 - 브라우저가 아닌 프로그램의 창은 제목이 맞아도 닫지 않습니다. 예를 들어 VS Code의 "youtube.rs - Visual Studio Code"는 닫히지 않습니다.
 - 모니터는 이 목록을 볼 때 검사하지 않는 앱 목록(`always_allow`)을 보지 않습니다. 그래서 브라우저가 그 목록에 있어도 맞는 탭은 닫힙니다.
-- 이 목록으로 닫은 탭은 AI 집중 규칙의 차단 목록(`blocked_tabs`)에 들어가지 않습니다. 차단 목록에 넣지 않아도 다음 확인에서 다시 닫히기 때문입니다.
+- 이 목록으로 닫은 탭은 AI 창 검사의 차단 목록(`blocked_tabs`)에 들어가지 않습니다. 차단 목록에 넣지 않아도 다음 확인에서 다시 닫히기 때문입니다.
 - 머신 설치에서 사용자는 Focus 앱의 설정 탭 → **차단** 영역의 **항상 막을 웹사이트**에서 이 목록을 고칩니다. 엄격 모드이면, 항목을 넣는 것은 엄격한 변경이므로 바로 적용되고, 빼는 것은 느슨한 변경이므로 예약된 업데이트가 됩니다(`machine::setting_edits`, [`multi_account.md`](multi_account.md) 6.4절의 표). 단독 실행 모드의 화면에는 이 목록을 고치는 칸이 없습니다.
 - 모니터는 탭 제목만 봅니다. 그래서 제목에 그 말이 없는 페이지는 닫히지 않고, 너무 넓은 말(예: `a`)은 관계없는 탭까지 닫습니다.
 
@@ -561,7 +562,7 @@ Other open windows (title only; judge each in `others`):
 모든 이유가 엄격 모드일 때만 걸립니다. rc.95까지는 사용 중지의 잠금(`Stopped`)도 있어서 다른 모든 이유보다 먼저 보였지만, rc.96에서 사용 중지와 함께 없앴습니다([`task_planner.md`](task_planner.md) 4.13절). 나머지가 함께 있으면 AI 연결이 먼저, 그다음 인터넷(`Offline`)이 보입니다. 인터넷 잠금은 화면을 덮는 잠금보다 먼저입니다. 화면을 덮으면 Windows 설정을 쓸 수 없기 때문입니다. 예전 버전(rc.54까지)에는 컴퓨터 없이 하는 일을 하는 동안의 잠금(`AwayFromComputer`)도 있었습니다([`task_planner.md`](task_planner.md) 4.11절).
 - **화면 덮기.** 할 일을 기다리는 잠금, 로그인이 필요한 잠금, 일시 정지의 잠금, 보고를 기다리는 잠금에서는 프로그램을 끄지 않습니다(`Lockdown.covers_screen`). 대신 Focus 앱이 테두리 없이 모든 모니터를 덮고, 다른 모든 창보다 위에 있으며, 1초마다 다시 모든 화면을 덮고 맨 앞으로 나옵니다(`apps/focus/src/cover.rs`; Windows에서는 `HWND_TOPMOST`와 가상 화면 전체 크기, 다른 운영체제에서는 전체 화면). 일하기 탭이 보이고, 잠금이 풀리면 창은 원래 자리와 크기로 돌아갑니다. 덮는 동안에는 창을 닫거나 숨길 수 없습니다.
   - 다른 앱과 창은 열린 채로 남습니다. 그래서 백그라운드 앱이 꺼지지 않고, 할 일을 받으면 하던 창이 그대로 있습니다. 소유자가 "앱이나 웹사이트를 도륙내는 대신에, digital wellbeing focus앱이 전체화면으로 전환되게 만들고 항상 맨 앞으로 나오게 만들 수 있나?"라고 묻고, 방식을 듣고 "그래"라고 해서 바뀌었습니다. 예전에는 아래의 AI 연결 잠금처럼 남기는 프로그램 말고는 모두 껐습니다.
-  - **마지막 수단:** 덮는 동안 Windows가 돌아가는 데 필요한 프로그램이 아닌 앱이 5초(`COVER_GRACE`) 넘게 맨 앞에 있으면(Alt+Tab, 다른 "항상 위" 창), 그 앱 하나만 끕니다(`LockdownRule::held_in_front`). agent는 맨 앞 창을 AI 집중 규칙의 모니터에게서 받습니다(`FocusMonitor::foreground_window`).
+  - **마지막 수단:** 덮는 동안 Windows가 돌아가는 데 필요한 프로그램이 아닌 앱이 5초(`COVER_GRACE`) 넘게 맨 앞에 있으면(Alt+Tab, 다른 "항상 위" 창), 그 앱 하나만 끕니다(`LockdownRule::held_in_front`). agent는 맨 앞 창을 AI 창 검사의 모니터에게서 받습니다(`FocusMonitor::foreground_window`).
   - Focus 앱이 돌고 있지 않으면(작업 관리자로 끔, 트레이에서 끝내기) 덮을 것이 없으므로, 예전처럼 남기는 프로그램 말고는 모두 끕니다.
   - AI 연결이 끊긴 잠금은 브라우저로 키를 고쳐야 하므로 화면을 덮지 않고, 아래처럼 프로그램을 끕니다.
 - AI 연결이 끊긴 잠금(과 Focus 앱이 돌지 않을 때의 다른 잠금)에서는 Enforcer의 규칙 `LockdownRule`이 사용자 세션의 프로그램을 모두 끕니다. 다음 프로그램만 남깁니다.
@@ -590,7 +591,7 @@ Other open windows (title only; judge each in `others`):
 
 **한계.** 탭은 제목으로 판단하므로, 제목에 "Claude"가 든 다른 페이지는 열린 채로 남습니다.
 
-**비상 사용 중에 쉬는 것** (rc.101부터): 비상 사용이 시작하면 플래너가 AI 집중 규칙에게 쉬라고 알립니다(`FocusLink::rest`, `AiFocusConfig::cheat_active`). 쉬는 동안 모니터는 항상 막을 웹사이트의 탭만 닫고 창 검사를 하지 않으며(`FocusMonitor::step`), AI가 만든 차단은 프로그램을 막지 않습니다(`AiFocusRule::evaluate`). AI가 만든 차단은 지워지지 않으므로 비상 사용이 끝나면 다시 걸립니다. 항상 막을 프로그램은 다른 규칙(`list_based_rule`)이 막으므로 비상 사용에도 막힙니다. `cheat_active`는 파일에 쓰지 않습니다. agent가 다시 시작하면 플래너가 15초 안에 다시 알립니다.
+**비상 사용 중에 쉬는 것** (rc.101부터): 비상 사용이 시작하면 플래너가 AI 창 검사에게 쉬라고 알립니다(`FocusLink::rest`, `AiFocusConfig::cheat_active`). 쉬는 동안 모니터는 항상 막을 웹사이트의 탭만 닫고 창 검사를 하지 않으며(`FocusMonitor::step`), AI가 만든 차단은 프로그램을 막지 않습니다(`AiWindowCheck::evaluate`). AI가 만든 차단은 지워지지 않으므로 비상 사용이 끝나면 다시 걸립니다. 항상 막을 프로그램은 다른 규칙(`list_based_rule`)이 막으므로 비상 사용에도 막힙니다. `cheat_active`는 파일에 쓰지 않습니다. agent가 다시 시작하면 플래너가 15초 안에 다시 알립니다.
 
 ### 5.14 지금 할 일의 차단 목록 (`SavedBlocks.scope`, rc.94부터)
 
@@ -805,24 +806,26 @@ Anthropic은 공식 Rust SDK를 제공하지 않으므로, 코드는 REST API를
 
 ## 7. Enforcer 연결과 설정 화면 (`rule.rs`)
 
-### 7.1 `AiFocusRule`의 차단 규칙(`BlockRule`) 구현
+### 7.1 `AiWindowCheck`의 차단 규칙(`BlockRule`) 구현
 
-- 이 규칙의 `id()`는 `"ai_focus_rule"`입니다. Enforcer는 차단 기록에 `ai_focus_rule: off-task: <이유>` 형태로 적습니다. 앞의 `ai_focus_rule:`은 Enforcer가 붙입니다.
+`BlockRule`은 Enforcer가 "끌 프로그램"을 묻는 코드의 틀(trait)입니다. 사용자가 적는 규칙과는 관계가 없습니다.
+
+- `AiWindowCheck`의 `id()`는 `"ai_window_check"`입니다. Enforcer는 차단 기록에 `ai_window_check: off-task: <이유>` 형태로 적습니다. 앞의 `ai_window_check:`은 Enforcer가 붙입니다.
 - `evaluate(processes)`는 `active_process_blocks()`로 차단할 이름 목록을 받습니다. 그리고 `evaluate`는 실행 중인 프로그램 중 이름이 같은 것마다 차단 이벤트(`BlockEvent`)를 만듭니다.
   차단 목록이 비어 있으면, `evaluate`는 바로 빈 목록을 돌려줍니다. Enforcer가 0.8초마다 이 함수를 부르므로, 개발자는 이 경우를 빠르게 처리했습니다.
-- **주의:** 이 규칙은 이름으로 차단합니다. 그래서 `steam.exe`가 차단되면, 그 이름의 프로그램이 **모두** 꺼집니다.
+- **주의:** AI 창 검사는 프로그램을 이름으로 차단합니다. 그래서 `steam.exe`가 차단되면, 그 이름의 프로그램이 **모두** 꺼집니다.
 - Enforcer가 **보호하는 프로그램**은 Windows와 데스크톱의 핵심 프로그램(`never_terminate()`, explorer.exe 등)과, Enforcer를 만들 때 넘겨받는 이 앱의 실행 파일(`app_identity::OWN_PROGRAMS`, rc.79부터)입니다. Enforcer는 보호하는 프로그램도 이 함수에 넘기지만, 어느 규칙이 끄라고 해도 그 프로그램은 끄지 않고 다른 프로그램의 도우미로도 끄지 않습니다. 잠금 규칙이 Focus 앱이 도는지 알아야 하기 때문에 목록에서 빼지 않습니다(5.13절, rc.77부터. 예전에는 목록에서 뺐기 때문에 잠금 규칙이 Focus 앱을 보지 못하고 모든 앱을 껐습니다). 모니터도 그 프로그램들을 판정하지 않습니다(5.4절 4번). 그래서 Windows 핵심 프로그램은 두 겹으로 보호됩니다.
 
-### 7.2 `AiFocusRuleHandle`
+### 7.2 `AiWindowCheckHandle`
 
-`AiFocusRuleHandle`은 `ListBasedRuleHandle`과 같은 방식으로 만들었습니다. 이 객체는 `Arc<AiFocusRule>` 하나를 들고 있습니다.
+`AiWindowCheckHandle`은 `ListBasedRuleHandle`과 같은 방식으로 만들었습니다. 이 객체는 `Arc<AiWindowCheck>` 하나를 들고 있습니다.
 `rule()`은 Enforcer에 등록할 차단 규칙이고, `monitor()`는 모니터를 돌려줍니다. agent(`apps/service/src/agent.rs`)는 이 둘로 규칙을 등록하고 모니터 스레드를 시작합니다.
 
 예전에는 이 객체가 설정 화면(`ui()`, `RuleUi`)도 내보냈습니다. 그 화면은 예전 독립 실행 창(`digital-wellbeing.exe`, 단독 실행 모드)의 영어 설정 탭이었고, rc.79에서 그 창과 함께 지웠습니다([`design_decisions.md`](design_decisions.md) 8.129). 지금 설정은 모두 Focus 앱의 설정 탭에서 고칩니다.
 
 ---
 
-## 8. 테스트 (`cargo test -p ai_focus_rule`)
+## 8. 테스트 (`cargo test -p ai_window_check`)
 
 `monitor.rs`의 테스트는 두 가지 가짜 객체를 씁니다.
 - `FakeDesktop`: 테스트가 맨 앞 창을 마음대로 정할 수 있는 가짜 데스크톱입니다. 이 객체는 2560×1440 크기의 회색 화면을 캡처 결과로 돌려주고, 탭을 닫은 횟수를 셉니다.
@@ -915,7 +918,7 @@ YouTube 탭의 질문에 채널 안내가 들어가고 응답 형식에 `channel
   agent가 설정 파일을 쓰는 경우는 설정 탭이나 Claude Desktop이 보낸 내용을 저장할 때(`settings_put`)뿐이고, 이 저장은 이 저장소를 거치지 않습니다.
   `reload_keeping_session()`은 설정 탭의 적용으로 바뀐 설정 파일을 다시 읽습니다. 하지만 이 함수는 사용자가 정한 `session_active`(데일리 웰빙 켜짐 여부)와 `task`(현재 할 일)를 메모리에 있던 값으로 유지합니다.
   그래서 사용자가 설정 탭에서 검사 간격을 바꿔도 AI 검사가 멈추지 않습니다. 또 사용자의 현재 할 일이 공유 설정 파일에 섞여 들어가지 않습니다.
-- **`AiFocusRuleHandle::settings_only(monitor, 허용 폴더, 차단 폴더, 사용량 폴더)`**: 할 일과 판정 기록 칸을 숨기고, 설정과 함께 모든 사용자의 차단 목록, 허용 목록, AI 사용량을 보여 주는 화면 모드입니다. 예전 Focus 앱의 설정 탭이 이 모드를 썼습니다.
+- **`AiWindowCheckHandle::settings_only(monitor, 허용 폴더, 차단 폴더, 사용량 폴더)`**: 할 일과 판정 기록 칸을 숨기고, 설정과 함께 모든 사용자의 차단 목록, 허용 목록, AI 사용량을 보여 주는 화면 모드입니다. 예전 Focus 앱의 설정 탭이 이 모드를 썼습니다.
   지금의 설정 탭(`apps/focus/src/settings.rs`)은 이 화면을 쓰지 않고, 이 앱에 필요한 설정만 자기 화면으로 보여 줍니다([`multi_account.md`](multi_account.md) 6.2절).
 - `VerdictLogEntry`(판정 기록 한 줄)는 이제 JSON에서 다시 읽을 수도 있습니다(`Deserialize`). Focus 앱이 agent에게 판정 기록을 받아서 통계 탭에 보여 주기 때문입니다. 통계 탭은 판정을 "할 일에 맞음"(`on_task`), "관계없음(통과)"(`not_related`), "딴짓"(`off_task`), "애매함"(`unsure`)으로, 결과를 "탭 닫음", "탭 닫음(이미 차단된 탭)", "차단", "차단, 창 최소화", "경고 1/2" 같은 한국어로 바꿔 보여 줍니다. 판정 기록 안의 값은 영어 그대로입니다.
 

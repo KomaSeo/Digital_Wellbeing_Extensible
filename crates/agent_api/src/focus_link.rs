@@ -4,7 +4,7 @@
 //! (key, model, the watched task) and its activity log.
 
 use ai_client::AiSettings;
-use ai_focus_rule::FocusMonitor;
+use ai_window_check::FocusMonitor;
 use std::sync::Arc;
 use task_planner::{FocusLink, WatchedTask};
 

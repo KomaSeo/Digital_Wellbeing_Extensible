@@ -38,7 +38,7 @@
 - **꺼지지 않는 프로그램:** Linux의 핵심 프로그램(init, systemd, Xorg, 데스크톱 셸, 소리 데몬, sshd 등)도 끄지 않는 목록(`enforcer::never_terminate`)에 넣었습니다.
 - **브라우저 목록:** 기본 브라우저 목록에 Linux 프로세스 이름(chromium, firefox-bin 등)을 넣었습니다. 목록의 이름은 어떤 철자로 적어도 맞춰 봅니다(`Chrome`, `chrome`, `chrome.exe`는 모두 같습니다).
 
-**X11 구현이 하는 일** (`crates/ai_focus_rule/src/platform/x11.rs`):
+**X11 구현이 하는 일** (`crates/ai_window_check/src/platform/x11.rs`):
 - 맨 앞 창: 창 관리자가 있으면 `_NET_ACTIVE_WINDOW`를 읽고, 없으면 키보드 포커스를 가진 창에서 위로 올라가며 제목이 있는 창을 찾습니다.
 - 열린 창 목록: `_NET_CLIENT_LIST`를 읽고, 창 관리자가 없으면 화면에 보이는 최상위 창을 씁니다.
 - 프로그램 이름: 창의 `_NET_WM_PID`로 프로세스를 찾고 `/proc/<pid>/exe`에서 이름을 읽습니다. 없으면 창의 `WM_CLASS`를 씁니다.

@@ -43,7 +43,7 @@ use std::path::Path;
 /// `machine.json` (which accounts are managed) is not among them.
 pub const SETTINGS_FILES: [&SettingsFile; 3] = [
     &list_based_rule::SETTINGS_FILE,
-    &ai_focus_rule::SETTINGS_FILE,
+    &ai_window_check::SETTINGS_FILE,
     &task_planner::SETTINGS_FILE,
 ];
 
@@ -732,7 +732,7 @@ fn clear_blocks(data_directory: &Path) {
     let Ok(entries) = fs::read_dir(data_directory.join("blocks")) else {
         return;
     };
-    let empty = serde_json::to_vec_pretty(&ai_focus_rule::SavedBlocks::default())
+    let empty = serde_json::to_vec_pretty(&ai_window_check::SavedBlocks::default())
         .unwrap_or_else(|_| b"{}".to_vec());
     for path in entries
         .filter_map(|entry| entry.ok())
@@ -811,7 +811,7 @@ pub fn put(
     }
     let (stricter, looser): (Vec<Edit>, Vec<Edit>) = edits.into_iter().partition(|edit| {
         direction(name, edit, &in_force) != Direction::Looser
-            || (name == ai_focus_rule::SETTINGS_FILE.name
+            || (name == ai_window_check::SETTINGS_FILE.name
                 && fix_now
                     .iter()
                     .any(|path| edit.path().starts_with(path.as_slice())))
@@ -1456,7 +1456,7 @@ mod tests {
     fn turning_the_protection_off_lifts_every_block() {
         let data_directory = temp_dir("unprotect_blocks");
         fs::create_dir_all(data_directory.join("blocks")).unwrap();
-        let mut saved = ai_focus_rule::SavedBlocks::default();
+        let mut saved = ai_window_check::SavedBlocks::default();
         saved.processes.insert(
             "steam.exe".into(),
             serde_json::from_value(json!({ "reason": "games", "until": null })).unwrap(),
@@ -1477,7 +1477,7 @@ mod tests {
         )
         .unwrap();
         unprotect(&data_directory, now, Unlock::Administrator { device: None }).unwrap();
-        let after: ai_focus_rule::SavedBlocks = serde_json::from_str(
+        let after: ai_window_check::SavedBlocks = serde_json::from_str(
             &fs::read_to_string(data_directory.join("blocks").join("me.json")).unwrap(),
         )
         .unwrap();
@@ -1731,7 +1731,7 @@ mod tests {
         .unwrap();
         protect(&data_directory, start, ProtectionChoice::Permanent).unwrap();
         // The Settings tab sends the whole typed config, defaults included, with one change.
-        let mut full: ai_focus_rule::AiFocusConfig =
+        let mut full: ai_window_check::AiFocusConfig =
             serde_json::from_value(json!({ "api_key": "k", "send_screenshot": false })).unwrap();
         full.send_screenshot = true;
         let outcome = put(

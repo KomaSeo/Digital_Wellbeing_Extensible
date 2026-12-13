@@ -162,7 +162,7 @@ fn care_loop(job: CareJob) {
     // The self-update's check after the service starts has been made (or was not due).
     let mut checked_since_start = false;
     loop {
-        let config: ai_focus_rule::AiFocusConfig =
+        let config: ai_window_check::AiFocusConfig =
             std::fs::read_to_string(machine::ai_focus_path())
                 .ok()
                 .and_then(|raw| serde_json::from_str(&raw).ok())

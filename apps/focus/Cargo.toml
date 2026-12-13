@@ -22,7 +22,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 chrono = { workspace = true }
 parking_lot = { workspace = true }
-ai_focus_rule = { workspace = true }
+ai_window_check = { workspace = true }
 list_based_rule = { workspace = true }
 directories = { workspace = true }
 # The QR code of the phone app's download link (settings tab → 휴대폰).

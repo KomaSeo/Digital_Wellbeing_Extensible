@@ -62,8 +62,8 @@
 //! freely: `start_session` / `stop_session` are refused and the Focus app uses
 //! `assign` and `request_change` (which the AI reviews) instead.
 
-use ai_focus_rule::grants::{Grant, GrantDuration, GrantLogEntry, GrantTarget};
-use ai_focus_rule::{FocusMonitor, VerdictLogEntry};
+use ai_window_check::grants::{Grant, GrantDuration, GrantLogEntry, GrantTarget};
+use ai_window_check::{FocusMonitor, VerdictLogEntry};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -80,8 +80,8 @@ use task_planner::{
 };
 
 /// Re-exported so clients need not depend on the rule crates.
-pub use ai_focus_rule::grants;
-pub use ai_focus_rule::Verdict;
+pub use ai_window_check::grants;
+pub use ai_window_check::Verdict;
 pub use task_planner::{AssignmentSource, ProposalInput as TodoProposal, TodoItem};
 
 pub const BASE_PORT: u16 = 8770;
@@ -162,7 +162,7 @@ pub struct Status {
     pub offline_since: Option<DateTime<Utc>>,
     /// The block the AI made last: the Focus app asks at once what to do about it.
     #[serde(default)]
-    pub last_block: Option<ai_focus_rule::NewBlock>,
+    pub last_block: Option<ai_window_check::NewBlock>,
     /// Programs the enforcer closed (or could not close) lately, newest first: blacklisted
     /// ones, AI blocks and the lockdown alike, windowless background programs included.
     #[serde(default)]
@@ -507,9 +507,9 @@ pub fn dispatch(api: &AgentApi, method: &str, params: &Value) -> Result<Value, S
                 .map(|lockdown| lockdown.fix_now)
                 .unwrap_or_default();
             // A new model is put in force (or scheduled) only once the API knows it.
-            if name == ai_focus_rule::SETTINGS_FILE.name {
+            if name == ai_window_check::SETTINGS_FILE.name {
                 let in_force = api.monitor.store().get();
-                let edited: ai_focus_rule::AiFocusConfig =
+                let edited: ai_window_check::AiFocusConfig =
                     serde_json::from_value(params["content"].clone()).unwrap_or_default();
                 let key = edited
                     .resolve_api_key()
@@ -1311,7 +1311,7 @@ pub fn call_value(session: u32, method: &str, params: Value) -> Result<Value, St
 mod tests {
     use super::*;
     use ai_client::JudgeError;
-    use ai_focus_rule::{platform, AiFocusConfig, AiFocusStore};
+    use ai_window_check::{platform, AiFocusConfig, AiFocusStore};
 
     #[test]
     fn start_status_stop_over_tcp() {

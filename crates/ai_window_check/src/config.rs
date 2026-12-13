@@ -29,7 +29,7 @@ pub enum ConfigError {
 /// Responsibility: Hold every AI focus setting and answer questions about it (is this app
 /// allowed, private, a browser; which API key to use).
 ///
-/// Persisted settings for [`crate::AiFocusRule`].
+/// Persisted settings for [`crate::AiWindowCheck`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AiFocusConfig {

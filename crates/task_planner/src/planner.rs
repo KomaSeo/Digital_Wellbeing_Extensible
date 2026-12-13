@@ -2590,7 +2590,7 @@ impl TaskPlanner {
     /// to-do its notes and the steps not done yet (the owner: "단계를 넣고 Haiku로만 돌려보자"),
     /// so that a step that needs an app or site lets it be used. Steps change while the task
     /// runs; [`Self::follow_assignment`] passes the new text on, and a new text lifts the
-    /// blocks made for the old one (`ai_focus_rule::SavedBlocks`).
+    /// blocks made for the old one (`ai_window_check::SavedBlocks`).
     fn watched_task(&self, assignment: &Assignment) -> WatchedTask {
         // During an appointment the window checks ask whether a window has to do with it
         // (messages, a map, a booking), not whether it is "the task".

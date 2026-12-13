@@ -365,7 +365,7 @@ mod tests {
 mod network_tests {
     use super::*;
 
-    /// Needs network access: `cargo test -p ai_focus_rule -- --ignored`.
+    /// Needs network access: `cargo test -p ai_window_check -- --ignored`.
     #[test]
     #[ignore]
     fn a_bogus_key_is_rejected_by_the_api() {

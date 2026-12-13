@@ -11,7 +11,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 chrono = { workspace = true }
 tracing = { workspace = true }
-ai_focus_rule = { workspace = true }
+ai_window_check = { workspace = true }
 list_based_rule = { workspace = true }
 task_planner = { workspace = true }
 enforcer = { workspace = true }

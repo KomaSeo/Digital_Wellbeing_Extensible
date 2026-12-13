@@ -24,7 +24,7 @@ pub mod installer;
 pub mod self_update;
 pub mod uninstall;
 
-use ai_focus_rule::AiFocusConfig;
+use ai_window_check::AiFocusConfig;
 use chrono::{DateTime, Local, Timelike, Utc};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -554,7 +554,7 @@ pub fn guard_time_zone(
             };
             match machine::settings::apply_now(
                 data_directory,
-                ai_focus_rule::SETTINGS_FILE.name,
+                ai_window_check::SETTINGS_FILE.name,
                 &[edit],
             ) {
                 Ok(()) => TimeZoneAction::Recorded(current),

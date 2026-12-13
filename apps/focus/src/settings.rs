@@ -16,8 +16,8 @@
 
 use agent_api::user_api::call_value;
 use ai_client::usage::{Totals, UsageLog};
-use ai_focus_rule::grants::GrantState;
-use ai_focus_rule::{AiFocusConfig, SavedBlocks};
+use ai_window_check::grants::GrantState;
+use ai_window_check::{AiFocusConfig, SavedBlocks};
 use chrono::{DateTime, Datelike, Local, Utc};
 use list_based_rule::ListConfig;
 use machine::lockdown::Lockdown;
@@ -1484,7 +1484,7 @@ impl SettingsTab {
                     egui::ComboBox::from_id_salt(salt)
                         .selected_text(effort_label(value))
                         .show_ui(ui, |ui| {
-                            for level in ai_focus_rule::EFFORT_LEVELS {
+                            for level in ai_window_check::EFFORT_LEVELS {
                                 ui.selectable_value(value, level.to_string(), effort_label(level));
                             }
                         });
@@ -2162,7 +2162,7 @@ impl SettingsTab {
             if list == "always_allow" {
                 ui.weak(format!(
                     "작업 관리자({})는 이 목록과 상관없이 언제나 허용됩니다.",
-                    ai_focus_rule::BUILT_IN_ALWAYS_ALLOW.join(", ")
+                    ai_window_check::BUILT_IN_ALWAYS_ALLOW.join(", ")
                 ));
             }
             if let Some(drafts) = &mut self.drafts {

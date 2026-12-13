@@ -41,7 +41,7 @@ The detailed steps for installing and for preventing bypasses are in the Focus a
 | Document | Contents |
 |---|---|
 | [`docs/multi_account.md`](docs/multi_account.md) | How the service and the agent are built, installing, the data folder, strict mode, preventing bypasses |
-| [`docs/ai_focus_rule.md`](docs/ai_focus_rule.md) | The AI check, blocks, the block window, helper programs, locking all apps |
+| [`docs/ai_window_check.md`](docs/ai_window_check.md) | The AI window check, blocks, the block window, helper programs, locking all apps |
 | [`docs/task_planner.md`](docs/task_planner.md) | To-dos, picking the current task, change requests, appointments |
 | [`docs/access_grants.md`](docs/access_grants.md) | Access requests and grants |
 | [`docs/claude_desktop.md`](docs/claude_desktop.md) | Using this program through Claude Desktop |
@@ -61,7 +61,7 @@ This repository is a Rust workspace.
 | `apps/mcp` | `digital-wellbeing-mcp.exe`. The MCP server Claude Desktop uses |
 | `crates/enforcer` | Watches the processes and closes the programs the rules say to block, together with their helpers |
 | `crates/list_based_rule` | Always-blocked programs (blacklist and whitelist) |
-| `crates/ai_focus_rule` | The AI check, blocks, access grants |
+| `crates/ai_window_check` | The AI window check, blocks, access grants |
 | `crates/task_planner` | The to-do list and the current task, change requests and their AI review. It is connected to the AI check only through the `FocusLink` trait |
 | `crates/machine` | The data folder and paths, settings and strict mode (`settings`), locking all apps (`lockdown`), signing in, sessions |
 | `crates/system_care` | Work that needs administrator rights: updating winget programs, keeping the time zone, updating this program (`self_update`) |

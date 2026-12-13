@@ -1,14 +1,14 @@
-//! Responsibility: Expose the AI focus rule's public API.
+//! Responsibility: Expose the AI window check's public API.
 //!
-//! AI-judged focus rule.
+//! AI window check: an AI judges the front window against the current to-do.
 //!
 //! While a focus session runs, [`FocusMonitor`] samples the foreground window
 //! every few seconds into an activity history. On each check interval it sends
 //! the declared task, that history and (optionally) a screenshot to a [`Judge`]
 //! (Claude by default). Apps judged off-task enough times in a row are reported
-//! to the enforcer through [`AiFocusRule`]; browser tabs are closed instead.
+//! to the enforcer through [`AiWindowCheck`]; browser tabs are closed instead.
 //!
-//! Walkthrough of every module (Korean): `docs/ai_focus_rule.md`.
+//! Walkthrough of every module (Korean): `docs/ai_window_check.md`.
 
 pub mod access_review;
 mod config;
@@ -33,6 +33,6 @@ pub use monitor::{
     claude_judge_provider, AccessError, ActivityEntry, BlockSet, BlockedEntry, FocusMonitor,
     JudgeProvider, MonitorState, NewBlock, SavedBlocks, VerdictLogEntry,
 };
-pub use rule::{AiFocusRule, AiFocusRuleHandle};
+pub use rule::{AiWindowCheck, AiWindowCheckHandle};
 
 pub use settings_file::SETTINGS_FILE;

@@ -59,7 +59,7 @@ pub fn start(setup: &Path) -> Result<(), String> {
 
 /// Responsibility: Close every app in the users' sessions while the update installs.
 struct GuardRule {
-    settings: ai_focus_rule::AiFocusConfig,
+    settings: ai_window_check::AiFocusConfig,
 }
 
 impl BlockRule for GuardRule {
@@ -105,10 +105,11 @@ pub fn run(arguments: &[String]) -> anyhow::Result<()> {
     let data_directory = machine::data_dir();
     let from = system_care::self_update::this_version().to_string();
     let started_at = chrono::Utc::now();
-    let settings: ai_focus_rule::AiFocusConfig = std::fs::read_to_string(machine::ai_focus_path())
-        .ok()
-        .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or_default();
+    let settings: ai_window_check::AiFocusConfig =
+        std::fs::read_to_string(machine::ai_focus_path())
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
 
     // Strict mode only: closing every app keeps the rules in force while the service is down.
     let strict = system_care::self_update::closes_apps_while_installing(&data_directory);

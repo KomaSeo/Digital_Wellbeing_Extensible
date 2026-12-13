@@ -7,7 +7,7 @@ authors.workspace = true
 
 [dependencies]
 machine = { workspace = true }
-ai_focus_rule = { workspace = true }
+ai_window_check = { workspace = true }
 setting_edits = { workspace = true }
 https_certificate = { workspace = true }
 serde = { workspace = true }

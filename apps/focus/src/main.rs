@@ -94,7 +94,7 @@ struct Shared {
     todo_change: Option<TodoChangeRecord>,
     /// The block the agent made last, asked for several times a second (`last_block`), so
     /// the check window opens as soon as an app or tab is closed. `None` until first known.
-    newest_block: Option<Option<ai_focus_rule::NewBlock>>,
+    newest_block: Option<Option<ai_window_check::NewBlock>>,
 }
 
 /// Responsibility: Keep what the user types into the access request form.
@@ -222,7 +222,7 @@ impl FocusApp {
         let block_context = context.clone();
         thread::spawn(move || loop {
             if let Ok(value) = agent_api::user_api::call_value(session, "last_block", json!({})) {
-                let newest: Option<ai_focus_rule::NewBlock> =
+                let newest: Option<ai_window_check::NewBlock> =
                     serde_json::from_value(value).ok().flatten();
                 let mut state = block_poll.lock();
                 let changed = state.newest_block.as_ref().is_some_and(|known| {

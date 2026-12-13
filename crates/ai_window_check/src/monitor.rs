@@ -771,7 +771,7 @@ pub fn claude_judge_provider() -> JudgeProvider {
 /// desktop, the judge, the reviewer and the grant store.
 ///
 /// Background worker: samples the foreground window, asks the judge on schedule,
-/// and keeps the block lists the [`crate::AiFocusRule`] reports to the enforcer.
+/// and keeps the block lists the [`crate::AiWindowCheck`] reports to the enforcer.
 pub struct FocusMonitor {
     store: AiFocusStore,
     desktop: Box<dyn Desktop>,

@@ -1,4 +1,4 @@
-//! Responsibility: Connect the monitor to the enforcer (BlockRule).
+//! Responsibility: Connect the window check's monitor to the enforcer (BlockRule).
 
 use crate::monitor::FocusMonitor;
 use chrono::Utc;
@@ -8,23 +8,23 @@ use std::sync::Arc;
 /// Responsibility: Report the monitor's blocked processes to the enforcer.
 ///
 /// Blocks apps that an AI judge finds unrelated to the declared task.
-pub struct AiFocusRule {
+pub struct AiWindowCheck {
     monitor: Arc<FocusMonitor>,
 }
 
-impl AiFocusRule {
+impl AiWindowCheck {
     pub fn new(monitor: Arc<FocusMonitor>) -> Self {
         Self { monitor }
     }
 }
 
-impl BlockRule for AiFocusRule {
+impl BlockRule for AiWindowCheck {
     fn id(&self) -> &str {
-        "ai_focus_rule"
+        "ai_window_check"
     }
 
     fn name(&self) -> &str {
-        "AI focus"
+        "AI window check"
     }
 
     fn description(&self) -> &str {
@@ -68,16 +68,16 @@ impl BlockRule for AiFocusRule {
     }
 }
 
-/// Responsibility: Hand out a shared AiFocusRule as a block rule.
+/// Responsibility: Hand out a shared AiWindowCheck as a block rule.
 #[derive(Clone)]
-pub struct AiFocusRuleHandle {
-    inner: Arc<AiFocusRule>,
+pub struct AiWindowCheckHandle {
+    inner: Arc<AiWindowCheck>,
 }
 
-impl AiFocusRuleHandle {
+impl AiWindowCheckHandle {
     pub fn new(monitor: Arc<FocusMonitor>) -> Self {
         Self {
-            inner: Arc::new(AiFocusRule::new(monitor)),
+            inner: Arc::new(AiWindowCheck::new(monitor)),
         }
     }
 

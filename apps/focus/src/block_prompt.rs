@@ -11,7 +11,7 @@
 //! list, so the blocks of the to-do it replaced do not apply to it.
 
 use crate::{FocusApp, Tab, GREEN, RED};
-use ai_focus_rule::NewBlock;
+use ai_window_check::NewBlock;
 use eframe::egui;
 use serde_json::json;
 use std::sync::atomic::Ordering;
@@ -239,7 +239,7 @@ impl FocusApp {
         if let Some(entry) = answer {
             let approved = matches!(
                 entry.event,
-                ai_focus_rule::grants::GrantEvent::Requested { approved: true, .. }
+                ai_window_check::grants::GrantEvent::Requested { approved: true, .. }
             );
             ui.horizontal_wrapped(|ui| {
                 if approved {

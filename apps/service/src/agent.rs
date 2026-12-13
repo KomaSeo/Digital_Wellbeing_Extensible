@@ -21,9 +21,9 @@ use ai_client::claude::ClaudeClient;
 use ai_client::connection::{self, Connection, KeyProblem};
 use ai_client::usage::UsageRecorder;
 use ai_client::JudgeError;
-use ai_focus_rule::grants::GrantState;
-use ai_focus_rule::{
-    claude_judge_provider, platform, AiFocusRuleHandle, AiFocusStore, FocusMonitor, SavedBlocks,
+use ai_window_check::grants::GrantState;
+use ai_window_check::{
+    claude_judge_provider, platform, AiFocusStore, AiWindowCheckHandle, FocusMonitor, SavedBlocks,
 };
 use enforcer::Enforcer;
 use list_based_rule::{FileListPersistence, ListBasedRuleHandle, ListStore};
@@ -115,14 +115,14 @@ fn run_agent(session: u32) -> anyhow::Result<()> {
             Arc::new(move || lockdown_now().is_some_and(|lockdown| lockdown.browsers_allowed))
         }),
     );
-    let ai_rule = AiFocusRuleHandle::new(Arc::clone(&monitor));
+    let window_check = AiWindowCheckHandle::new(Arc::clone(&monitor));
 
     let enforcer = Arc::new(Enforcer::new(&app_identity::OWN_PROGRAMS));
     enforcer.set_process_filter(Arc::new(move |process_id| {
         process_session_id(process_id) == Some(session)
     }));
     enforcer.register_rule(list_rule.rule());
-    enforcer.register_rule(ai_rule.rule());
+    enforcer.register_rule(window_check.rule());
     // Protected settings and a broken AI connection: every app but the browsers (Claude pages
     // only, see the monitor) is closed until the key works again. The other locks close
     // nothing while the Focus app covers the screen, but a program kept in front of it.

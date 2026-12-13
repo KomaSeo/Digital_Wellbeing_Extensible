@@ -41,7 +41,7 @@ Digital Wellbeing은 한 사람이 정한 할 일에 집중하도록 돕는 Wind
 | 문서 | 내용 |
 |---|---|
 | [`docs/multi_account.md`](docs/multi_account.md) | 서비스와 agent의 구조, 설치, 데이터 폴더, 엄격 모드, 우회 막기 |
-| [`docs/ai_focus_rule.md`](docs/ai_focus_rule.md) | AI 검사, 차단, 차단 창, 도우미 프로그램, 모든 앱 잠금 |
+| [`docs/ai_window_check.md`](docs/ai_window_check.md) | AI 창 검사, 차단, 차단 창, 도우미 프로그램, 모든 앱 잠금 |
 | [`docs/task_planner.md`](docs/task_planner.md) | 할 일, 지금 할 일 고르기, 변경 요청, 약속 |
 | [`docs/access_grants.md`](docs/access_grants.md) | 접근 요청과 허용 |
 | [`docs/claude_desktop.md`](docs/claude_desktop.md) | Claude Desktop으로 이 프로그램 쓰기 |
@@ -61,7 +61,7 @@ Digital Wellbeing은 한 사람이 정한 할 일에 집중하도록 돕는 Wind
 | `apps/mcp` | `digital-wellbeing-mcp.exe`. Claude Desktop이 쓰는 MCP 서버 |
 | `crates/enforcer` | 프로세스를 살펴보고, 규칙이 막으라는 프로그램과 그 도우미를 끕니다 |
 | `crates/list_based_rule` | 항상 막을 프로그램(블랙리스트와 화이트리스트) |
-| `crates/ai_focus_rule` | AI 검사, 차단, 접근 허용 |
+| `crates/ai_window_check` | AI 창 검사, 차단, 접근 허용 |
 | `crates/task_planner` | 할 일 목록과 지금 할 일, 변경 요청과 그 AI 심사. AI 검사와는 `FocusLink` trait으로만 이어집니다 |
 | `crates/machine` | 데이터 폴더와 경로, 설정과 엄격 모드(`settings`), 모든 앱 잠금(`lockdown`), 로그인, 세션 |
 | `crates/system_care` | 관리자 권한이 필요한 일: winget 프로그램 업데이트, 시간대 지키기, 이 프로그램 업데이트(`self_update`) |

@@ -391,7 +391,7 @@ pub fn call_tool(name: &str, arguments: &Value, agent: Agent, via: &str) -> Resu
             )?;
             let entry = status.last_access.ok_or("the agent did not answer")?;
             let (approved, granted_minutes) = match &entry.event {
-                ai_focus_rule::grants::GrantEvent::Requested {
+                ai_window_check::grants::GrantEvent::Requested {
                     approved,
                     granted_minutes,
                     ..
@@ -507,7 +507,7 @@ pub fn call_tool(name: &str, arguments: &Value, agent: Agent, via: &str) -> Resu
             // In the setup stage the change takes effect at once, as the Settings tab's Apply
             // does: anyone may change anything then, so an assistant may as well.
             let protected = current["protected"] == json!(true);
-            if name == ai_focus_rule::SETTINGS_FILE.name && content.get("api_key").is_none() {
+            if name == ai_window_check::SETTINGS_FILE.name && content.get("api_key").is_none() {
                 content["api_key"] = current["files"]["ai_focus"]["api_key"].clone();
             }
             let outcome = agent(

@@ -131,7 +131,7 @@ name = "agent_api"
 version = "0.1.0"
 dependencies = [
  "ai_client",
- "ai_focus_rule",
+ "ai_window_check",
  "chrono",
  "enforcer",
  "machine",
@@ -183,7 +183,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "ai_focus_rule"
+name = "ai_window_check"
 version = "0.1.0"
 dependencies = [
  "ai_client",
@@ -1102,7 +1102,7 @@ version = "0.1.0"
 dependencies = [
  "agent_api",
  "ai_client",
- "ai_focus_rule",
+ "ai_window_check",
  "app_identity",
  "browser_pages",
  "chrono",
@@ -1137,7 +1137,7 @@ version = "0.1.0"
 dependencies = [
  "agent_api",
  "ai_client",
- "ai_focus_rule",
+ "ai_window_check",
  "anyhow",
  "app_identity",
  "chrono",
@@ -2543,7 +2543,7 @@ name = "machine"
 version = "0.1.0"
 dependencies = [
  "ai_client",
- "ai_focus_rule",
+ "ai_window_check",
  "app_identity",
  "base64",
  "chrono",
@@ -4436,7 +4436,7 @@ dependencies = [
 name = "system_care"
 version = "0.1.0"
 dependencies = [
- "ai_focus_rule",
+ "ai_window_check",
  "chrono",
  "https_certificate",
  "machine",

@@ -10,7 +10,7 @@ members = [
     "crates/agent_api",
     "crates/list_based_rule",
     "crates/enforcer",
-    "crates/ai_focus_rule",
+    "crates/ai_window_check",
     "crates/task_planner",
     "crates/machine",
     "crates/sync",
@@ -49,7 +49,7 @@ browser_pages = { path = "crates/browser_pages" }
 setting_edits = { path = "crates/setting_edits" }
 system_care = { path = "crates/system_care" }
 agent_api = { path = "crates/agent_api" }
-ai_focus_rule = { path = "crates/ai_focus_rule" }
+ai_window_check = { path = "crates/ai_window_check" }
 machine = { path = "crates/machine" }
 task_planner = { path = "crates/task_planner" }
 sync = { path = "crates/sync" }

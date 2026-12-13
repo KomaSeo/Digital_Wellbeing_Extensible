@@ -10,7 +10,7 @@ use ai_client::AiSettings;
 pub struct WatchedTask {
     /// The sentence the focus check judges windows against.
     pub task: String,
-    /// Whose blocks apply: the to-do's id, or "free" (see `ai_focus_rule::SavedBlocks`).
+    /// Whose blocks apply: the to-do's id, or "free" (see `ai_window_check::SavedBlocks`).
     pub scope: String,
 }
 
