@@ -145,6 +145,9 @@ pub const AUTOMATIC_FROM_HOUR: u32 = crate::AUTO_UPDATE_FROM_HOUR;
 pub const AFTER_START: std::time::Duration = std::time::Duration::from_secs(90);
 /// No automatic try within this long of the last one.
 const AUTOMATIC_GAP_MINUTES: i64 = 60;
+/// No try because another PC runs a newer version within this long of the last such try
+/// ([`behind_due`]). Shorter than [`AUTOMATIC_GAP_MINUTES`]: sync waits until this PC updates.
+const BEHIND_GAP_MINUTES: i64 = 10;
 
 /// Is an automatic update due? `checked_since_start`: this run of the service has made its
 /// start check already. Due once [`AFTER_START`] after the service starts, and on the first
@@ -175,9 +178,11 @@ pub fn automatic_due(
 /// Is an update due because the sync server refused this PC for running an older version than
 /// another PC (`behind`)? Then the service updates at once instead of waiting for the next day,
 /// however recently the start or daily check ran (it ran before the other PC's version
-/// existed). Like [`automatic_due`], not before [`AFTER_START`]; and not within an hour of
-/// the last update for this reason (`last_behind`): a version that cannot be installed (not
-/// released yet, or the install fails) is tried once an hour, not every few seconds.
+/// existed). Like [`automatic_due`], not before [`AFTER_START`]; and not within
+/// [`BEHIND_GAP_MINUTES`] of the last update for this reason (`last_behind`): a version that
+/// cannot be installed (not released yet, or the install fails) is tried every ten minutes,
+/// not every few seconds (each install closes every app in strict mode, and GitHub answers
+/// only 60 questions an hour without a login).
 pub fn behind_due(
     behind: bool,
     last_behind: Option<DateTime<Utc>>,
@@ -187,7 +192,7 @@ pub fn behind_due(
     behind
         && since_start >= AFTER_START
         && last_behind
-            .is_none_or(|last| now - last >= chrono::Duration::minutes(AUTOMATIC_GAP_MINUTES))
+            .is_none_or(|last| now - last >= chrono::Duration::minutes(BEHIND_GAP_MINUTES))
 }
 
 /// The service asks itself for an automatic update (unless a request waits or an update
@@ -570,14 +575,14 @@ mod tests {
     }
 
     #[test]
-    fn a_pc_behind_another_updates_at_once_but_at_most_once_an_hour() {
+    fn a_pc_behind_another_updates_at_once_and_tries_again_after_ten_minutes() {
         // The owner: "다른 PC 보다 버전이 낮으면 그냥 자동으로 업데이트를 하게 만들면 되잖아"
         let now = Utc::now();
         let running = AFTER_START * 10;
         assert!(behind_due(true, None, running, now));
         assert!(behind_due(
             true,
-            Some(now - chrono::Duration::minutes(61)),
+            Some(now - chrono::Duration::minutes(11)),
             running,
             now
         ));
@@ -588,7 +593,8 @@ mod tests {
             ..UpdateState::default()
         };
         assert!(behind_due(true, state.last_behind, running, now));
-        // Not when nothing is newer, not right after the service starts, not twice an hour.
+        // Not when nothing is newer, not right after the service starts, not twice in ten
+        // minutes (rc.119; an hour before).
         assert!(!behind_due(false, None, running, now));
         assert!(!behind_due(
             true,
