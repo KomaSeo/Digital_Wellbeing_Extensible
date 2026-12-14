@@ -26,6 +26,7 @@ mod elevate;
 mod fonts;
 mod help;
 mod login;
+mod path_picker;
 mod reopen;
 mod settings;
 mod simulation;

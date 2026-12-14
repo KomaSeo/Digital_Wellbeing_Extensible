@@ -17,7 +17,8 @@
 //! | `assign`         | `{ situation? }` (planner active)        | [`Status`] |
 //! | `install_program` | `{ path, kind }` (a signed installer, run by the service) | `system_care::CareStatus` |
 //! | `uninstall_program` | `{ program }` (a winget id from the service's list, uninstalled by the service) | `system_care::CareStatus` |
-//! | `program_visible` | `{ "action": "install", path, kind }` or `{ "action": "uninstall", program }` (run with its windows on this screen as administrator, once allowed: at once during setup, after the confirmations in strict mode; see `system_care::visible`) | `{ status: system_care::CareStatus, permission: machine::settings::PutOutcome }` |
+//! | `program_visible` | `{ "action": "install", path, kind, mode? }` or `{ "action": "uninstall", program, mode? }`. `mode` `"shown"` (default): run with its windows on this screen as administrator, once allowed: at once during setup, after the confirmations in strict mode (`system_care::visible`). `"relayed"`: hidden, the Focus app answers a copy of its windows; at once (`system_care::relay`) | `{ status: system_care::CareStatus, permission: machine::settings::PutOutcome \| null }` |
+//! | `relay_answer` | `system_care::relay::RelayAnswer` (the answer to the window shown now) | `system_care::CareStatus` |
 //! | `estimate_miss` | `{ todo_id, cause }` (why a to-do went over its estimate: `not_split`, `not_known`, `other`) | [`Status`] |
 //! | `block_safe_mode` | `{}` ("안전 모드 끄기": shut the ways into safe mode; the agent runs as SYSTEM) | `{ blocked, outcomes }` |
 //! | `waiting_add` | `{ title, notes?, check_on: "YYYY-MM-DD" }` | [`Status`] |
@@ -630,6 +631,12 @@ pub fn dispatch(api: &AgentApi, method: &str, params: &Value) -> Result<Value, S
             let user = machine::session::session_user(machine::session::current_session_id())
                 .unwrap_or_default();
             let now = Utc::now();
+            let mode: system_care::visible::VisibleMode = if params["mode"].is_null() {
+                system_care::visible::VisibleMode::Shown
+            } else {
+                serde_json::from_value(params["mode"].clone())
+                    .map_err(|error| format!("params.mode: {error}"))?
+            };
             let request = match params["action"].as_str() {
                 Some("install") => {
                     let path = params["path"]
@@ -644,6 +651,7 @@ pub fn dispatch(api: &AgentApi, method: &str, params: &Value) -> Result<Value, S
                         &data_directory,
                         std::path::Path::new(path),
                         kind,
+                        mode,
                         &user,
                         now,
                         &system_care::installer::check_signature,
@@ -654,11 +662,21 @@ pub fn dispatch(api: &AgentApi, method: &str, params: &Value) -> Result<Value, S
                     params["program"]
                         .as_str()
                         .ok_or("params.program required")?,
+                    mode,
                     &user,
                     now,
                 )?,
                 _ => return Err("params.action is \"install\" or \"uninstall\"".into()),
             };
+            // Relayed: the user never gets the program's windows, so nothing to allow.
+            if mode == system_care::visible::VisibleMode::Relayed {
+                tracing::info!("relayed run requested by {user}: {}", request.label);
+                let config = api.monitor.store().get();
+                return Ok(json!({
+                    "status": system_care::status(&data_directory, &config),
+                    "permission": null,
+                }));
+            }
             let permission = machine::settings::put_separately(
                 &data_directory,
                 now,
@@ -685,6 +703,15 @@ pub fn dispatch(api: &AgentApi, method: &str, params: &Value) -> Result<Value, S
                 "status": system_care::status(&data_directory, &config),
                 "permission": permission,
             }));
+        }
+        // The user's answer to the window a relayed run shows now (`system_care::relay`).
+        "relay_answer" => {
+            let answer: system_care::relay::RelayAnswer =
+                serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;
+            system_care::relay::send_answer(&data_directory, &answer)?;
+            let config = api.monitor.store().get();
+            return serde_json::to_value(system_care::status(&data_directory, &config))
+                .map_err(|error| error.to_string());
         }
         "uninstall_program" => {
             let program = params["program"]

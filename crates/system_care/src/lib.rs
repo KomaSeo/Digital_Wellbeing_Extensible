@@ -23,6 +23,9 @@
 pub mod installer;
 #[cfg(windows)]
 pub mod job;
+pub mod relay;
+#[cfg(windows)]
+pub mod relay_windows;
 pub mod self_update;
 pub mod uninstall;
 pub mod visible;
@@ -139,6 +142,8 @@ pub struct CareStatus {
     pub pending_uninstalls: Vec<uninstall::UninstallRequest>,
     /// Visible runs not done yet (waiting for their permission or their turn), oldest first.
     pub pending_visible: Vec<visible::VisibleRequest>,
+    /// The relayed run going on now and the question it asks (`relay`).
+    pub relay: Option<relay::RelayState>,
 }
 
 /// Responsibility: Describe one program installed on this PC that winget can update.
@@ -292,6 +297,7 @@ pub fn status(data_directory: &Path, config: &AiFocusConfig) -> CareStatus {
             .into_iter()
             .map(|(_, request)| request)
             .collect(),
+        relay: relay::read_state(data_directory),
     }
 }
 
@@ -886,12 +892,12 @@ pub(crate) fn run_hidden(
         Some(_) => Err(format!(
             "프로그램은 끝났지만 그 프로그램이 띄운 다른 프로그램(예: 설치 프로그램의 복사본)이 \
              30분 안에 끝나지 않아 멈췄습니다. 창 없이 실행되므로, 누군가 눌러 주기를 기다렸을 \
-             수 있습니다. '창을 보여 주고' 다시 해 보세요. {}",
+             수 있습니다. '대신 눌러 주며' 다시 해 보세요. {}",
             short_output(&stdout, &stderr)
         )),
         None => Err(format!(
             "30분 안에 끝나지 않아 멈췄습니다. 창 없이 실행되므로, 누군가 눌러 주기를 기다렸을 \
-             수 있습니다. '창을 보여 주고' 다시 해 보세요. {}",
+             수 있습니다. '대신 눌러 주며' 다시 해 보세요. {}",
             short_output(&stdout, &stderr)
         )),
     }

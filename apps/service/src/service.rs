@@ -337,6 +337,9 @@ fn run_visible_programs(
         },
         still_installed,
         leave_update_list,
+        relay: &|request, command| {
+            system_care::relay_windows::run_relayed(data_directory, request, command)
+        },
     };
     visible::run_visible(data_directory, chrono::Utc::now(), &runner);
 }

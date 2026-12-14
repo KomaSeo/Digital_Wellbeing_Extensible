@@ -257,7 +257,7 @@ fn checked_removal(
             UninstallOutcome::Failed,
             format!(
                 "winget은 지웠다고 했지만 아직 설치되어 있습니다. 지우는 프로그램이 창 없이 \
-                 질문에 답을 기다리다 멈췄을 수 있습니다. '창을 보여 주고 지우기'를 써 보세요. \
+                 질문에 답을 기다리다 멈췄을 수 있습니다. '대신 눌러 주며 지우기'를 써 보세요. \
                  (winget: {message})"
             ),
         ),

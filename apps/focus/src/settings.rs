@@ -364,6 +364,11 @@ pub struct SettingsTab {
     uninstall_confirm: Option<(String, String)>,
     /// What the last "지우기" request did.
     uninstall_message: String,
+    /// The answer being made to the window a relayed run shows (`system_care::relay`), for
+    /// its request id and question number.
+    relay_draft: Option<system_care::relay::RelayAnswer>,
+    /// What the last relay answer did.
+    relay_message: String,
     /// The last `self_update_status` answer (this program's own update).
     self_update: Option<Result<system_care::self_update::UpdateStatus, String>>,
     /// What the last "업데이트 확인" / "지금 업데이트" request did.
@@ -471,6 +476,8 @@ impl SettingsTab {
             install_message: String::new(),
             uninstall_confirm: None,
             uninstall_message: String::new(),
+            relay_draft: None,
+            relay_message: String::new(),
             self_update: None,
             self_update_message: String::new(),
             confirming_install: false,
@@ -2532,6 +2539,11 @@ impl SettingsTab {
                      무언가를 물으면 답할 수 없어서 끝나지 않고 30분 뒤에 멈춥니다. 끝난 뒤에 \
                      정말 지워졌는지 다시 확인합니다.",
                 );
+                ui.small(
+                    "대신 눌러 주며 지우기: 서비스가 지우는 프로그램을 보이지 않는 화면에서 띄우고, \
+                     그 창의 글자와 단추를 이 탭 맨 위에 옮겨 보여 줍니다. 고른 단추는 서비스가 대신 \
+                     누릅니다. 엄격 모드에서도 바로 됩니다.",
+                );
                 ui.small(if protected {
                     "창을 보여 주고 지우기: 지우는 프로그램의 창이 이 화면에 뜨고 직접 누릅니다. \
                      그 창은 관리자 권한을 가지므로, 엄격 모드에서는 예약된 업데이트가 되어 확인 \
@@ -2561,6 +2573,13 @@ impl SettingsTab {
                         }
                         self.uninstall_confirm = None;
                         self.care_fetched_at = None;
+                    }
+                    if ui.button("대신 눌러 주며 지우기").clicked() {
+                        self.uninstall_message = self.request_visible(
+                            json!({ "action": "uninstall", "program": program, "mode": "relayed" }),
+                            &format!("\"{name}\" 지우기"),
+                        );
+                        self.uninstall_confirm = None;
                     }
                     if ui.button("창을 보여 주고 지우기").clicked() {
                         self.uninstall_message = self.request_visible(
@@ -2633,6 +2652,14 @@ impl SettingsTab {
              설치 옵션은 직접 적지 않고, 설치 프로그램의 종류를 고르면 그 종류의 조용한 설치 \
              옵션만 씁니다. 클릭해야 넘어가는 설치 파일은 끝나지 않아 30분 뒤에 멈춥니다. 엄격 \
              모드에서도 바로 됩니다.",
+        );
+        ui.small(
+            "대신 눌러 주며 설치: 서비스가 설치 프로그램을 조용한 옵션 없이, 보이지 않는 \
+             화면에서 띄웁니다. 설치 프로그램이 묻는 창의 글자, 단추, 체크 상자, 글자 칸을 이 탭 \
+             맨 위에 옮겨 보여 주고, 고른 단추는 서비스가 대신 누릅니다. 다른 창을 여는 단추 \
+             (\"찾아보기…\", \"변경…\")는 누를 수 없고, 폴더를 고르라고 하면 경로만 적어 넘깁니다. \
+             그래서 엄격 모드에서도 바로 됩니다. 창 모양을 읽을 수 없는 설치 프로그램은 멈추고 \
+             알려 줍니다.",
         );
         ui.small(
             "창을 보여 주고 설치: 설치 프로그램이 조용한 옵션 없이 이 화면에 창을 띄우고, \
@@ -2709,6 +2736,24 @@ impl SettingsTab {
                 self.care_fetched_at = None;
             }
             if ui
+                .add_enabled(ready, egui::Button::new("대신 눌러 주며 설치"))
+                .clicked()
+            {
+                let file_name = std::path::Path::new(self.install_path.trim())
+                    .file_name()
+                    .map(|name| name.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                self.install_message = self.request_visible(
+                    json!({
+                        "action": "install",
+                        "path": self.install_path.trim(),
+                        "kind": self.install_kind,
+                        "mode": "relayed",
+                    }),
+                    &format!("{file_name} 설치"),
+                );
+            }
+            if ui
                 .add_enabled(ready, egui::Button::new("창을 보여 주고 설치"))
                 .clicked()
             {
@@ -2759,13 +2804,219 @@ impl SettingsTab {
         self.visible_runs_ui(ui, care, snapshot);
     }
 
+    /// "대신 눌러 주기": the window a relayed install or uninstall shows, copied, with the
+    /// user's answer sent to the service (`system_care::relay`).
+    fn relay_ui(&mut self, ui: &mut egui::Ui, relay: &system_care::relay::RelayState) {
+        use system_care::relay::{RelayAnswer, RelayItem, RelayPhase};
+        crate::style::section(ui, "대신 눌러 주기");
+        ui.group(|ui| {
+            ui.strong(relay.action.describe());
+            let (number, screen, answer_by) = match &relay.phase {
+                RelayPhase::Starting => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.small("서비스가 보이지 않는 화면에서 프로그램을 띄우는 중입니다.");
+                    });
+                    return;
+                }
+                RelayPhase::Working => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.small(
+                            "프로그램이 일하는 중입니다. 무언가를 물으면 여기에 나옵니다.",
+                        );
+                    });
+                    if !relay.answered.is_empty() {
+                        ui.small(format!("답한 창: {}", relay.answered.join(", ")));
+                    }
+                    return;
+                }
+                RelayPhase::Asking {
+                    number,
+                    screen,
+                    answer_by,
+                } => (*number, screen, *answer_by),
+            };
+            // A new question starts from what the window shows.
+            let fresh = self.relay_draft.as_ref().is_none_or(|draft| {
+                draft.request_id != relay.request_id || draft.number != number
+            });
+            if fresh {
+                self.relay_draft = Some(RelayAnswer {
+                    request_id: relay.request_id.clone(),
+                    number,
+                    ..RelayAnswer::default()
+                });
+                self.relay_message.clear();
+            }
+            let Some(draft) = &mut self.relay_draft else {
+                return;
+            };
+            ui.label(format!("창 {number}: {}", screen.title));
+            ui.small(format!(
+                "프로그램이 묻고 있습니다. {}까지 답하지 않으면 취소합니다. 단추를 누르면 \
+                 서비스가 그 창의 같은 단추를 누릅니다.",
+                local(answer_by)
+            ));
+            let mut pressed: Option<usize> = None;
+            let mut index = 0;
+            while index < screen.items.len() {
+                match &screen.items[index] {
+                    RelayItem::Text { text } => {
+                        ui.label(text);
+                    }
+                    RelayItem::LongText { text } => {
+                        egui::ScrollArea::vertical()
+                            .id_salt(("relay_long_text", index))
+                            .max_height(160.0)
+                            .show(ui, |ui| {
+                                ui.small(text);
+                            });
+                    }
+                    RelayItem::Field {
+                        text,
+                        password,
+                        enabled,
+                    } => {
+                        let value = draft.fields.entry(index).or_insert_with(|| text.clone());
+                        ui.horizontal(|ui| {
+                            ui.add_enabled(
+                                *enabled,
+                                egui::TextEdit::singleline(value)
+                                    .password(*password)
+                                    .desired_width(380.0),
+                            );
+                            if screen.path_prompt && crate::path_picker::AVAILABLE {
+                                if ui.button("파일 고르기…").clicked() {
+                                    if let Some(path) = crate::path_picker::pick(false) {
+                                        *value = path;
+                                    }
+                                }
+                                if ui.button("폴더 고르기…").clicked() {
+                                    if let Some(path) = crate::path_picker::pick(true) {
+                                        *value = path;
+                                    }
+                                }
+                            }
+                        });
+                    }
+                    RelayItem::Check {
+                        text,
+                        checked,
+                        enabled,
+                    } => {
+                        let value = draft.checks.entry(index).or_insert(*checked);
+                        ui.add_enabled(*enabled, egui::Checkbox::new(value, text));
+                    }
+                    RelayItem::Radio {
+                        text,
+                        checked,
+                        enabled,
+                    } => {
+                        let chosen = match draft.radio {
+                            Some(radio) => radio == index,
+                            None => *checked,
+                        };
+                        if ui
+                            .add_enabled(*enabled, egui::RadioButton::new(chosen, text))
+                            .clicked()
+                        {
+                            draft.radio = Some(index);
+                        }
+                    }
+                    RelayItem::Choice {
+                        options,
+                        selected,
+                        enabled,
+                    } => {
+                        let mut choice = draft
+                            .choices
+                            .get(&index)
+                            .copied()
+                            .or(*selected)
+                            .unwrap_or(0);
+                        ui.add_enabled_ui(*enabled, |ui| {
+                            egui::ComboBox::from_id_salt(("relay_choice", index))
+                                .selected_text(options.get(choice).cloned().unwrap_or_default())
+                                .show_ui(ui, |ui| {
+                                    for (position, option) in options.iter().enumerate() {
+                                        ui.selectable_value(&mut choice, position, option);
+                                    }
+                                });
+                        });
+                        if Some(choice) != *selected {
+                            draft.choices.insert(index, choice);
+                        }
+                    }
+                    RelayItem::Button { .. } => {
+                        // Buttons side by side, as a window has them.
+                        ui.horizontal_wrapped(|ui| {
+                            while let Some(RelayItem::Button {
+                                text,
+                                enabled,
+                                blocked,
+                            }) = screen.items.get(index)
+                            {
+                                let shown = text.replace('&', "");
+                                let button = ui
+                                    .add_enabled(*enabled && !*blocked, egui::Button::new(&shown));
+                                let button = if *blocked {
+                                    button.on_disabled_hover_text(
+                                        "다른 창(파일 고르기 등)을 여는 단추는 누를 수 없습니다. \
+                                         관리자 권한으로 다른 프로그램을 여는 길이 되기 때문입니다.",
+                                    )
+                                } else {
+                                    button
+                                };
+                                if button.clicked() {
+                                    pressed = Some(index);
+                                }
+                                index += 1;
+                            }
+                        });
+                        continue;
+                    }
+                }
+                index += 1;
+            }
+            if let Some(button) = pressed {
+                // Only what the user changed goes along.
+                let mut answer = draft.clone();
+                answer.button = button;
+                answer.fields.retain(|field, value| {
+                    matches!(screen.items.get(*field), Some(RelayItem::Field { text, .. }) if text != value)
+                });
+                answer.checks.retain(|check, value| {
+                    matches!(screen.items.get(*check), Some(RelayItem::Check { checked, .. }) if checked != value)
+                });
+                self.relay_message =
+                    match call_value(self.session, "relay_answer", serde_json::to_value(&answer).unwrap_or_default()) {
+                        Ok(_) => format!(
+                            "\"{}\"을(를) 눌렀습니다. 다음 창을 기다립니다.",
+                            screen.button_text(button).unwrap_or_default().replace('&', "")
+                        ),
+                        Err(error) => error,
+                    };
+                self.care_fetched_at = None;
+            }
+            if !self.relay_message.is_empty() {
+                ui.small(&self.relay_message);
+            }
+        });
+    }
+
     /// Ask for an install or uninstall with its windows on this screen (`program_visible`):
     /// what to tell the user (in force now, or scheduled in strict mode).
     fn request_visible(&mut self, params: serde_json::Value, what: &str) -> String {
         self.care_fetched_at = None;
         // The scheduled update shows up in the settings snapshot.
         self.fetched_at = None;
+        let relayed = params["mode"] == json!("relayed");
         match call_value(self.session, "program_visible", params) {
+            Ok(_) if relayed => format!(
+                "서비스가 보이지 않는 화면에서 {what}을(를) 시작합니다. 설치 프로그램이 무언가를 \
+                 물으면 이 탭 맨 위의 \"대신 눌러 주기\"에 나옵니다."
+            ),
             Ok(reply) => {
                 let first_question = reply["permission"]["scheduled"]["first_question_at"]
                     .as_str()
@@ -2801,7 +3052,7 @@ impl SettingsTab {
             return;
         }
         ui.add_space(4.0);
-        ui.strong("창을 보여 주는 설치·지우기");
+        ui.strong("창을 보여 주거나 대신 눌러 주는 설치·지우기");
         let allowed: Vec<&str> = snapshot
             .files
             .get("ai_focus")
@@ -2817,7 +3068,10 @@ impl SettingsTab {
         for request in &care.pending_visible {
             ui.horizontal_wrapped(|ui| {
                 ui.label(request.action.describe());
-                if allowed.contains(&request.label.as_str()) {
+                if request.mode == system_care::visible::VisibleMode::Relayed {
+                    ui.colored_label(GREEN, "대신 눌러 주기");
+                    ui.small("곧 시작합니다.");
+                } else if allowed.contains(&request.label.as_str()) {
                     ui.colored_label(GREEN, "허락됨");
                     ui.small("이 계정이 화면에 있으면 곧 창이 뜹니다.");
                 } else {
@@ -2850,9 +3104,22 @@ impl SettingsTab {
         if matches!(&self.care, Some(Ok(care)) if care.installed_waiting) {
             ui.ctx().request_repaint_after(REFRESH);
         }
+        // A relayed install asks questions: look every second.
+        let relaying = matches!(&self.care, Some(Ok(care)) if care.relay.is_some()
+        || care.pending_visible.iter().any(|request| {
+            request.mode == system_care::visible::VisibleMode::Relayed
+        }));
+        let refresh = if relaying {
+            Duration::from_secs(1)
+        } else {
+            REFRESH
+        };
+        if relaying {
+            ui.ctx().request_repaint_after(refresh);
+        }
         if self
             .care_fetched_at
-            .is_none_or(|fetched_at| fetched_at.elapsed() >= REFRESH)
+            .is_none_or(|fetched_at| fetched_at.elapsed() >= refresh)
         {
             self.care_fetched_at = Some(Instant::now());
             self.self_update = Some(
@@ -2876,6 +3143,11 @@ impl SettingsTab {
             None => None,
         };
 
+        if let Some(relay) = care.as_ref().and_then(|care| care.relay.clone()) {
+            self.relay_ui(ui, &relay);
+        } else {
+            self.relay_draft = None;
+        }
         self.self_update_ui(ui, protected);
         self.confirmations_ui(ui, snapshot, protected);
 

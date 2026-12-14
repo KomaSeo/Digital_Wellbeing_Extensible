@@ -88,6 +88,19 @@ impl VisibleAction {
     }
 }
 
+/// Responsibility: Say how a run's windows reach the user.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VisibleMode {
+    /// The windows themselves on the user's screen, with administrator rights: needs a
+    /// permission (strict mode's confirmations).
+    #[default]
+    Shown,
+    /// The windows stay hidden; the Focus app shows a copy and the service presses what the
+    /// user picks (`relay`). Nothing to escape through, so it runs at once in strict mode too.
+    Relayed,
+}
+
 /// Responsibility: Carry one visible run the user asked for, from the agent to the service.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VisibleRequest {
@@ -98,6 +111,8 @@ pub struct VisibleRequest {
     pub requested_at: DateTime<Utc>,
     /// The Windows user who asked: the windows open in their session.
     pub requested_by: String,
+    #[serde(default)]
+    pub mode: VisibleMode,
 }
 
 /// Responsibility: Name how one visible run ended.
@@ -157,6 +172,7 @@ pub fn request_install(
     data_directory: &Path,
     source: &Path,
     kind: InstallerKind,
+    mode: VisibleMode,
     requested_by: &str,
     now: DateTime<Utc>,
     check: &dyn Fn(&Path) -> Result<SignatureCheck, String>,
@@ -175,6 +191,7 @@ pub fn request_install(
         action,
         requested_at: now,
         requested_by: requested_by.to_string(),
+        mode,
     };
     if let Err(error) = write_request(data_directory, &request) {
         let _ = fs::remove_dir_all(&copy_folder);
@@ -188,6 +205,7 @@ pub fn request_install(
 pub fn request_uninstall(
     data_directory: &Path,
     program: &str,
+    mode: VisibleMode,
     requested_by: &str,
     now: DateTime<Utc>,
 ) -> Result<VisibleRequest, String> {
@@ -212,6 +230,7 @@ pub fn request_uninstall(
         action,
         requested_at: now,
         requested_by: requested_by.to_string(),
+        mode,
     };
     write_request(data_directory, &request)?;
     Ok(request)
@@ -271,6 +290,8 @@ pub struct VisibleRunner<'a> {
     pub still_installed: &'a dyn Fn(&str) -> Result<bool, String>,
     /// Take a removed program off the update list, if it is on it.
     pub leave_update_list: &'a dyn Fn(&str) -> Result<(), String>,
+    /// Run a command line hidden, relaying its windows to the user (`relay`).
+    pub relay: &'a dyn Fn(&VisibleRequest, &str) -> RunEnd,
 }
 
 /// One pass of the service: run the requests whose permission is in force (in their user's
@@ -293,7 +314,8 @@ pub fn run_visible(data_directory: &Path, now: DateTime<Utc>, runner: &VisibleRu
     let reserved = (runner.reserved)();
     for (path, request) in requests {
         let copy_folder = data_directory.join(VISIBLE_FOLDER).join(&request.id);
-        if !allowed.contains(&request.label) {
+        let relayed = request.mode == VisibleMode::Relayed;
+        if !relayed && !allowed.contains(&request.label) {
             if !reserved.contains(&request.label) && now - request.requested_at > NOT_ALLOWED_AFTER
             {
                 let _ = fs::remove_file(&path);
@@ -310,17 +332,32 @@ pub fn run_visible(data_directory: &Path, now: DateTime<Utc>, runner: &VisibleRu
             continue;
         }
         // Only on the screen of the user who asked: the windows need someone to answer them.
-        let Some(session) = (runner.session_of)(&request.requested_by) else {
-            continue;
+        // A relayed run shows nothing itself: the Focus app answers for it.
+        let session = if relayed {
+            0
+        } else {
+            match (runner.session_of)(&request.requested_by) {
+                Some(session) => session,
+                None => continue,
+            }
         };
         // Taken first, so a crash does not run it again and the permission is used once.
         let _ = fs::remove_file(&path);
-        if let Err(error) = (runner.forget)(&request.label) {
-            tracing::warn!(
-                "could not take {} out of visible_runs: {error}",
-                request.label
-            );
+        if !relayed {
+            if let Err(error) = (runner.forget)(&request.label) {
+                tracing::warn!(
+                    "could not take {} out of visible_runs: {error}",
+                    request.label
+                );
+            }
         }
+        let run = |command: &str| {
+            if relayed {
+                (runner.relay)(&request, command)
+            } else {
+                (runner.run)(session, command)
+            }
+        };
         let mut state = read_state(data_directory);
         state.visible_running = Some(request.action.describe());
         write_state(data_directory, &state);
@@ -332,7 +369,7 @@ pub fn run_visible(data_directory: &Path, now: DateTime<Utc>, runner: &VisibleRu
                 Err(reason) => (VisibleOutcome::Refused, reason),
                 Ok(_) => {
                     let command = install_command(&copy_folder.join(file_name), *kind);
-                    let (code, notes) = (runner.run)(session, &command);
+                    let (code, notes) = run(&command);
                     install_outcome(code, notes)
                 }
             },
@@ -343,7 +380,7 @@ pub fn run_visible(data_directory: &Path, now: DateTime<Utc>, runner: &VisibleRu
                 {
                     Err(reason) => (VisibleOutcome::Refused, reason),
                     Ok(command) => {
-                        let (_, notes) = (runner.run)(session, &command);
+                        let (_, notes) = run(&command);
                         let checked = uninstall_outcome((runner.still_installed)(program), notes);
                         if checked.0 == VisibleOutcome::Done {
                             if let Err(error) = (runner.leave_update_list)(program) {
@@ -660,6 +697,10 @@ mod tests {
                 },
                 still_installed: &|_| Ok(self.still_installed),
                 leave_update_list: &|_| Ok(()),
+                relay: &|_, command| {
+                    self.ran.borrow_mut().push((0, format!("relay {command}")));
+                    (exit_code, String::new())
+                },
             };
             run_visible(data_directory, now, &runner);
         }
@@ -676,6 +717,7 @@ mod tests {
             &data_directory,
             &source,
             InstallerKind::InstallShield,
+            VisibleMode::Shown,
             "owner",
             now,
             &signed,
@@ -720,8 +762,14 @@ mod tests {
         let data_directory = folder("refused");
         with_installed(&data_directory);
         let now = Utc::now();
-        let request =
-            request_uninstall(&data_directory, "Celsys.ClipStudioPaint", "owner", now).unwrap();
+        let request = request_uninstall(
+            &data_directory,
+            "Celsys.ClipStudioPaint",
+            VisibleMode::Shown,
+            "owner",
+            now,
+        )
+        .unwrap();
         let nobody = Fake::new(Vec::new(), Vec::new(), true);
         // Right after asking, the scheduled update may not be written yet: the request stays.
         nobody.pass(&data_directory, now + chrono::Duration::minutes(1), Some(0));
@@ -744,8 +792,14 @@ mod tests {
         let data_directory = folder("uninstall");
         with_installed(&data_directory);
         let now = Utc::now();
-        let request =
-            request_uninstall(&data_directory, "Celsys.ClipStudioPaint", "owner", now).unwrap();
+        let request = request_uninstall(
+            &data_directory,
+            "Celsys.ClipStudioPaint",
+            VisibleMode::Shown,
+            "owner",
+            now,
+        )
+        .unwrap();
         // Nobody on the screen yet: it waits.
         let away = Fake::new(vec![request.label.clone()], Vec::new(), false);
         let runner_for_someone_else = VisibleRequest {
@@ -783,6 +837,32 @@ mod tests {
             .unwrap()
             .next()
             .is_none());
+        let _ = fs::remove_dir_all(&data_directory);
+    }
+
+    #[test]
+    fn a_relayed_run_needs_no_permission_and_no_screen() {
+        let data_directory = folder("relayed");
+        with_installed(&data_directory);
+        let now = Utc::now();
+        let request = request_uninstall(
+            &data_directory,
+            "Celsys.ClipStudioPaint",
+            VisibleMode::Relayed,
+            "someone not on the screen",
+            now,
+        )
+        .unwrap();
+        // No permission in force, none scheduled, and its user is not on the screen.
+        let fake = Fake::new(Vec::new(), Vec::new(), false);
+        fake.pass(&data_directory, now, Some(0));
+        let ran = fake.ran.borrow().clone();
+        assert_eq!(ran.len(), 1);
+        assert!(ran[0].1.starts_with("relay ") && ran[0].1.contains("-removeonly"));
+        let state = read_state(&data_directory);
+        assert_eq!(state.visible_runs[0].outcome, VisibleOutcome::Done);
+        assert!(pending(&data_directory).is_empty());
+        assert_eq!(request.mode, VisibleMode::Relayed);
         let _ = fs::remove_dir_all(&data_directory);
     }
 

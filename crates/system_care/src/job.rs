@@ -131,6 +131,15 @@ impl Job {
         buffer[1..=listed].iter().map(|id| *id as u32).collect()
     }
 
+    /// Stop the programs of the job whose file names are in `refused`: their names.
+    pub fn stop_refused(&self, refused: &[&str]) -> Vec<String> {
+        self.process_ids()
+            .into_iter()
+            .filter_map(|process_id| stop_if_refused(process_id, refused))
+            .inspect(|name| tracing::warn!("stopped {name}, started inside an installer"))
+            .collect()
+    }
+
     /// Stop every program in the job.
     pub fn terminate(&self) {
         // SAFETY: valid handle owned by self.
@@ -149,12 +158,7 @@ impl Job {
         let mut end = JobEnd::default();
         loop {
             if !refused.is_empty() {
-                for process_id in self.process_ids() {
-                    if let Some(name) = stop_if_refused(process_id, refused) {
-                        tracing::warn!("stopped {name}, started inside a visible installer");
-                        end.stopped.push(name);
-                    }
-                }
+                end.stopped.extend(self.stop_refused(refused));
             }
             if self.active_processes() == 0 {
                 end.finished = true;

@@ -397,7 +397,7 @@ pub fn install_outcome(code: Option<i32>, output: String) -> (InstallOutcome, St
                 "설치 프로그램이 스스로 설치를 멈췄습니다(InstallShield의 중단, 오류 \
                  {INSTALLSHIELD_ABORTED}). 더 새 버전이 이미 깔려 있거나, 그 프로그램이 켜져 \
                  있거나, 창에서 무언가를 물었을 수 있습니다. 창 없이는 답할 수 없으니 \
-                 '창을 보여 주고 설치'를 써 보세요. {output}"
+                 '대신 눌러 주며 설치'를 써 보세요. {output}"
             )
             .trim()
             .to_string(),
@@ -510,7 +510,7 @@ mod tests {
         let (outcome, message) = install_outcome(Some(-2147213312), String::new());
         assert_eq!(outcome, InstallOutcome::Failed);
         assert!(message.contains("스스로 설치를 멈췄습니다"));
-        assert!(message.contains("창을 보여 주고 설치"));
+        assert!(message.contains("대신 눌러 주며 설치"));
     }
 
     #[test]
