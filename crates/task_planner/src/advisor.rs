@@ -983,7 +983,9 @@ fn usable(rules: &[UsageRule]) -> impl Iterator<Item = &UsageRule> {
 fn usage_rule_ids_schema(rules: &[UsageRule]) -> Value {
     let ids: Vec<&str> = usable(rules).map(|rule| rule.id.as_str()).collect();
     if ids.is_empty() {
-        json!({ "type": "array", "items": { "type": "string" }, "maxItems": 0,
+        // No `maxItems: 0`: structured outputs refuse it (a 400 on every to-do review in
+        // rc.114 to rc.119), and the planner drops ids that are not on the list anyway.
+        json!({ "type": "array", "items": { "type": "string" },
                 "description": "the owner has no program usage rules: always empty" })
     } else {
         json!({ "type": "array", "items": { "type": "string", "enum": ids },
@@ -1723,5 +1725,38 @@ pub fn change_summary(change: &TodoChange, before: Option<&TodoItem>) -> String 
             ),
             None => format!("remove the appointment {appointment_id}"),
         },
+    }
+}
+
+#[cfg(test)]
+mod schema_tests {
+    use super::*;
+
+    /// Every schema the planner sends is one the API accepts, with and without program usage
+    /// rules (rc.114 to rc.119 sent `maxItems: 0` when there were none: a 400 on every review).
+    #[test]
+    fn every_planner_schema_is_accepted_by_the_api() {
+        let some_rules = vec![UsageRule {
+            id: "u1".into(),
+            when: "hobby".into(),
+            rule: "music is allowed".into(),
+        }];
+        for rules in [Vec::new(), some_rules] {
+            for (name, schema) in [
+                ("todo review", todo_review_schema(&rules)),
+                ("usage rules", usage_rules_schema(&rules)),
+                ("change review", change_review_schema()),
+                ("appointment review", appointment_review_schema()),
+                ("week plan", week_plan_schema()),
+                ("pick", pick_schema()),
+            ] {
+                let problems = ai_client::claude::schema_problems(&schema);
+                assert!(
+                    problems.is_empty(),
+                    "{name} ({} rules): {problems:?}",
+                    rules.len()
+                );
+            }
+        }
     }
 }

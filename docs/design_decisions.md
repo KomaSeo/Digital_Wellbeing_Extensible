@@ -1896,3 +1896,12 @@
 - **AI가 정한 것:**
   - 바꾼 것은 "다른 PC보다 오래되어" 하는 업데이트의 간격(`BEHIND_GAP_MINUTES`)뿐입니다. 켤 때와 하루 한 번의 확인 사이 간격(`AUTOMATIC_GAP_MINUTES`)은 한 시간 그대로입니다. 그 확인은 실패해도 동기화를 멈추지 않기 때문입니다.
   - 10분이면 GitHub에 한 시간에 많아야 6번 묻습니다. 엄격 모드에서 설치가 계속 실패하면 10분마다 앱이 닫힐 수 있습니다. 소유자가 이 점을 알고 10분을 골랐습니다.
+
+### 8.181 프로그램 사용 규칙이 없을 때 할 일 심사가 400 오류로 실패하던 것을 고친다
+- **소유자 요청:** "The AI could not review this: API error 400: {"type":"error","error":{"type":"invalid_request_error","message":"output_config.format.schema: For 'array' type, property 'maxItems' is not supported"},"request_id":"req_011Ci1Ao5j8Cba3K5TprTV3A"}" (소유자가 오류 메시지만 붙여 넣었습니다.)
+- **소유자가 말한 이유:** (말하지 않음)
+- **AI가 정한 것:**
+  - 원인: rc.114(8.175, 프로그램 사용 규칙)에서 AI가 "프로그램 사용 규칙이 하나도 없으면 고를 규칙 목록은 늘 비어 있어야 한다"는 뜻으로 할 일 심사의 답 형식에 `maxItems: 0`을 넣었습니다. Claude의 구조화 출력은 이 말을 받지 않으므로, 규칙이 하나도 없는 소유자는 할 일을 더하거나 고칠 때마다 AI 심사가 실패했습니다. 그때의 테스트는 가짜 AI를 써서 실제로 보내는 형식을 확인하지 않았기 때문에 이 오류를 잡지 못했습니다.
+  - `maxItems: 0`을 지웠습니다. AI가 목록에 없는 규칙 ID를 답해도 플래너가 소유자의 목록에 있는 ID만 남기므로(`known_usage_rules`), 이 한도가 없어도 결과는 같습니다.
+  - 같은 실수를 막기 위해 형식을 검사하는 함수(`ai_client::claude::schema_problems`)를 만들었습니다. 이 함수는 구조화 출력이 받지 않는 말(숫자·글자 수·목록 길이의 한도, `minItems` 2 이상, `additionalProperties: false`가 없는 객체)을 찾습니다. 테스트가 플래너의 모든 형식(규칙이 있을 때와 없을 때)과 AI 창 검사의 두 형식을 이 함수로 검사합니다. 개발용 빌드에서는 요청을 만들 때도 검사해서, 이런 형식이면 그 자리에서 멈춥니다. 소유자가 쓰는 릴리스 빌드에서는 이 검사를 하지 않습니다.
+  - 확인: 테스트에 `maxItems: 0`을 다시 넣어 보면 새 테스트가 "todo review (0 rules): `maxItems` is not supported"로 실패하는 것을 보았습니다.

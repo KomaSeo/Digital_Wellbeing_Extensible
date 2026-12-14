@@ -210,6 +210,12 @@ pub fn granted_length(
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_decision_schema_is_accepted_by_the_api() {
+        let problems = ai_client::claude::schema_problems(&decision_schema());
+        assert!(problems.is_empty(), "{problems:?}");
+    }
+
     fn decision(approved: bool, minutes: u32) -> AccessDecision {
         AccessDecision {
             approved,

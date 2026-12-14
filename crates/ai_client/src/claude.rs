@@ -186,8 +186,14 @@ impl ClaudeClient {
     }
 
     /// Request body: one user turn, response constrained to `schema` (structured
-    /// outputs), so the reply is always JSON matching it.
+    /// outputs), so the reply is always JSON matching it. In debug builds (the tests) a
+    /// schema with a keyword the API refuses ([`schema_problems`]) stops here.
     pub fn body(&self, system: &str, content: Vec<Value>, schema: Value, effort: &str) -> Value {
+        debug_assert!(
+            schema_problems(&schema).is_empty(),
+            "the API would refuse this schema: {:?}",
+            schema_problems(&schema)
+        );
         let mut body = json!({
             "model": self.model,
             "max_tokens": max_tokens_for(effort),
@@ -314,9 +320,130 @@ pub fn parse_structured<T: DeserializeOwned>(response: &Value) -> Result<T, Judg
     serde_json::from_str(text).map_err(|error| JudgeError::BadResponse(format!("{error}: {text}")))
 }
 
+/// Keywords structured outputs refuse with a 400 ("For 'array' type, property 'maxItems' is
+/// not supported"): number and text limits and array limits other than `minItems` 0 or 1.
+/// The API's SDKs for other languages remove them before sending; this program sends the
+/// schema as written, so it must not use them.
+const UNSUPPORTED_SCHEMA_KEYWORDS: &[&str] = &[
+    "minimum",
+    "maximum",
+    "exclusiveMinimum",
+    "exclusiveMaximum",
+    "multipleOf",
+    "minLength",
+    "maxLength",
+    "maxItems",
+    "uniqueItems",
+    "contains",
+    "minContains",
+    "maxContains",
+    "minProperties",
+    "maxProperties",
+    "patternProperties",
+];
+
+/// What in `schema` the API would refuse as a structured-output schema, as "path: problem"
+/// lines (empty when it is fine). Every object must also say `additionalProperties: false`.
+pub fn schema_problems(schema: &Value) -> Vec<String> {
+    let mut problems = Vec::new();
+    collect_schema_problems(schema, "$", &mut problems);
+    problems
+}
+
+fn collect_schema_problems(schema: &Value, path: &str, problems: &mut Vec<String>) {
+    let Some(fields) = schema.as_object() else {
+        return;
+    };
+    for keyword in UNSUPPORTED_SCHEMA_KEYWORDS {
+        if fields.contains_key(*keyword) {
+            problems.push(format!("{path}: `{keyword}` is not supported"));
+        }
+    }
+    if fields
+        .get("minItems")
+        .is_some_and(|minimum| minimum.as_u64().is_none_or(|count| count > 1))
+    {
+        problems.push(format!("{path}: `minItems` may only be 0 or 1"));
+    }
+    if fields.get("type").and_then(Value::as_str) == Some("object")
+        && fields.get("additionalProperties") != Some(&Value::Bool(false))
+    {
+        problems.push(format!(
+            "{path}: an object needs `additionalProperties: false`"
+        ));
+    }
+    if let Some(properties) = fields.get("properties").and_then(Value::as_object) {
+        for (name, property) in properties {
+            collect_schema_problems(property, &format!("{path}.{name}"), problems);
+        }
+    }
+    if let Some(items) = fields.get("items") {
+        collect_schema_problems(items, &format!("{path}[]"), problems);
+    }
+    for list in ["anyOf", "allOf"] {
+        for (index, choice) in fields
+            .get(list)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            collect_schema_problems(choice, &format!("{path}.{list}[{index}]"), problems);
+        }
+    }
+    for definitions in ["$defs", "definitions"] {
+        for (name, definition) in fields
+            .get(definitions)
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+        {
+            collect_schema_problems(
+                definition,
+                &format!("{path}.{definitions}.{name}"),
+                problems,
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn schema_problems_finds_the_keywords_the_api_refuses() {
+        // rc.114 sent `maxItems: 0` and every to-do review failed with a 400.
+        let refused = json!({
+            "type": "object",
+            "properties": {
+                "usage_rules": { "type": "array", "items": { "type": "string" }, "maxItems": 0 },
+                "priority": { "type": "integer", "minimum": 1 },
+                "maxItems": { "type": "string" },
+                "list": { "type": "array", "items": { "type": "object", "properties": {} } }
+            },
+            "required": ["usage_rules"],
+            "additionalProperties": false
+        });
+        assert_eq!(
+            schema_problems(&refused),
+            vec![
+                "$.list[]: an object needs `additionalProperties: false`".to_string(),
+                "$.priority: `minimum` is not supported".to_string(),
+                "$.usage_rules: `maxItems` is not supported".to_string(),
+            ]
+        );
+        // A property that is merely named like a keyword is fine, and so is `minItems: 1`.
+        let fine = json!({
+            "type": "object",
+            "properties": {
+                "maxItems": { "type": "array", "items": { "type": "string" }, "minItems": 1 }
+            },
+            "required": ["maxItems"],
+            "additionalProperties": false
+        });
+        assert!(schema_problems(&fine).is_empty());
+    }
 
     #[test]
     fn more_effort_leaves_more_room_for_the_answer() {

@@ -314,6 +314,12 @@ fn others_text(others: &[OtherWindow]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_verdict_schema_is_accepted_by_the_api() {
+        let problems = ai_client::claude::schema_problems(&verdict_schema());
+        assert!(problems.is_empty(), "{problems:?}");
+    }
     use crate::claude::parse_structured;
 
     #[test]
