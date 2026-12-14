@@ -27,6 +27,7 @@ mod fonts;
 mod help;
 mod login;
 mod path_picker;
+mod relay_window;
 mod reopen;
 mod settings;
 mod simulation;
@@ -182,6 +183,8 @@ struct FocusApp {
     /// the window up with [`block_prompt::BlockPrompt`].
     seen_block: Option<Option<String>>,
     block_prompt: Option<block_prompt::BlockPrompt>,
+    /// The questions of a relayed install or uninstall, in a window of their own.
+    relay_window: relay_window::RelayWindow,
     /// The appointment-extension offer seen last (`None` before the first status): a new one
     /// brings the window up with [`block_prompt::ExtensionPrompt`].
     seen_offer: Option<Option<String>>,
@@ -274,6 +277,7 @@ impl FocusApp {
             questions_due: 0,
             seen_block: None,
             block_prompt: None,
+            relay_window: relay_window::RelayWindow::new(session),
             seen_offer: None,
             extension_prompt: None,
             cover: cover::Cover::default(),
@@ -679,6 +683,7 @@ impl eframe::App for FocusApp {
         }
         self.block_prompt_ui(context);
         self.extension_prompt_ui(context);
+        self.relay_window.show(context);
         egui::TopBottomPanel::top("tabs").show(context, |ui| {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.tab, Tab::Work, "일하기");
