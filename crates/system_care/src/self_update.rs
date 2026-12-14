@@ -133,6 +133,10 @@ pub struct UpdateState {
     pub last_install: Option<InstallRun>,
     /// When the service last checked (and installed) on its own.
     pub last_automatic: Option<DateTime<Utc>>,
+    /// When the service last updated because the sync server said another PC runs a newer
+    /// version ([`behind_due`]). Kept apart from `last_automatic` so that the start and daily
+    /// checks (which found nothing newer then) do not hold this update back.
+    pub last_behind: Option<DateTime<Utc>>,
 }
 
 /// The local hour from which the daily automatic update runs (the program updates' hour).
@@ -170,17 +174,19 @@ pub fn automatic_due(
 
 /// Is an update due because the sync server refused this PC for running an older version than
 /// another PC (`behind`)? Then the service updates at once instead of waiting for the next day,
-/// but, like [`automatic_due`], not before [`AFTER_START`] and not within an hour of the last
-/// try: a release that cannot be installed is tried once an hour, not every few seconds.
+/// however recently the start or daily check ran (it ran before the other PC's version
+/// existed). Like [`automatic_due`], not before [`AFTER_START`]; and not within an hour of
+/// the last update for this reason (`last_behind`): a version that cannot be installed (not
+/// released yet, or the install fails) is tried once an hour, not every few seconds.
 pub fn behind_due(
     behind: bool,
-    last_automatic: Option<DateTime<Utc>>,
+    last_behind: Option<DateTime<Utc>>,
     since_start: std::time::Duration,
     now: DateTime<Utc>,
 ) -> bool {
     behind
         && since_start >= AFTER_START
-        && last_automatic
+        && last_behind
             .is_none_or(|last| now - last >= chrono::Duration::minutes(AUTOMATIC_GAP_MINUTES))
 }
 
@@ -575,6 +581,13 @@ mod tests {
             running,
             now
         ));
+        // The start or daily check a few minutes ago does not hold it back: `behind_due` only
+        // looks at the last update made because this PC was behind (rc.118).
+        let state = UpdateState {
+            last_automatic: Some(now - chrono::Duration::minutes(5)),
+            ..UpdateState::default()
+        };
+        assert!(behind_due(true, state.last_behind, running, now));
         // Not when nothing is newer, not right after the service starts, not twice an hour.
         assert!(!behind_due(false, None, running, now));
         assert!(!behind_due(
