@@ -16,8 +16,9 @@ use windows_sys::Win32::System::RemoteDesktop::{
     WTS_SESSION_INFOW,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateProcessAsUserW, GetCurrentProcess, GetExitCodeProcess, OpenProcessToken,
-    TerminateProcess, WaitForSingleObject, CREATE_NO_WINDOW, PROCESS_INFORMATION, STARTUPINFOW,
+    CreateProcessAsUserW, GetCurrentProcess, GetExitCodeProcess, OpenProcessToken, ResumeThread,
+    TerminateProcess, WaitForSingleObject, CREATE_NO_WINDOW, CREATE_SUSPENDED, PROCESS_INFORMATION,
+    STARTUPINFOW,
 };
 
 /// Responsibility: Describe one logged-on user session (id and user name).
@@ -25,6 +26,8 @@ use windows_sys::Win32::System::Threading::{
 pub struct UserSession {
     pub id: u32,
     pub user: String,
+    /// The session on the screen now (not one another user switched away from).
+    pub active: bool,
 }
 
 /// Sessions with a user logged on: active (in front) or disconnected
@@ -49,6 +52,7 @@ pub fn user_sessions() -> Vec<UserSession> {
                 sessions.push(UserSession {
                     id: session_info.SessionId,
                     user,
+                    active: session_info.State == WTSActive,
                 });
             }
         }
@@ -112,33 +116,8 @@ pub fn spawn_in_session(session: u32, executable: &Path, arguments: &str) -> io:
     // SAFETY: every handle opened here is closed before returning; pointers
     // passed to Win32 point at live, NUL-terminated buffers.
     unsafe {
-        let mut own_token: HANDLE = null_mut();
-        if OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, &mut own_token) == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let mut token: HANDLE = null_mut();
-        let duplicated = DuplicateTokenEx(
-            own_token,
-            TOKEN_ALL_ACCESS,
-            null_mut(),
-            SecurityIdentification,
-            TokenPrimary,
-            &mut token,
-        );
-        CloseHandle(own_token);
-        if duplicated == 0 {
-            return Err(io::Error::last_os_error());
-        }
+        let token = session_token(session)?;
         let result = (|| {
-            if SetTokenInformation(
-                token,
-                TokenSessionId,
-                &session as *const u32 as *const c_void,
-                size_of::<u32>() as u32,
-            ) == 0
-            {
-                return Err(io::Error::last_os_error());
-            }
             let mut startup: STARTUPINFOW = zeroed();
             startup.cb = size_of::<STARTUPINFOW>() as u32;
             startup.lpDesktop = desktop.as_mut_ptr();
@@ -168,6 +147,125 @@ pub fn spawn_in_session(session: u32, executable: &Path, arguments: &str) -> io:
         CloseHandle(token);
         result
     }
+}
+
+/// A copy of the service's (SYSTEM) token that belongs to `session`. The caller closes it.
+///
+/// # Safety
+/// The returned handle must be closed with `CloseHandle`.
+unsafe fn session_token(session: u32) -> io::Result<HANDLE> {
+    let mut own_token: HANDLE = null_mut();
+    if OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, &mut own_token) == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut token: HANDLE = null_mut();
+    let duplicated = DuplicateTokenEx(
+        own_token,
+        TOKEN_ALL_ACCESS,
+        null_mut(),
+        SecurityIdentification,
+        TokenPrimary,
+        &mut token,
+    );
+    CloseHandle(own_token);
+    if duplicated == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if SetTokenInformation(
+        token,
+        TokenSessionId,
+        &session as *const u32 as *const c_void,
+        size_of::<u32>() as u32,
+    ) == 0
+    {
+        let error = io::Error::last_os_error();
+        CloseHandle(token);
+        return Err(error);
+    }
+    Ok(token)
+}
+
+/// Run `command_line` with its windows on `session`'s desktop, with the service's
+/// administrator rights (SYSTEM), inside a job ([`system_care::job::Job`]): wait until it and
+/// everything it started have ended, at most `limit`, stopping programs named in `refused` as
+/// they appear (`system_care::visible`). Its exit code (`None`: not started, or stopped at the
+/// limit) and what to tell the user.
+pub fn run_visible(
+    session: u32,
+    command_line: &str,
+    limit: std::time::Duration,
+    refused: &[&str],
+) -> (Option<i32>, String) {
+    let job = match system_care::job::Job::new() {
+        Ok(job) => job,
+        Err(error) => return (None, error),
+    };
+    let mut desktop = wide("winsta0\\default");
+    let mut command = wide(command_line);
+    // SAFETY: every handle opened here is closed before returning; pointers passed to Win32
+    // point at live, NUL-terminated buffers.
+    let process = unsafe {
+        let token = match session_token(session) {
+            Ok(token) => token,
+            Err(error) => return (None, format!("실행하지 못했습니다: {error}")),
+        };
+        let mut startup: STARTUPINFOW = zeroed();
+        startup.cb = size_of::<STARTUPINFOW>() as u32;
+        startup.lpDesktop = desktop.as_mut_ptr();
+        let mut process_info: PROCESS_INFORMATION = zeroed();
+        // Suspended until it is in the job, so nothing it starts escapes the job.
+        let created = CreateProcessAsUserW(
+            token,
+            std::ptr::null(),
+            command.as_mut_ptr(),
+            null_mut(),
+            null_mut(),
+            0,
+            CREATE_SUSPENDED,
+            null_mut(),
+            std::ptr::null(),
+            &startup,
+            &mut process_info,
+        );
+        let error = io::Error::last_os_error();
+        CloseHandle(token);
+        if created == 0 {
+            return (None, format!("실행하지 못했습니다: {error}"));
+        }
+        // The process handle is open until closed below.
+        if let Err(error) = job.assign(process_info.hProcess) {
+            TerminateProcess(process_info.hProcess, 1);
+            CloseHandle(process_info.hThread);
+            CloseHandle(process_info.hProcess);
+            return (None, error);
+        }
+        ResumeThread(process_info.hThread);
+        CloseHandle(process_info.hThread);
+        Child {
+            process: process_info.hProcess,
+            pid: process_info.dwProcessId,
+        }
+    };
+    let end = job.wait(limit, refused);
+    let mut notes = Vec::new();
+    if !end.stopped.is_empty() {
+        notes.push(format!(
+            "엄격 모드라서 설치 프로그램 안에서 열린 {}을(를) 껐습니다.",
+            end.stopped.join(", ")
+        ));
+    }
+    if !end.finished {
+        notes.push(format!(
+            "{}분 안에 끝나지 않아 멈췄습니다.",
+            limit.as_secs() / 60
+        ));
+    }
+    let code = end
+        .finished
+        .then(|| process.exit_code())
+        .flatten()
+        .map(|code| code as i32);
+    (code, notes.join(" "))
 }
 
 fn wide(text: &str) -> Vec<u16> {

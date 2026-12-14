@@ -213,6 +213,56 @@ fn check_name(file_name: &str, kind: InstallerKind) -> Result<(), String> {
     Ok(())
 }
 
+/// Copy the installer at `source` into `copy_folder` (made here) and check the copy's
+/// signature with `check`: its file name and publisher. On a refusal nothing is left behind.
+pub(crate) fn copy_checked(
+    source: &Path,
+    kind: InstallerKind,
+    copy_folder: &Path,
+    check: &dyn Fn(&Path) -> Result<SignatureCheck, String>,
+) -> Result<(String, String), String> {
+    let file_name = source
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .filter(|name| !name.is_empty())
+        .ok_or("설치 파일의 경로가 아닙니다")?;
+    check_name(&file_name, kind)?;
+    let metadata =
+        fs::metadata(source).map_err(|error| format!("파일을 읽지 못했습니다: {error}"))?;
+    if !metadata.is_file() {
+        return Err("파일이 아닙니다".into());
+    }
+    if metadata.len() > MAX_INSTALLER_BYTES {
+        return Err("8GB보다 큰 파일은 받지 않습니다".into());
+    }
+    fs::create_dir_all(copy_folder).map_err(|error| error.to_string())?;
+    let copy = copy_folder.join(&file_name);
+    let checked = fs::copy(source, &copy)
+        .map_err(|error| format!("파일을 복사하지 못했습니다: {error}"))
+        .and_then(|_| check(&copy))
+        .and_then(|signature| verdict(&signature));
+    match checked {
+        Ok(publisher) => Ok((file_name, publisher)),
+        Err(reason) => {
+            let _ = fs::remove_dir_all(copy_folder);
+            Err(reason)
+        }
+    }
+}
+
+/// The copy of `file_name` in `copy_folder` is still the signed installer of its kind: its
+/// publisher (the service checks again right before running it).
+pub(crate) fn check_copy(
+    copy_folder: &Path,
+    file_name: &str,
+    kind: InstallerKind,
+    check: &dyn Fn(&Path) -> Result<SignatureCheck, String>,
+) -> Result<String, String> {
+    check_name(file_name, kind)
+        .and_then(|()| check(&copy_folder.join(file_name)))
+        .and_then(|signature| verdict(&signature))
+}
+
 /// Ask the service to run the installer at `source` (agent side, as SYSTEM in the user's
 /// session): the file is copied into the data folder and its signature checked with `check`.
 pub fn request_install(
@@ -249,20 +299,7 @@ pub fn request_install(
         std::process::id()
     );
     let folder = data_directory.join(INSTALL_FOLDER);
-    let copy_folder = folder.join(&id);
-    fs::create_dir_all(&copy_folder).map_err(|error| error.to_string())?;
-    let copy = copy_folder.join(&file_name);
-    let checked = fs::copy(source, &copy)
-        .map_err(|error| format!("파일을 복사하지 못했습니다: {error}"))
-        .and_then(|_| check(&copy))
-        .and_then(|signature| verdict(&signature));
-    let publisher = match checked {
-        Ok(publisher) => publisher,
-        Err(reason) => {
-            let _ = fs::remove_dir_all(&copy_folder);
-            return Err(reason);
-        }
-    };
+    let (file_name, publisher) = copy_checked(source, kind, &folder.join(&id), check)?;
     let request = InstallRequest {
         id: id.clone(),
         file_name,
@@ -354,6 +391,17 @@ pub fn install_outcome(code: Option<i32>, output: String) -> (InstallOutcome, St
     match code {
         Some(0) => (InstallOutcome::Installed, output),
         Some(3010) | Some(1641) => (InstallOutcome::RestartNeeded, output),
+        Some(INSTALLSHIELD_ABORTED) => (
+            InstallOutcome::Failed,
+            format!(
+                "설치 프로그램이 스스로 설치를 멈췄습니다(InstallShield의 중단, 오류 \
+                 {INSTALLSHIELD_ABORTED}). 더 새 버전이 이미 깔려 있거나, 그 프로그램이 켜져 \
+                 있거나, 창에서 무언가를 물었을 수 있습니다. 창 없이는 답할 수 없으니 \
+                 '창을 보여 주고 설치'를 써 보세요. {output}"
+            )
+            .trim()
+            .to_string(),
+        ),
         Some(code) => (
             InstallOutcome::Failed,
             format!("설치 파일이 오류 {code}로 끝났습니다. {output}"),
@@ -361,6 +409,10 @@ pub fn install_outcome(code: Option<i32>, output: String) -> (InstallOutcome, St
         None => (InstallOutcome::Failed, output),
     }
 }
+
+/// InstallShield's (InstallScript) setup.exe ended with `abort` (0x80042000): the setup stopped
+/// itself, for example because a newer version is installed or a question needed an answer.
+pub const INSTALLSHIELD_ABORTED: i32 = 0x8004_2000_u32 as i32;
 
 /// Check `file`'s signature with PowerShell's `Get-AuthenticodeSignature` (the path goes in
 /// through an environment variable, never into the command text).
@@ -450,6 +502,15 @@ mod tests {
             is_os_binary: false,
             subject: subject.into(),
         }
+    }
+
+    #[test]
+    fn installshields_abort_is_explained() {
+        // The owner's CSP_504w_setup.exe: "설치 파일이 오류 -2147213312로 끝났습니다".
+        let (outcome, message) = install_outcome(Some(-2147213312), String::new());
+        assert_eq!(outcome, InstallOutcome::Failed);
+        assert!(message.contains("스스로 설치를 멈췄습니다"));
+        assert!(message.contains("창을 보여 주고 설치"));
     }
 
     #[test]

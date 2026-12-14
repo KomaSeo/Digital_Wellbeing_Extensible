@@ -2361,7 +2361,7 @@ impl SettingsTab {
     /// "설치된 프로그램에서 고르기": the programs the service sees through winget, each with a
     /// button that puts its winget id on the update list (saved with the section's 적용) and one
     /// that asks the service to uninstall it (`system_care::uninstall`).
-    fn installed_picker_ui(&mut self, ui: &mut egui::Ui, care: &CareStatus) {
+    fn installed_picker_ui(&mut self, ui: &mut egui::Ui, care: &CareStatus, protected: bool) {
         egui::CollapsingHeader::new("설치된 프로그램에서 고르기")
             .id_salt("installed_programs")
             .show(ui, |ui| {
@@ -2369,7 +2369,8 @@ impl SettingsTab {
                     "서비스가 winget으로 이 PC에 설치된 프로그램 중 winget이 업데이트할 수 있는 것을 \
                      읽어 옵니다. \"넣기\"를 누르면 위 목록에 들어가고, 아래의 \"적용\"을 눌러야 \
                      저장됩니다. \"지우기\"를 누르면 한 번 더 묻고, 서비스가 관리자 권한으로 그 \
-                     프로그램을 모든 계정에서 지웁니다(엄격 모드에서도 바로 됩니다). 이 프로그램과 \
+                     프로그램을 모든 계정에서 지웁니다. 창 없이 지우기는 엄격 모드에서도 바로 되고, \
+                     창을 보여 주고 지우기는 엄격 모드에서 확인을 받아야 합니다. 이 프로그램과 \
                      winget은 지울 수 없습니다. 한 사용자 계정에만 설치된 프로그램과 Microsoft Store에서 받은 앱은 \
                      서비스에게 보이지 않아 여기에 나오지 않습니다. Store 앱은 Store가 저절로 \
                      업데이트합니다.",
@@ -2509,13 +2510,13 @@ impl SettingsTab {
                                 }
                             });
                     });
-                self.uninstall_ui(ui, care);
+                self.uninstall_ui(ui, care, protected);
             });
     }
 
     /// The question before an uninstall ("지우기" on the list of installed programs), and the
     /// uninstalls waiting, running and done.
-    fn uninstall_ui(&mut self, ui: &mut egui::Ui, care: &CareStatus) {
+    fn uninstall_ui(&mut self, ui: &mut egui::Ui, care: &CareStatus, protected: bool) {
         if let Some((program, name)) = self.uninstall_confirm.clone() {
             ui.group(|ui| {
                 ui.colored_label(
@@ -2523,13 +2524,24 @@ impl SettingsTab {
                     format!("\"{name}\"({program})을(를) 이 PC에서 지울까요?"),
                 );
                 ui.small(
-                    "서비스가 관리자 권한으로, 화면 없이 지웁니다. 모든 계정에서 지워지고 되돌릴 수 \
-                     없습니다. 업데이트 목록에 있으면 목록에서도 빼서, 하루 한 번 업데이트가 다시 \
-                     설치하지 않게 합니다. 클릭해야 넘어가는 제거 프로그램은 끝나지 않아 30분 뒤에 \
-                     멈춥니다.",
+                    "모든 계정에서 지워지고 되돌릴 수 없습니다. 업데이트 목록에 있으면 목록에서도 \
+                     빼서, 하루 한 번 업데이트가 다시 설치하지 않게 합니다.",
                 );
+                ui.small(
+                    "창 없이 지우기: 서비스가 관리자 권한으로, 화면 없이 지웁니다. 지우는 프로그램이 \
+                     무언가를 물으면 답할 수 없어서 끝나지 않고 30분 뒤에 멈춥니다. 끝난 뒤에 \
+                     정말 지워졌는지 다시 확인합니다.",
+                );
+                ui.small(if protected {
+                    "창을 보여 주고 지우기: 지우는 프로그램의 창이 이 화면에 뜨고 직접 누릅니다. \
+                     그 창은 관리자 권한을 가지므로, 엄격 모드에서는 예약된 업데이트가 되어 확인 \
+                     질문에 정해진 횟수만큼 \"예\"라고 답해야 실행됩니다."
+                } else {
+                    "창을 보여 주고 지우기: 지우는 프로그램의 창이 이 화면에 뜨고 직접 누릅니다. \
+                     지금은 엄격 모드가 아니므로 몇 초 뒤에 뜹니다."
+                });
                 ui.horizontal(|ui| {
-                    if ui.button("지우기").clicked() {
+                    if ui.button("창 없이 지우기").clicked() {
                         self.uninstall_message = match call_value(
                             self.session,
                             "uninstall_program",
@@ -2549,6 +2561,13 @@ impl SettingsTab {
                         }
                         self.uninstall_confirm = None;
                         self.care_fetched_at = None;
+                    }
+                    if ui.button("창을 보여 주고 지우기").clicked() {
+                        self.uninstall_message = self.request_visible(
+                            json!({ "action": "uninstall", "program": program }),
+                            &format!("\"{name}\" 지우기"),
+                        );
+                        self.uninstall_confirm = None;
                     }
                     if ui.button("취소").clicked() {
                         self.uninstall_confirm = None;
@@ -2596,16 +2615,39 @@ impl SettingsTab {
 
     /// "설치 파일로 설치하기": a signed installer the service runs with administrator rights
     /// (`system_care::installer`), for programs winget cannot install as wanted.
-    fn installer_ui(&mut self, ui: &mut egui::Ui, care: &CareStatus) {
+    fn installer_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        care: &CareStatus,
+        snapshot: &SettingsSnapshot,
+        protected: bool,
+    ) {
         crate::style::section(ui, "설치 파일로 설치하기");
         ui.small(
             "winget으로 설치할 수 없는 프로그램(예: 라이선스가 있는 예전 버전)을 설치 파일로 \
-             설치합니다. 이 PC의 서비스(SYSTEM)가 관리자 권한으로, 화면 없이 설치합니다. 서명된 \
-             설치 파일(.exe, .msi)만 받고, 서명이 없거나 Windows의 구성 요소인 파일은 거절합니다. \
+             설치합니다. 서명된 설치 파일(.exe, .msi)만 받고, 서명이 없거나 Windows의 구성 \
+             요소인 파일은 거절합니다. 설치 방법은 두 가지입니다.",
+        );
+        ui.small(
+            "설치 요청(창 없이): 이 PC의 서비스(SYSTEM)가 관리자 권한으로, 화면 없이 설치합니다. \
              설치 옵션은 직접 적지 않고, 설치 프로그램의 종류를 고르면 그 종류의 조용한 설치 \
              옵션만 씁니다. 클릭해야 넘어가는 설치 파일은 끝나지 않아 30분 뒤에 멈춥니다. 엄격 \
              모드에서도 바로 됩니다.",
         );
+        ui.small(
+            "창을 보여 주고 설치: 설치 프로그램이 조용한 옵션 없이 이 화면에 창을 띄우고, \
+             \"다음\"이나 \"설치\"를 직접 누릅니다. 그 창은 관리자 권한을 가지므로 \
+             \"찾아보기\" 같은 곳에서 다른 프로그램도 관리자 권한으로 열 수 있습니다. 그래서 \
+             엄격 모드에서는 예약된 업데이트가 되어, 확인 질문에 정해진 횟수만큼 \"예\"라고 \
+             답해야 실행됩니다. 엄격 모드에서 실행하는 동안에는 명령 프롬프트, PowerShell, \
+             탐색기, 레지스트리 편집기, 작업 관리자, 메모장이 그 안에서 열리면 바로 끄고, 30분이 \
+             지나면 모두 끕니다.",
+        );
+        ui.small(if protected {
+            "지금은 엄격 모드이므로 \"창을 보여 주고 설치\"는 예약된 업데이트가 됩니다."
+        } else {
+            "지금은 엄격 모드가 아니므로 \"창을 보여 주고 설치\"를 누르면 몇 초 뒤에 창이 뜹니다."
+        });
         if !self.downloaded_installers.is_empty() {
             ui.small("다운로드 폴더의 설치 파일(누르면 아래 칸에 넣습니다):");
             ui.horizontal_wrapped(|ui| {
@@ -2666,6 +2708,23 @@ impl SettingsTab {
                 };
                 self.care_fetched_at = None;
             }
+            if ui
+                .add_enabled(ready, egui::Button::new("창을 보여 주고 설치"))
+                .clicked()
+            {
+                let file_name = std::path::Path::new(self.install_path.trim())
+                    .file_name()
+                    .map(|name| name.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                self.install_message = self.request_visible(
+                    json!({
+                        "action": "install",
+                        "path": self.install_path.trim(),
+                        "kind": self.install_kind,
+                    }),
+                    &format!("{file_name} 설치"),
+                );
+            }
             if waiting {
                 ui.spinner();
                 ui.small(match &care.state.installing {
@@ -2691,6 +2750,93 @@ impl SettingsTab {
                 ui.small(local(run.finished_at));
                 ui.label(&run.file_name);
                 ui.small(format!("서명: {}", run.publisher));
+                ui.colored_label(color, outcome);
+                if !run.message.is_empty() {
+                    ui.small(&run.message);
+                }
+            });
+        }
+        self.visible_runs_ui(ui, care, snapshot);
+    }
+
+    /// Ask for an install or uninstall with its windows on this screen (`program_visible`):
+    /// what to tell the user (in force now, or scheduled in strict mode).
+    fn request_visible(&mut self, params: serde_json::Value, what: &str) -> String {
+        self.care_fetched_at = None;
+        // The scheduled update shows up in the settings snapshot.
+        self.fetched_at = None;
+        match call_value(self.session, "program_visible", params) {
+            Ok(reply) => {
+                let first_question = reply["permission"]["scheduled"]["first_question_at"]
+                    .as_str()
+                    .and_then(|text| DateTime::parse_from_rfc3339(text).ok())
+                    .map(|time| local(time.with_timezone(&Utc)));
+                match first_question {
+                    Some(at) => format!(
+                        "엄격 모드라서 {what}을(를) 예약된 업데이트로 만들었습니다. {at}부터 확인 \
+                         질문이 나오고, 정해진 횟수만큼 \"예\"라고 답하면 이 화면에 창이 뜹니다."
+                    ),
+                    None => format!(
+                        "{what}의 창이 몇 초 뒤에 이 화면에 뜹니다. 창의 안내대로 눌러 주세요."
+                    ),
+                }
+            }
+            Err(error) => error,
+        }
+    }
+
+    /// "창을 보여 주는 설치·지우기": the runs waiting (for their permission or their turn),
+    /// the one going on, and the last ones.
+    fn visible_runs_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        care: &CareStatus,
+        snapshot: &SettingsSnapshot,
+    ) {
+        use system_care::visible::VisibleOutcome;
+        if care.pending_visible.is_empty()
+            && care.state.visible_running.is_none()
+            && care.state.visible_runs.is_empty()
+        {
+            return;
+        }
+        ui.add_space(4.0);
+        ui.strong("창을 보여 주는 설치·지우기");
+        let allowed: Vec<&str> = snapshot
+            .files
+            .get("ai_focus")
+            .and_then(|settings| settings[system_care::visible::FIELD].as_array())
+            .map(|labels| labels.iter().filter_map(|label| label.as_str()).collect())
+            .unwrap_or_default();
+        if let Some(running) = &care.state.visible_running {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.small(format!("{running}: 창이 열려 있습니다(최대 30분)"));
+            });
+        }
+        for request in &care.pending_visible {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(request.action.describe());
+                if allowed.contains(&request.label.as_str()) {
+                    ui.colored_label(GREEN, "허락됨");
+                    ui.small("이 계정이 화면에 있으면 곧 창이 뜹니다.");
+                } else {
+                    ui.colored_label(YELLOW, "확인 기다리는 중");
+                    ui.small("예약된 업데이트의 확인 질문에 답하면 실행됩니다.");
+                }
+            });
+        }
+        for run in care.state.visible_runs.iter().rev().take(5) {
+            let (color, outcome) = match run.outcome {
+                VisibleOutcome::Done => (GREEN, "끝남"),
+                VisibleOutcome::RestartNeeded => (YELLOW, "끝남(다시 시작 필요)"),
+                VisibleOutcome::Failed => (RED, "실패"),
+                VisibleOutcome::Refused => (RED, "거절"),
+                VisibleOutcome::NotAllowed => (YELLOW, "허락받지 못함"),
+            };
+            ui.horizontal_wrapped(|ui| {
+                ui.small(local(run.finished_at));
+                ui.label(run.action.describe());
                 ui.colored_label(color, outcome);
                 if !run.message.is_empty() {
                     ui.small(&run.message);
@@ -2760,7 +2906,7 @@ impl SettingsTab {
             );
         }
         if let Some(care) = &care {
-            self.installed_picker_ui(ui, care);
+            self.installed_picker_ui(ui, care, protected);
         }
         self.block_bar(ui, &PROGRAM_UPDATES, snapshot, protected);
         if let Some(care) = &care {
@@ -2826,7 +2972,7 @@ impl SettingsTab {
         }
 
         if let Some(care) = &care {
-            self.installer_ui(ui, care);
+            self.installer_ui(ui, care, snapshot, protected);
         }
 
         crate::style::section(ui, "시간대 지키기");
@@ -3124,6 +3270,7 @@ impl SettingsTab {
             let what = match reservation.origin {
                 ReservationOrigin::Settings => file_name(&reservation.name).to_string(),
                 ReservationOrigin::TodoChange => "할 일 변경".to_string(),
+                ReservationOrigin::Separate => "창을 보여 주는 설치·지우기".to_string(),
             };
             let every = interval_text(reservation.interval_seconds);
             ui.group(|ui| {

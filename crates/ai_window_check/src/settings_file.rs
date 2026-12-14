@@ -71,6 +71,10 @@ fn direction(path: &[&str], edit: &Edit, in_force: &Value) -> Direction {
         // nothing.
         ["api_key"] => Neutral,
         ["revoked_grants"] | ["always_blocked_sites"] => adding_is_stricter(edit),
+        // A program shown with administrator rights can open other programs with them (the
+        // owner: "나는 장기적으로 엄격모드를 쓸 수 있도록 만들고 싶은데"): allowing one is
+        // scheduled; the service takes it out once used.
+        ["visible_runs"] => removing_is_stricter(edit),
         // An id no longer blocked is dropped from the list: that lifts nothing.
         ["unblocked"] => removing_is_stricter(edit),
         _ => Looser,

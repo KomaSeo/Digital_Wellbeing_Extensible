@@ -113,6 +113,11 @@ pub struct AiFocusConfig {
     /// this one back within seconds, so the life rules' hours cannot be shifted. Empty: the
     /// service writes the PC's time zone here the first time it runs.
     pub time_zone: String,
+    /// Installs and uninstalls allowed to run with their windows on the user's screen, with
+    /// administrator rights (`system_care::visible`): the labels of their requests. Adding
+    /// one loosens the rules, so strict mode schedules it; the service takes it out once used.
+    /// Kept on this device only (sync).
+    pub visible_runs: BTreeSet<String>,
 }
 
 impl Default for AiFocusConfig {
@@ -145,6 +150,7 @@ impl Default for AiFocusConfig {
             updatable_programs: BTreeSet::new(),
             auto_update_programs: true,
             time_zone: String::new(),
+            visible_runs: BTreeSet::new(),
         }
     }
 }

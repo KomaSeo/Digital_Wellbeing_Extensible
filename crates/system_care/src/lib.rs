@@ -21,8 +21,11 @@
 //! Walkthrough (Korean): `docs/multi_account.md` 6.5.
 
 pub mod installer;
+#[cfg(windows)]
+pub mod job;
 pub mod self_update;
 pub mod uninstall;
+pub mod visible;
 
 use ai_window_check::AiFocusConfig;
 use chrono::{DateTime, Local, Timelike, Utc};
@@ -109,6 +112,10 @@ pub struct CareState {
     pub uninstalls: Vec<uninstall::UninstallRun>,
     /// The program being uninstalled now (its name).
     pub uninstalling: Option<String>,
+    /// Visible runs (`visible`), newest last.
+    pub visible_runs: Vec<visible::VisibleRun>,
+    /// The visible run going on now (what it does).
+    pub visible_running: Option<String>,
 }
 
 /// Responsibility: Carry what the Focus app shows about updates and the time zone.
@@ -130,6 +137,8 @@ pub struct CareStatus {
     pub pending_installs: Vec<installer::InstallRequest>,
     /// Uninstalls waiting for the service, oldest first.
     pub pending_uninstalls: Vec<uninstall::UninstallRequest>,
+    /// Visible runs not done yet (waiting for their permission or their turn), oldest first.
+    pub pending_visible: Vec<visible::VisibleRequest>,
 }
 
 /// Responsibility: Describe one program installed on this PC that winget can update.
@@ -276,6 +285,10 @@ pub fn status(data_directory: &Path, config: &AiFocusConfig) -> CareStatus {
             .map(|(_, request)| request)
             .collect(),
         pending_uninstalls: uninstall::pending_uninstalls(data_directory)
+            .into_iter()
+            .map(|(_, request)| request)
+            .collect(),
+        pending_visible: visible::pending(data_directory)
             .into_iter()
             .map(|(_, request)| request)
             .collect(),
@@ -806,16 +819,19 @@ fn run_winget(
 }
 
 /// Run `program` with `arguments`, without a window, for at most 30 minutes (then it is
-/// stopped); its exit code and output.
+/// stopped); its exit code and output. Waits until every program it started has ended too
+/// ([`job::Job`]): an installer that starts a copy of itself and ends at once is not done.
 #[cfg(windows)]
 pub(crate) fn run_hidden(
     program: &Path,
     arguments: &[&str],
 ) -> Result<(Option<i32>, Vec<u8>, Vec<u8>), String> {
     use std::io::Read;
+    use std::os::windows::io::AsRawHandle;
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let job = job::Job::new()?;
     let mut child = Command::new(program)
         .args(arguments)
         .stdin(Stdio::null())
@@ -824,6 +840,12 @@ pub(crate) fn run_hidden(
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .map_err(|error| format!("프로그램을 실행하지 못했습니다: {error}"))?;
+    // What it starts from now on joins the job. (Something started in the first instant may
+    // escape; installers start their second copy later than that.)
+    // SAFETY: the child's handle stays open while `child` lives.
+    if let Err(error) = unsafe { job.assign(child.as_raw_handle()) } {
+        tracing::warn!("{error}");
+    }
     // Read the output on threads, or a full pipe would stop the program.
     let mut stdout = child.stdout.take();
     let mut stderr = child.stderr.take();
@@ -846,6 +868,7 @@ pub(crate) fn run_hidden(
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
             Ok(None) if started.elapsed() > UPDATE_TIME_LIMIT => {
+                job.terminate();
                 let _ = child.kill();
                 let _ = child.wait();
                 break None;
@@ -854,12 +877,21 @@ pub(crate) fn run_hidden(
             Err(_) => break None,
         }
     };
+    // The programs it started (a copy of the installer, for example) may still run.
+    let rest = job.wait(UPDATE_TIME_LIMIT.saturating_sub(started.elapsed()), &[]);
     let stdout = stdout_reader.join().unwrap_or_default();
     let stderr = stderr_reader.join().unwrap_or_default();
     match status {
-        Some(status) => Ok((status.code(), stdout, stderr)),
+        Some(status) if rest.finished => Ok((status.code(), stdout, stderr)),
+        Some(_) => Err(format!(
+            "프로그램은 끝났지만 그 프로그램이 띄운 다른 프로그램(예: 설치 프로그램의 복사본)이 \
+             30분 안에 끝나지 않아 멈췄습니다. 창 없이 실행되므로, 누군가 눌러 주기를 기다렸을 \
+             수 있습니다. '창을 보여 주고' 다시 해 보세요. {}",
+            short_output(&stdout, &stderr)
+        )),
         None => Err(format!(
-            "30분 안에 끝나지 않아 멈췄습니다. {}",
+            "30분 안에 끝나지 않아 멈췄습니다. 창 없이 실행되므로, 누군가 눌러 주기를 기다렸을 \
+             수 있습니다. '창을 보여 주고' 다시 해 보세요. {}",
             short_output(&stdout, &stderr)
         )),
     }

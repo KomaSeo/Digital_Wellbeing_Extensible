@@ -194,6 +194,32 @@ fn care_loop(job: CareJob) {
                 );
                 // A program uninstalled comes off the update list too, or the daily update
                 // would install it again for every account.
+                let leave_update_list = |program: &str| {
+                    let listed: Vec<serde_json::Value> = config
+                        .updatable_programs
+                        .iter()
+                        .filter(|listed| listed.eq_ignore_ascii_case(program))
+                        .map(|listed| serde_json::Value::String(listed.clone()))
+                        .collect();
+                    if listed.is_empty() {
+                        return Ok(());
+                    }
+                    machine::settings::apply_now(
+                        &data_directory,
+                        "ai_focus",
+                        &[machine::setting_edits::Edit::RemoveItems {
+                            path: vec!["updatable_programs".into()],
+                            items: listed,
+                        }],
+                    )
+                };
+                let still_installed = |program: &str| {
+                    system_care::winget_installed(&data_directory).map(|installed| {
+                        installed
+                            .iter()
+                            .any(|listed| listed.id.eq_ignore_ascii_case(program))
+                    })
+                };
                 system_care::uninstall::run_uninstalls(
                     &data_directory,
                     &|program| {
@@ -203,23 +229,10 @@ fn care_loop(job: CareJob) {
                             .any(|listed| listed.eq_ignore_ascii_case(program))
                     },
                     &system_care::uninstall::winget_uninstall,
-                    &|program| {
-                        let listed: Vec<serde_json::Value> = config
-                            .updatable_programs
-                            .iter()
-                            .filter(|listed| listed.eq_ignore_ascii_case(program))
-                            .map(|listed| serde_json::Value::String(listed.clone()))
-                            .collect();
-                        machine::settings::apply_now(
-                            &data_directory,
-                            "ai_focus",
-                            &[machine::setting_edits::Edit::RemoveItems {
-                                path: vec!["updatable_programs".into()],
-                                items: listed,
-                            }],
-                        )
-                    },
-                )
+                    &still_installed,
+                    &leave_update_list,
+                );
+                run_visible_programs(&data_directory, &still_installed, &leave_update_list);
             }
             CareJob::SelfUpdate => {
                 use system_care::self_update;
@@ -267,6 +280,65 @@ fn care_loop(job: CareJob) {
         }
         thread::sleep(CARE_INTERVAL);
     }
+}
+
+/// Installs and uninstalls with their windows on the user's screen, once their permission is in
+/// force (`system_care::visible`). In strict mode, programs that open a way around the rules
+/// are stopped as they appear inside the run.
+fn run_visible_programs(
+    data_directory: &std::path::Path,
+    still_installed: &dyn Fn(&str) -> Result<bool, String>,
+    leave_update_list: &dyn Fn(&str) -> Result<(), String>,
+) {
+    use system_care::visible;
+    let field = || vec![visible::FIELD.to_string()];
+    let strict = machine::settings::is_protected(data_directory);
+    let refused: &[&str] = if strict {
+        &visible::REFUSED_PROGRAMS
+    } else {
+        &[]
+    };
+    let runner = visible::VisibleRunner {
+        allowed: &|| {
+            std::fs::read_to_string(machine::ai_focus_path())
+                .ok()
+                .and_then(|raw| serde_json::from_str::<ai_window_check::AiFocusConfig>(&raw).ok())
+                .map(|config| config.visible_runs.into_iter().collect())
+                .unwrap_or_default()
+        },
+        reserved: &|| {
+            machine::settings::scheduled_additions(data_directory, "ai_focus", &[visible::FIELD])
+                .into_iter()
+                .filter_map(|item| item.as_str().map(str::to_string))
+                .collect()
+        },
+        forget: &|label| {
+            machine::settings::apply_now(
+                data_directory,
+                "ai_focus",
+                &[machine::setting_edits::Edit::RemoveItems {
+                    path: field(),
+                    items: vec![serde_json::Value::String(label.to_string())],
+                }],
+            )
+        },
+        session_of: &|user| {
+            user_sessions()
+                .into_iter()
+                .find(|session| session.active && session.user.eq_ignore_ascii_case(user))
+                .map(|session| session.id)
+        },
+        check: &system_care::installer::check_signature,
+        uninstall_command: &|name| {
+            visible::uninstall_command_for(name, &visible::uninstall_entries()?)
+        },
+        run: &|session, command| {
+            crate::spawn::run_visible(session, command, visible::VISIBLE_TIME_LIMIT, refused)
+        },
+        still_installed,
+        leave_update_list,
+    };
+    visible::run_visible(data_directory, chrono::Utc::now(), &runner);
 }
 
 /// Responsibility: Track the agent of each session: start missing ones, restart dead ones, stop

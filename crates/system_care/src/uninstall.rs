@@ -79,7 +79,7 @@ pub fn is_protected(program: &str) -> bool {
 }
 
 /// Why `program` may not be uninstalled, or `None` when it may.
-fn refusal(program: &str) -> Option<String> {
+pub(crate) fn refusal(program: &str) -> Option<String> {
     if !is_program_id(program) {
         return Some("winget 이름의 모양이 아닙니다".into());
     }
@@ -87,6 +87,25 @@ fn refusal(program: &str) -> Option<String> {
         return Some("이 프로그램과 winget은 지울 수 없습니다".into());
     }
     None
+}
+
+/// `program` as the service's last list of installed programs has it, unless it may not be
+/// uninstalled or is not on the list.
+pub(crate) fn listed_program(
+    data_directory: &Path,
+    program: &str,
+) -> Result<crate::InstalledProgram, String> {
+    let program = program.trim();
+    if let Some(reason) = refusal(program) {
+        return Err(reason);
+    }
+    read_installed_list(data_directory)
+        .and_then(|list| {
+            list.programs
+                .into_iter()
+                .find(|installed| installed.id.eq_ignore_ascii_case(program))
+        })
+        .ok_or_else(|| "설치된 프로그램 목록에 없습니다. 목록을 다시 읽어 보세요".to_string())
 }
 
 /// Ask the service to uninstall `program` (agent side). Refused unless the service's last list
@@ -97,17 +116,7 @@ pub fn request_uninstall(
     requested_by: &str,
     now: DateTime<Utc>,
 ) -> Result<UninstallRequest, String> {
-    let program = program.trim();
-    if let Some(reason) = refusal(program) {
-        return Err(reason);
-    }
-    let listed = read_installed_list(data_directory)
-        .and_then(|list| {
-            list.programs
-                .into_iter()
-                .find(|installed| installed.id.eq_ignore_ascii_case(program))
-        })
-        .ok_or("설치된 프로그램 목록에 없습니다. 목록을 다시 읽어 보세요")?;
+    let listed = listed_program(data_directory, program)?;
     if pending_uninstalls(data_directory)
         .iter()
         .any(|(_, request)| request.program.eq_ignore_ascii_case(&listed.id))
@@ -158,14 +167,17 @@ pub fn pending_uninstalls(data_directory: &Path) -> Vec<(PathBuf, UninstallReque
     requests
 }
 
-/// Run every waiting uninstall (service side) with `uninstall` (winget in production). A
-/// program removed or not installed comes off the update list through `leave_update_list`
-/// when `on_update_list` says it is there. Afterwards the list of installed programs is read
-/// again, so the user sees it gone.
+/// Run every waiting uninstall (service side) with `uninstall` (winget in production). When
+/// it says "removed", `still_installed` (winget's list in production) checks that the program
+/// is really gone: an uninstaller can report success and leave the program behind (the owner's
+/// Clip Studio Paint, three times). A program removed or not installed comes off the update
+/// list through `leave_update_list` when `on_update_list` says it is there. Afterwards the list
+/// of installed programs is read again, so the user sees what is left.
 pub fn run_uninstalls(
     data_directory: &Path,
     on_update_list: &dyn Fn(&str) -> bool,
     uninstall: &dyn Fn(&str) -> (UninstallOutcome, String),
+    still_installed: &dyn Fn(&str) -> Result<bool, String>,
     leave_update_list: &dyn Fn(&str) -> Result<(), String>,
 ) {
     let requests = pending_uninstalls(data_directory);
@@ -183,7 +195,10 @@ pub fn run_uninstalls(
                 state.uninstalling = Some(request.name.clone());
                 write_state(data_directory, &state);
                 tracing::info!("uninstalling {}", request.program);
-                let result = uninstall(&request.program);
+                let mut result = uninstall(&request.program);
+                if result.0 == UninstallOutcome::Removed {
+                    result = checked_removal(result.1, still_installed(&request.program));
+                }
                 tracing::info!(
                     "uninstall of {}: {:?} {}",
                     request.program,
@@ -229,6 +244,31 @@ pub fn run_uninstalls(
         data_directory.join(INSTALLED_REQUEST_FILE),
         Utc::now().to_rfc3339(),
     );
+}
+
+/// What a reported removal really was, by a fresh look at the installed programs.
+fn checked_removal(
+    message: String,
+    still_installed: Result<bool, String>,
+) -> (UninstallOutcome, String) {
+    match still_installed {
+        Ok(false) => (UninstallOutcome::Removed, message),
+        Ok(true) => (
+            UninstallOutcome::Failed,
+            format!(
+                "winget은 지웠다고 했지만 아직 설치되어 있습니다. 지우는 프로그램이 창 없이 \
+                 질문에 답을 기다리다 멈췄을 수 있습니다. '창을 보여 주고 지우기'를 써 보세요. \
+                 (winget: {message})"
+            ),
+        ),
+        // The check itself failed: report what winget said, and say it is unchecked.
+        Err(error) => (
+            UninstallOutcome::Removed,
+            format!("{message} (지워졌는지 다시 확인하지 못했습니다: {error})")
+                .trim()
+                .to_string(),
+        ),
+    }
 }
 
 /// The outcome of `winget uninstall`'s exit code.
@@ -389,6 +429,7 @@ mod tests {
                     (UninstallOutcome::Removed, String::new())
                 }
             },
+            &|_| Ok(false),
             &|program| {
                 left.borrow_mut().push(program.to_string());
                 Ok(())
@@ -405,6 +446,45 @@ mod tests {
         assert!(state.uninstalling.is_none());
         assert!(pending_uninstalls(&data_directory).is_empty());
         assert!(data_directory.join(INSTALLED_REQUEST_FILE).exists());
+        let _ = fs::remove_dir_all(&data_directory);
+    }
+
+    #[test]
+    fn a_removal_winget_reports_but_that_did_not_happen_is_a_failure() {
+        // The owner's Clip Studio Paint: "Successfully uninstalled" three times, still there.
+        let data_directory = folder("still_there");
+        with_installed(
+            &data_directory,
+            &[("Celsys.ClipStudioPaint", "CLIP STUDIO PAINT")],
+        );
+        request_uninstall(
+            &data_directory,
+            "Celsys.ClipStudioPaint",
+            "owner",
+            Utc::now(),
+        )
+        .unwrap();
+        let left = RefCell::new(Vec::new());
+        run_uninstalls(
+            &data_directory,
+            &|_| true,
+            &|_| (UninstallOutcome::Removed, "Successfully uninstalled".into()),
+            &|program| Ok(program == "Celsys.ClipStudioPaint"),
+            &|program| {
+                left.borrow_mut().push(program.to_string());
+                Ok(())
+            },
+        );
+        let run = &read_state(&data_directory).uninstalls[0];
+        assert_eq!(run.outcome, UninstallOutcome::Failed);
+        assert!(run.message.contains("아직 설치되어 있습니다"));
+        assert!(run.message.contains("Successfully uninstalled"));
+        // Still installed, so it stays on the update list.
+        assert!(left.borrow().is_empty());
+        // When the check itself fails, winget's word stands, marked as unchecked.
+        let (outcome, message) = checked_removal("done".into(), Err("winget 없음".into()));
+        assert_eq!(outcome, UninstallOutcome::Removed);
+        assert!(message.contains("확인하지 못했습니다"));
         let _ = fs::remove_dir_all(&data_directory);
     }
 

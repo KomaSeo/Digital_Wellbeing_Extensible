@@ -248,6 +248,9 @@ pub enum ReservationOrigin {
     Settings,
     /// One to-do change the AI rejected (or could not review) and the user scheduled anyway.
     TodoChange,
+    /// One permission of its own ([`put_separately`]), such as a program run with its windows
+    /// on the screen; saving the settings file again leaves it alone.
+    Separate,
 }
 
 /// Responsibility: Hold one scheduled update of a settings file and the answers it got.
@@ -896,6 +899,100 @@ fn apply_edits(data_directory: &Path, name: &str, edits: &[Edit]) -> Result<(), 
     setting_edits::apply(&mut updated, edits);
     validate(name, &updated)?;
     write_setting(data_directory, file, &updated)
+}
+
+/// Put `edits` of `name` in force now during setup; in strict mode put the stricter ones in
+/// force and schedule the looser ones as their own update ([`ReservationOrigin::Separate`]),
+/// confirmed as settings are. Unlike [`put`], a later save of the file does not replace it.
+pub fn put_separately(
+    data_directory: &Path,
+    now: DateTime<Utc>,
+    name: &str,
+    edits: &[Edit],
+    via: &str,
+    note: &str,
+) -> Result<PutOutcome, String> {
+    let _write = write_lock();
+    let file = file_of(name)?;
+    let in_force = normalize(name, &read_json(&data_directory.join(file)))?;
+    if !is_protected(data_directory) {
+        apply_edits(data_directory, name, edits)?;
+        return Ok(PutOutcome {
+            applied: edits.iter().map(Edit::describe).collect(),
+            scheduled: None,
+        });
+    }
+    let (stricter, looser): (Vec<Edit>, Vec<Edit>) = edits
+        .iter()
+        .cloned()
+        .partition(|edit| direction(name, edit, &in_force) != Direction::Looser);
+    if !stricter.is_empty() {
+        apply_edits(data_directory, name, &stricter)?;
+    }
+    let mut outcome = PutOutcome {
+        applied: stricter.iter().map(Edit::describe).collect(),
+        scheduled: None,
+    };
+    if looser.is_empty() {
+        return Ok(outcome);
+    }
+    let mut preview = in_force;
+    setting_edits::apply(&mut preview, &looser);
+    validate(name, &preview)?;
+    let mut reservations = read_reservations(data_directory);
+    let numbers = confirmations(data_directory);
+    let mut reservation = new_reservation(
+        now,
+        name,
+        looser,
+        via,
+        ReservationOrigin::Separate,
+        (
+            numbers.settings_interval_seconds(),
+            numbers.settings_times(),
+        ),
+        note,
+    );
+    while reservations
+        .scheduled
+        .iter()
+        .any(|existing| existing.id == reservation.id)
+    {
+        reservation.id.push('x');
+    }
+    outcome.scheduled = Some(ScheduledUpdate {
+        id: reservation.id.clone(),
+        first_question_at: reservation.next_question_at(),
+        edits: reservation.describe(),
+    });
+    reservations.scheduled.push(reservation);
+    write_reservations(data_directory, &reservations)?;
+    Ok(outcome)
+}
+
+/// The items that scheduled updates of `name` would add to the list at `path` (the visible
+/// runs waiting for strict mode's confirmations, for example).
+pub fn scheduled_additions(data_directory: &Path, name: &str, path: &[&str]) -> Vec<Value> {
+    read_reservations(data_directory)
+        .scheduled
+        .iter()
+        .filter(|reservation| reservation.name == name)
+        .flat_map(|reservation| reservation.edits.iter())
+        .filter_map(|edit| match edit {
+            Edit::AddItems {
+                path: edit_path,
+                items,
+            } if edit_path
+                .iter()
+                .map(String::as_str)
+                .eq(path.iter().copied()) =>
+            {
+                Some(items.clone())
+            }
+            _ => None,
+        })
+        .flatten()
+        .collect()
 }
 
 /// Schedule `edits` of `name` as their own update (a to-do change the AI did not approve),
@@ -1936,6 +2033,99 @@ mod tests {
     }
 
     #[test]
+    fn a_separate_permission_is_in_force_at_once_in_setup_and_confirmed_in_strict_mode() {
+        let data_directory = temp_dir("separate");
+        let start = Utc::now();
+        let add = |label: &str| {
+            vec![Edit::AddItems {
+                path: vec!["visible_runs".into()],
+                items: vec![json!(label)],
+            }]
+        };
+        // Setup: in force at once, nothing scheduled.
+        let outcome = put_separately(
+            &data_directory,
+            start,
+            "ai_focus",
+            &add("창을 보여 주고 설치: a.exe [v1]"),
+            "Focus 앱",
+            "",
+        )
+        .unwrap();
+        assert!(outcome.scheduled.is_none());
+        assert_eq!(
+            in_force(&data_directory, "ai_focus")["visible_runs"],
+            json!(["창을 보여 주고 설치: a.exe [v1]"])
+        );
+        // Strict mode: its own scheduled update, asked about like settings.
+        protect(&data_directory, start, ProtectionChoice::Permanent).unwrap();
+        let label = "창을 보여 주고 지우기: CLIP STUDIO PAINT 5.1.5 (Celsys.ClipStudioPaint) [v2]";
+        let scheduled = put_separately(
+            &data_directory,
+            start,
+            "ai_focus",
+            &add(label),
+            "Focus 앱",
+            label,
+        )
+        .unwrap()
+        .scheduled
+        .unwrap();
+        assert_eq!(
+            scheduled_additions(&data_directory, "ai_focus", &["visible_runs"]),
+            vec![json!(label)]
+        );
+        // A later save of ai_focus.json schedules its own update and leaves this one alone.
+        let mut saved = in_force(&data_directory, "ai_focus");
+        saved["model"] = json!("cheaper-model");
+        put(
+            &data_directory,
+            start,
+            "ai_focus",
+            &saved,
+            "settings tab",
+            &[],
+        )
+        .unwrap();
+        let reservations = snapshot(&data_directory).unwrap().reservations;
+        assert_eq!(reservations.scheduled.len(), 2);
+        assert!(reservations
+            .scheduled
+            .iter()
+            .any(|reservation| reservation.id == scheduled.id
+                && reservation.origin == ReservationOrigin::Separate));
+        let numbers = confirmations(&data_directory);
+        let interval = Duration::seconds(numbers.settings_interval_seconds());
+        for time in 1..=numbers.settings_times() as i32 {
+            answer(
+                &data_directory,
+                start + interval * time,
+                &scheduled.id,
+                true,
+            )
+            .unwrap();
+        }
+        let runs = in_force(&data_directory, "ai_focus")["visible_runs"].clone();
+        assert!(runs.as_array().unwrap().contains(&json!(label)));
+        assert!(scheduled_additions(&data_directory, "ai_focus", &["visible_runs"]).is_empty());
+        // Taking a permission out is stricter: in force at once, in strict mode too.
+        let taken = put_separately(
+            &data_directory,
+            start,
+            "ai_focus",
+            &[Edit::RemoveItems {
+                path: vec!["visible_runs".into()],
+                items: vec![json!(label)],
+            }],
+            "service",
+            "",
+        )
+        .unwrap();
+        assert!(taken.scheduled.is_none());
+        let _ = fs::remove_dir_all(&data_directory);
+    }
+
+    #[test]
     fn a_scheduled_todo_change_is_asked_about_every_two_hours() {
         let data_directory = temp_dir("todo_change");
         let start = Utc::now();
@@ -2133,6 +2323,7 @@ mod direction_tests {
             "comparison_percent": 1, "updatable_programs": ["Kakao.KakaoTalk"],
             "revoked_grants": ["g1"], "always_blocked_sites": ["reddit"], "unblocked": ["b1"],
             "model": "m", "api_key": "k", "browsers": ["chrome.exe"], "updated_at": "t",
+            "visible_runs": ["창을 보여 주고 설치: a.exe [v1]"],
         });
         let policy = json!({
             "mode": "blacklist", "blacklist": ["steam.exe"], "whitelist": ["code.exe"],
@@ -2197,6 +2388,18 @@ mod direction_tests {
             ("ai_focus", "model", json!("cheap"), Looser),
             ("ai_focus", "api_key", json!("other"), Neutral),
             ("ai_focus", "browsers", json!("+x.exe"), Looser),
+            (
+                "ai_focus",
+                "visible_runs",
+                json!("+창을 보여 주고 지우기: b [v2]"),
+                Looser,
+            ),
+            (
+                "ai_focus",
+                "visible_runs",
+                json!("-창을 보여 주고 설치: a.exe [v1]"),
+                Stricter,
+            ),
             ("ai_focus", "updated_at", json!("u"), Neutral),
             ("planner", "enabled", json!(true), Stricter),
             ("planner", "life_rules", json!("b"), Looser),
