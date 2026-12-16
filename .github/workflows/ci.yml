@@ -263,18 +263,21 @@ jobs:
           & $exe sync-join "http://127.0.0.1:$port" $code
           if ($LASTEXITCODE -ne 0) { throw "sync-join failed ($LASTEXITCODE)" }
 
-          # The installed service syncs every 20 seconds.
+          # The installed service syncs every 20 seconds. The server stores the documents
+          # before this PC records the time of the sync, so wait for both.
           $deadline = (Get-Date).AddSeconds(90)
-          while (-not (Test-Path "$serverData\documents\planner.json")) {
+          while ($true) {
+            $status = & $exe sync-status | Out-String
+            $stored = Test-Path "$serverData\documents\planner.json"
+            if ($stored -and $status -notmatch "last sync: never") { break }
             if ((Get-Date) -gt $deadline) {
-              & $exe sync-status
-              throw "the service did not sync this PC to the server"
+              Write-Host $status
+              if (-not $stored) { throw "the service did not sync this PC to the server" }
+              throw "sync-status shows no sync"
             }
             Start-Sleep -Seconds 3
           }
-          $status = & $exe sync-status | Out-String
           Write-Host $status
-          if ($status -match "last sync: never") { throw "sync-status shows no sync" }
           $devices = & $exe sync-devices | Out-String
           Write-Host $devices
           if ($devices -notmatch "ci-runner") { throw "the device is not listed" }
