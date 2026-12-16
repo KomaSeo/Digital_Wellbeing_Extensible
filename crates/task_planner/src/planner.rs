@@ -1095,6 +1095,7 @@ impl TaskPlanner {
                 instructions: config.instructions.todo_review_or_default(review_kind),
                 now_local: &now_local,
                 life_rules: &config.life_rules,
+                todo_rules: config.todo_rules(review_kind),
                 change: &change,
                 target: target.as_ref(),
                 reason: &reason,

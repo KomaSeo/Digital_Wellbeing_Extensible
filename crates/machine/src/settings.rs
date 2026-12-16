@@ -2331,6 +2331,7 @@ mod direction_tests {
         });
         let planner = json!({
             "enabled": false, "life_rules": "a", "appointment_rules": "",
+            "todo_add_rules": "", "todo_edit_rules": "a", "todo_remove_rules": "",
             "confirmations": { "settings_times": 3, "settings_interval_hours": 48 },
             "instructions": { "pick": "" },
             "cheat": { "mode": "daily", "daily_minutes": 30, "weekly_minutes": 0, "times": ["21:00-22:00"] },
@@ -2404,6 +2405,14 @@ mod direction_tests {
             ("planner", "enabled", json!(true), Stricter),
             ("planner", "life_rules", json!("b"), Looser),
             ("planner", "appointment_rules", json!("no games"), Looser),
+            ("planner", "todo_add_rules", json!("no games"), Looser),
+            ("planner", "todo_edit_rules", json!(""), Looser),
+            (
+                "planner",
+                "todo_remove_rules",
+                json!("only when done"),
+                Looser,
+            ),
             (
                 "planner",
                 "confirmations.settings_times",

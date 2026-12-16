@@ -151,7 +151,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "get_settings",
-            "description": "Read the app's settings: whether they are protected, the files in force (policy: block lists; ai_focus: focus checks, without the API key; planner: to-dos, appointments, life_rules, appointment_rules, and instructions for the planner's AI, where an empty text means the built-in one), the built-in instructions, and the scheduled updates with their confirmations.",
+            "description": "Read the app's settings: whether they are protected, the files in force (policy: block lists; ai_focus: focus checks, without the API key; planner: to-dos, appointments, life_rules, appointment_rules, the owner's rules for adding, editing and removing to-dos (todo_add_rules, todo_edit_rules, todo_remove_rules), and instructions for the planner's AI, where an empty text means the built-in one), the built-in instructions, and the scheduled updates with their confirmations.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {

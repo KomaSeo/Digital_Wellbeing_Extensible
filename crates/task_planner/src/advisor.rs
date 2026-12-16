@@ -148,8 +148,9 @@ allows something unlocks apps and sites, so never stretch a condition to fit.
 macro_rules! todo_review_closing {
     () => {
         "
-The owner's life rules, when given, are binding; they were set in the app's \
-settings, which the user cannot change from here.
+The owner's life rules, and their own rules for this kind of change, when given, \
+are binding; they were set in the app's settings, which the user cannot change from \
+here.
 
 `reply` is one or two sentences to the user, in the language of the request. \
 When rejecting, say what would make it acceptable.
@@ -541,6 +542,9 @@ pub struct TodoChangeRequest<'a> {
     pub instructions: &'a str,
     pub now_local: &'a str,
     pub life_rules: &'a str,
+    /// The owner's own rules for this kind of change ([`crate::PlannerConfig::todo_rules`]);
+    /// may be empty.
+    pub todo_rules: &'a str,
     pub change: &'a TodoChange,
     /// The to-do an edit or removal points at.
     pub target: Option<&'a TodoItem>,
@@ -1609,10 +1613,24 @@ pub(crate) fn todo_change_text(request: &TodoChangeRequest) -> String {
         )
     })
     .unwrap_or_default();
+    let own_rules = if request.todo_rules.trim().is_empty() {
+        String::new()
+    } else {
+        let kind = match request.change {
+            TodoChange::Add { .. } => "adding",
+            TodoChange::Remove { .. } => "removing",
+            _ => "editing",
+        };
+        format!(
+            "The owner's rules for {kind} to-dos (binding, set in the settings; they come \
+             before the general guidance of your instruction):\n{}\n\n",
+            request.todo_rules.trim()
+        )
+    };
     format!(
         "Now: {now} (when the request is made. Changing the list does not do the work now: \
          the app assigns a to-do only when the life rules allow, so the time of the request is \
-         no reason to reject.)\n\n{asked}\nTheir reason: \"{reason}\"\n\n\
+         no reason to reject.)\n\n{own_rules}{asked}\nTheir reason: \"{reason}\"\n\n\
          The owner's program usage rules (id: condition -> what it says):\n{rules}\n{chosen}\n\
          Earlier to-do changes (newest first):\n{past}\n\n\
          Recent foreground activity (oldest first):\n{history}",

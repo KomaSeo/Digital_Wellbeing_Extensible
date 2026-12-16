@@ -29,6 +29,8 @@ struct FakeAdvisor {
     judges_away: AtomicBool,
     /// The appointment rules and the upcoming appointments the last question carried.
     saw_appointment_rules: parking_lot::Mutex<String>,
+    /// The owner's own rules the last to-do change review saw.
+    saw_todo_rules: parking_lot::Mutex<String>,
     saw_appointments: parking_lot::Mutex<Vec<String>>,
     /// The appointment the last appointment review was asked to replace (an edit), and the
     /// other appointments it saw.
@@ -145,6 +147,7 @@ impl Advisor for FakeAdvisor {
     fn review_todo_change(&self, request: &TodoChangeRequest) -> Result<TodoReview, JudgeError> {
         self.reviews.fetch_add(1, Ordering::SeqCst);
         *self.saw_rules.lock() = request.life_rules.to_string();
+        *self.saw_todo_rules.lock() = request.todo_rules.to_string();
         if self.fail.load(Ordering::SeqCst) {
             return Err(JudgeError::NoApiKey);
         }
@@ -289,6 +292,7 @@ fn harness_with_state(enabled: bool, ids: &[&str], state: JsonStore<PlannerState
         saw_minutes: parking_lot::Mutex::new((None, 0, 0)),
         judges_away: AtomicBool::new(false),
         saw_appointment_rules: parking_lot::Mutex::new(String::new()),
+        saw_todo_rules: parking_lot::Mutex::new(String::new()),
         saw_appointments: parking_lot::Mutex::new(Vec::new()),
         saw_replaced: parking_lot::Mutex::new(None),
         saw_other_appointments: parking_lot::Mutex::new(Vec::new()),
@@ -909,6 +913,7 @@ fn the_todo_change_question_carries_the_rules_and_the_item() {
         instructions: crate::advisor::TODO_ADD_PROMPT,
         now_local: "2026-10-30 Friday 14:05",
         life_rules: "No movies before 18:00.",
+        todo_rules: "",
         change: &change,
         target: None,
         reason: "",
@@ -4006,6 +4011,7 @@ fn the_review_question_lists_the_rules_and_the_users_choice() {
         instructions: crate::advisor::TODO_ADD_PROMPT,
         now_local: "2026-12-13 Sunday 10:00",
         life_rules: "",
+        todo_rules: "",
         change: &change,
         target: None,
         reason: "",
@@ -4076,6 +4082,7 @@ fn adding_editing_and_removing_each_have_their_own_instruction() {
         instructions: "my shared rules",
         now_local: "2026-12-16 Wednesday 01:00",
         life_rules: "Sleep from 00:00 to 07:00.",
+        todo_rules: "",
         change: &change,
         target: None,
         reason: "",
@@ -4088,6 +4095,84 @@ fn adding_editing_and_removing_each_have_their_own_instruction() {
         text.contains("the time of the request is no reason to reject"),
         "{text}"
     );
+}
+
+#[test]
+fn adding_editing_and_removing_each_follow_the_owners_own_rules() {
+    // The owner: "지금은 유저가 설정할 수 있는게 생활 규칙 밖에 없는데, 할일 추가 변경 삭제도 프롬을
+    // 넣을 수 있도록 만들어 주라는 거였는데".
+    let fixture = harness(true, &["a", "b"]);
+    fixture
+        .planner
+        .config_store()
+        .update(|config| {
+            config.todo_add_rules = "No to-dos for games.".into();
+            config.todo_edit_rules = "Never move a deadline later.".into();
+            config.todo_remove_rules = "Remove only what is done.".into();
+        })
+        .unwrap();
+    let review = |change: TodoChange| {
+        fixture
+            .planner
+            .review_todo_change(Utc::now(), change, "it is finished now", "to-do tab")
+            .unwrap();
+        fixture.advisor.saw_todo_rules.lock().clone()
+    };
+    assert_eq!(review(add("Buy groceries")), "No to-dos for games.");
+    let edit = TodoChange::Edit {
+        todo_id: "a".into(),
+        todo: ProposalInput {
+            priority: Some(1),
+            ..Default::default()
+        },
+    };
+    assert_eq!(review(edit), "Never move a deadline later.");
+    let remove = TodoChange::Remove {
+        todo_id: "b".into(),
+    };
+    assert_eq!(review(remove), "Remove only what is done.");
+
+    // The question shows them, named by the kind of change, before the request.
+    let change = add("Play a new game");
+    let text = crate::advisor::todo_change_text(&TodoChangeRequest {
+        instructions: crate::advisor::TODO_ADD_PROMPT,
+        now_local: "2026-12-16 Wednesday 10:00",
+        life_rules: "",
+        todo_rules: "  No to-dos for games.  ",
+        change: &change,
+        target: None,
+        reason: "",
+        open: &[],
+        recent_changes: &[],
+        history: "",
+        usage_rules: &[],
+    });
+    let rules_at = text
+        .find("The owner's rules for adding to-dos (binding")
+        .expect(&text);
+    assert!(text[rules_at..].starts_with(
+        "The owner's rules for adding to-dos (binding, set in the settings; they come before \
+         the general guidance of your instruction):\nNo to-dos for games.\n"
+    ));
+    assert!(rules_at < text.find("Add this to-do").unwrap());
+    // Without rules of their own, the question says nothing about them.
+    let text = crate::advisor::todo_change_text(&TodoChangeRequest {
+        todo_rules: " ",
+        ..TodoChangeRequest {
+            instructions: "",
+            now_local: "",
+            life_rules: "",
+            todo_rules: "",
+            change: &change,
+            target: None,
+            reason: "",
+            open: &[],
+            recent_changes: &[],
+            history: "",
+            usage_rules: &[],
+        }
+    });
+    assert!(!text.contains("The owner's rules for"), "{text}");
 }
 
 #[test]

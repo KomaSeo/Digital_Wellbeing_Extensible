@@ -172,6 +172,24 @@ const APPOINTMENT_RULES: Block = Block {
     paths: &[&["appointment_rules"]],
     has_default: false,
 };
+const TODO_ADD_RULES: Block = Block {
+    id: "todo_add_rules",
+    file: "planner",
+    paths: &[&["todo_add_rules"]],
+    has_default: false,
+};
+const TODO_EDIT_RULES: Block = Block {
+    id: "todo_edit_rules",
+    file: "planner",
+    paths: &[&["todo_edit_rules"]],
+    has_default: false,
+};
+const TODO_REMOVE_RULES: Block = Block {
+    id: "todo_remove_rules",
+    file: "planner",
+    paths: &[&["todo_remove_rules"]],
+    has_default: false,
+};
 const USAGE_RULES: Block = Block {
     id: "usage_rules",
     file: "planner",
@@ -285,12 +303,15 @@ const TIME_ZONE: Block = Block {
     has_default: false,
 };
 /// Every group; an edit outside them (such as a timestamp) is not the user's.
-const BLOCKS: [&Block; 28] = [
+const BLOCKS: [&Block; 31] = [
     &API_KEY,
     &MODEL,
     &BUDGET,
     &LIFE_RULES,
     &APPOINTMENT_RULES,
+    &TODO_ADD_RULES,
+    &TODO_EDIT_RULES,
+    &TODO_REMOVE_RULES,
     &USAGE_RULES,
     &APPOINTMENT_INSTRUCTION,
     &EXTENSION_INSTRUCTION,
@@ -1478,7 +1499,8 @@ impl SettingsTab {
         crate::style::section(ui, "생활 규칙");
         ui.label(
             "AI의 모든 결정(지금 할 일 고르기, 변경 요청 심사, 완료 보고 심사, 할 일 변경 심사, 앞으로 7일 계획)이 따르는 \
-             규칙입니다.",
+             규칙입니다. 할 일 목록을 바꾸는 심사에서는 시간에 관한 규칙(잠자는 시간 등)을 거절의 이유로 쓰지 \
+             않습니다. 할 일을 적는 것은 그 일을 지금 하는 것이 아니기 때문입니다.",
         );
         if let Some(drafts) = &mut self.drafts {
             ui.add(
@@ -1509,6 +1531,48 @@ impl SettingsTab {
             );
         }
         self.block_bar(ui, &APPOINTMENT_RULES, snapshot, protected);
+
+        crate::style::section(ui, "할 일 추가·고치기·지우기 규칙");
+        ui.label(
+            "엄격 모드에서 사용자가 할 일을 추가하거나 고치거나 지우면 AI가 받을지 심사합니다. \
+             여기에 적은 규칙은 그 심사에서만, 해당하는 종류의 변경에만 쓰이고, 생활 규칙과 함께 \
+             AI가 반드시 따릅니다. 비워 두면 생활 규칙과 지시문만 따릅니다.",
+        );
+        let kinds: [(&str, &Block, &str); 3] = [
+            (
+                "할 일 추가 규칙",
+                &TODO_ADD_RULES,
+                "예: 게임과 영상 보기는 할 일로 받지 않는다. 마감이 없는 할 일은 중요도를 3보다 높게 받지 않는다.",
+            ),
+            (
+                "할 일 고치기 규칙",
+                &TODO_EDIT_RULES,
+                "예: 마감을 늦추는 변경은 이유가 분명할 때만 받는다. 예상 시간을 줄이는 변경은 받지 않는다.",
+            ),
+            (
+                "할 일 지우기 규칙",
+                &TODO_REMOVE_RULES,
+                "예: 마감이 있는 할 일은 끝냈거나 취소된 경우에만 지운다.",
+            ),
+        ];
+        for (title, block, hint) in kinds {
+            ui.add_space(6.0);
+            ui.strong(title);
+            if let Some(drafts) = &mut self.drafts {
+                let rules = match block.id {
+                    "todo_add_rules" => &mut drafts.planner.todo_add_rules,
+                    "todo_edit_rules" => &mut drafts.planner.todo_edit_rules,
+                    _ => &mut drafts.planner.todo_remove_rules,
+                };
+                ui.add(
+                    egui::TextEdit::multiline(rules)
+                        .desired_rows(3)
+                        .desired_width(f32::INFINITY)
+                        .hint_text(hint),
+                );
+            }
+            self.block_bar(ui, block, snapshot, protected);
+        }
 
         crate::style::section(ui, "프로그램 사용 규칙");
         ui.label(

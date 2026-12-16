@@ -288,6 +288,17 @@ pub struct PlannerConfig {
     /// so they could be used to dodge work; like the life rules they change only in the
     /// settings.
     pub appointment_rules: String,
+    /// The owner's rules for which to-dos the AI lets the user add ("no to-dos for games on
+    /// weekdays"). Read only by the review of an addition (strict mode); like the life rules
+    /// they change only in the settings.
+    pub todo_add_rules: String,
+    /// The owner's rules for which edits of a to-do the AI accepts ("never move a deadline
+    /// later more than twice"). Read only by the review of an edit.
+    pub todo_edit_rules: String,
+    /// The owner's rules for which to-dos the AI lets the user remove ("a to-do with a
+    /// deadline is removed only when it is done or cancelled"). Read only by the review of a
+    /// removal.
+    pub todo_remove_rules: String,
     /// The owner's program usage rules ([`UsageRule`]); like the life rules they change only
     /// in the settings (scheduled in strict mode).
     pub usage_rules: Vec<UsageRule>,
@@ -306,6 +317,17 @@ pub struct PlannerConfig {
     pub confirmations: Confirmations,
     /// When the user may cheat: the AI check rests and the task waits ([`CheatConfig`]).
     pub cheat: CheatConfig,
+}
+
+impl PlannerConfig {
+    /// The owner's own rules for `kind` of to-do change; may be empty.
+    pub fn todo_rules(&self, kind: TodoReviewKind) -> &str {
+        match kind {
+            TodoReviewKind::Add => &self.todo_add_rules,
+            TodoReviewKind::Edit => &self.todo_edit_rules,
+            TodoReviewKind::Remove => &self.todo_remove_rules,
+        }
+    }
 }
 
 /// Responsibility: Hold how the owner gives themselves cheat time (planner.json).
