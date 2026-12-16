@@ -41,12 +41,13 @@ const LATE_EXTRA_MINUTES: u32 = 30;
 const VIA: &str = "simulation";
 
 /// Responsibility: Hold the rules a simulation runs with: the life rules, the appointment
-/// rules, the to-do add, edit and remove rules and the AI instructions.
+/// rules, which to-do changes are reviewed and by which rules, and the AI instructions.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RuleSet {
     pub life_rules: String,
     pub appointment_rules: String,
+    pub todo_reviews: crate::TodoReviews,
     pub todo_add_rules: String,
     pub todo_edit_rules: String,
     pub todo_remove_rules: String,
@@ -59,6 +60,7 @@ impl RuleSet {
         Self {
             life_rules: config.life_rules.clone(),
             appointment_rules: config.appointment_rules.clone(),
+            todo_reviews: config.todo_reviews,
             todo_add_rules: config.todo_add_rules.clone(),
             todo_edit_rules: config.todo_edit_rules.clone(),
             todo_remove_rules: config.todo_remove_rules.clone(),
@@ -69,6 +71,7 @@ impl RuleSet {
     fn apply_to(&self, config: &mut PlannerConfig) {
         config.life_rules = self.life_rules.clone();
         config.appointment_rules = self.appointment_rules.clone();
+        config.todo_reviews = self.todo_reviews;
         config.todo_add_rules = self.todo_add_rules.clone();
         config.todo_edit_rules = self.todo_edit_rules.clone();
         config.todo_remove_rules = self.todo_remove_rules.clone();

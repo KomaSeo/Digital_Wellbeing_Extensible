@@ -307,6 +307,8 @@ fn harness_with_state(enabled: bool, ids: &[&str], state: JsonStore<PlannerState
         JsonStore::in_memory(PlannerConfig {
             enabled,
             todos: ids.iter().map(|id| todo(id)).collect(),
+            // Most tests are about the review itself; the default (off) has its own test.
+            todo_reviews: crate::TodoReviews::all(),
             ..Default::default()
         }),
         state,
@@ -4173,6 +4175,92 @@ fn adding_editing_and_removing_each_follow_the_owners_own_rules() {
         }
     });
     assert!(!text.contains("The owner's rules for"), "{text}");
+}
+
+#[test]
+fn each_kind_of_to_do_change_is_reviewed_only_when_the_owner_turned_it_on() {
+    // The owner: "할 일 추가 고치기 지우기를 심사할지 여부도 유저가 각각 결정하게 해주고 …
+    // 디폴트는 사용하지 않는 걸로".
+    assert_eq!(
+        PlannerConfig::default().todo_reviews,
+        crate::TodoReviews::default()
+    );
+    assert!(!crate::TodoReviews::default().add);
+    let fixture = harness(true, &["a", "b", "c"]);
+    // An AI that refuses everything: a change it does not see goes through.
+    fixture.advisor.approve.store(false, Ordering::SeqCst);
+    fixture
+        .planner
+        .config_store()
+        .update(|config| {
+            config.todo_reviews = crate::TodoReviews {
+                add: false,
+                edit: true,
+                remove: false,
+            }
+        })
+        .unwrap();
+    let change = |change: TodoChange, reason: &str| {
+        fixture
+            .planner
+            .review_todo_change(Utc::now(), change, reason, "to-do tab")
+            .unwrap()
+    };
+    let added = change(add("Buy groceries"), "");
+    assert!(added.approved && !added.ai_failed);
+    assert!(
+        added.reply.contains("AI가 심사하지 않게"),
+        "{}",
+        added.reply
+    );
+    // No AI filled it in: the user's fields and the defaults.
+    assert_ne!(added.after.as_ref().unwrap().notes, "filled by the AI");
+    // A removal needs no reason either.
+    let removed = change(
+        TodoChange::Remove {
+            todo_id: "b".into(),
+        },
+        "",
+    );
+    assert!(removed.approved);
+    assert_eq!(fixture.advisor.reviews.load(Ordering::SeqCst), 0);
+    // The edit's review is on: the AI sees it (and refuses here).
+    let edit = TodoChange::Edit {
+        todo_id: "a".into(),
+        todo: ProposalInput {
+            priority: Some(1),
+            ..Default::default()
+        },
+    };
+    let edited = change(edit, "the client moved it");
+    assert!(!edited.approved);
+    assert_eq!(fixture.advisor.reviews.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        fixture.planner.status().todo_reviews,
+        crate::TodoReviews {
+            add: false,
+            edit: true,
+            remove: false,
+        }
+    );
+}
+
+#[test]
+fn turning_a_to_do_change_review_on_is_stricter_and_off_is_scheduled() {
+    use setting_edits::{Direction, Edit};
+    let in_force = serde_json::to_value(PlannerConfig::default()).unwrap();
+    let set = |kind: &str, value: bool| {
+        setting_edits::direction(
+            &crate::settings_file::SETTINGS_FILE,
+            &Edit::Set {
+                path: vec!["todo_reviews".into(), kind.into()],
+                value: serde_json::json!(value),
+            },
+            &in_force,
+        )
+    };
+    assert_eq!(set("add", true), Direction::Stricter);
+    assert_eq!(set("remove", false), Direction::Looser);
 }
 
 #[test]

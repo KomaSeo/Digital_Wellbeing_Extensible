@@ -38,9 +38,9 @@ use system_care::installer::{InstallOutcome, InstallerKind};
 use system_care::uninstall::UninstallOutcome;
 use system_care::{CareStatus, UpdateOutcome};
 use task_planner::{
-    CheatMode, Confirmations, PlannerConfig, PlannerStatus, APPOINTMENT_PROMPT, COMPLETION_PROMPT,
-    EXTENSION_PROMPT, PICK_PROMPT, REVIEW_PROMPT, TODO_ADD_PROMPT, TODO_EDIT_PROMPT,
-    TODO_REMOVE_PROMPT, WEEK_PLAN_PROMPT,
+    CheatMode, Confirmations, PlannerConfig, PlannerStatus, TodoReviewKind, APPOINTMENT_PROMPT,
+    COMPLETION_PROMPT, EXTENSION_PROMPT, PICK_PROMPT, REVIEW_PROMPT, TODO_ADD_PROMPT,
+    TODO_EDIT_PROMPT, TODO_REMOVE_PROMPT, WEEK_PLAN_PROMPT,
 };
 
 mod devices;
@@ -172,22 +172,22 @@ const APPOINTMENT_RULES: Block = Block {
     paths: &[&["appointment_rules"]],
     has_default: false,
 };
-const TODO_ADD_RULES: Block = Block {
-    id: "todo_add_rules",
+const TODO_ADD_REVIEW: Block = Block {
+    id: "todo_add_review",
     file: "planner",
-    paths: &[&["todo_add_rules"]],
+    paths: &[&["todo_reviews", "add"], &["todo_add_rules"]],
     has_default: false,
 };
-const TODO_EDIT_RULES: Block = Block {
-    id: "todo_edit_rules",
+const TODO_EDIT_REVIEW: Block = Block {
+    id: "todo_edit_review",
     file: "planner",
-    paths: &[&["todo_edit_rules"]],
+    paths: &[&["todo_reviews", "edit"], &["todo_edit_rules"]],
     has_default: false,
 };
-const TODO_REMOVE_RULES: Block = Block {
-    id: "todo_remove_rules",
+const TODO_REMOVE_REVIEW: Block = Block {
+    id: "todo_remove_review",
     file: "planner",
-    paths: &[&["todo_remove_rules"]],
+    paths: &[&["todo_reviews", "remove"], &["todo_remove_rules"]],
     has_default: false,
 };
 const USAGE_RULES: Block = Block {
@@ -309,9 +309,9 @@ const BLOCKS: [&Block; 31] = [
     &BUDGET,
     &LIFE_RULES,
     &APPOINTMENT_RULES,
-    &TODO_ADD_RULES,
-    &TODO_EDIT_RULES,
-    &TODO_REMOVE_RULES,
+    &TODO_ADD_REVIEW,
+    &TODO_EDIT_REVIEW,
+    &TODO_REMOVE_REVIEW,
     &USAGE_RULES,
     &APPOINTMENT_INSTRUCTION,
     &EXTENSION_INSTRUCTION,
@@ -1532,44 +1532,64 @@ impl SettingsTab {
         }
         self.block_bar(ui, &APPOINTMENT_RULES, snapshot, protected);
 
-        crate::style::section(ui, "할 일 추가·고치기·지우기 규칙");
+        crate::style::section(ui, "할 일 추가·고치기·지우기 심사");
         ui.label(
-            "엄격 모드에서 사용자가 할 일을 추가하거나 고치거나 지우면 AI가 받을지 심사합니다. \
-             여기에 적은 규칙은 그 심사에서만, 해당하는 종류의 변경에만 쓰이고, 생활 규칙과 함께 \
-             AI가 반드시 따릅니다. 비워 두면 생활 규칙과 지시문만 따릅니다.",
+            "엄격 모드에서 할 일을 추가하거나 고치거나 지울 때 AI가 받을지 심사하게 할 수 있습니다. \
+             종류마다 따로 정합니다. 심사하지 않는 종류의 변경은 엄격 모드에서도 바로 적용됩니다. \
+             심사를 켜면 그 종류의 규칙을 적는 칸이 나옵니다. 규칙은 그 종류의 심사에서만 쓰이고, \
+             생활 규칙과 함께 AI가 반드시 따릅니다. 엄격 모드에서 심사를 켜는 것은 바로 적용되고, \
+             끄는 것은 예약됩니다.",
         );
-        let kinds: [(&str, &Block, &str); 3] = [
+        let kinds: [(TodoReviewKind, &str, &Block, &str); 3] = [
             (
-                "할 일 추가 규칙",
-                &TODO_ADD_RULES,
+                TodoReviewKind::Add,
+                "할 일 추가를 AI가 심사하기",
+                &TODO_ADD_REVIEW,
                 "예: 게임과 영상 보기는 할 일로 받지 않는다. 마감이 없는 할 일은 중요도를 3보다 높게 받지 않는다.",
             ),
             (
-                "할 일 고치기 규칙",
-                &TODO_EDIT_RULES,
+                TodoReviewKind::Edit,
+                "할 일 고치기를 AI가 심사하기",
+                &TODO_EDIT_REVIEW,
                 "예: 마감을 늦추는 변경은 이유가 분명할 때만 받는다. 예상 시간을 줄이는 변경은 받지 않는다.",
             ),
             (
-                "할 일 지우기 규칙",
-                &TODO_REMOVE_RULES,
+                TodoReviewKind::Remove,
+                "할 일 지우기를 AI가 심사하기",
+                &TODO_REMOVE_REVIEW,
                 "예: 마감이 있는 할 일은 끝냈거나 취소된 경우에만 지운다.",
             ),
         ];
-        for (title, block, hint) in kinds {
+        for (kind, title, block, hint) in kinds {
             ui.add_space(6.0);
-            ui.strong(title);
             if let Some(drafts) = &mut self.drafts {
-                let rules = match block.id {
-                    "todo_add_rules" => &mut drafts.planner.todo_add_rules,
-                    "todo_edit_rules" => &mut drafts.planner.todo_edit_rules,
-                    _ => &mut drafts.planner.todo_remove_rules,
+                let planner = &mut drafts.planner;
+                let (switch, rules) = match kind {
+                    TodoReviewKind::Add => {
+                        (&mut planner.todo_reviews.add, &mut planner.todo_add_rules)
+                    }
+                    TodoReviewKind::Edit => {
+                        (&mut planner.todo_reviews.edit, &mut planner.todo_edit_rules)
+                    }
+                    TodoReviewKind::Remove => (
+                        &mut planner.todo_reviews.remove,
+                        &mut planner.todo_remove_rules,
+                    ),
                 };
-                ui.add(
-                    egui::TextEdit::multiline(rules)
-                        .desired_rows(3)
-                        .desired_width(f32::INFINITY)
-                        .hint_text(hint),
-                );
+                ui.checkbox(switch, title);
+                if *switch {
+                    ui.indent(block.id, |ui| {
+                        ui.label("규칙(비워 두면 생활 규칙과 지시문만 따릅니다)");
+                        ui.add(
+                            egui::TextEdit::multiline(rules)
+                                .desired_rows(3)
+                                .desired_width(f32::INFINITY)
+                                .hint_text(hint),
+                        );
+                    });
+                } else {
+                    ui.small("꺼져 있습니다: 엄격 모드에서도 AI 심사 없이 바로 적용됩니다.");
+                }
             }
             self.block_bar(ui, block, snapshot, protected);
         }

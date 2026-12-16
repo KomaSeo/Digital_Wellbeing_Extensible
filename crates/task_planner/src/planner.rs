@@ -557,6 +557,7 @@ impl TaskPlanner {
             appointments: self.appointments(now),
             appointment_list: self.appointment_list(now),
             usage_rules: self.config.get().usage_rules,
+            todo_reviews: self.config.get().todo_reviews,
             waiting: state.waiting.clone(),
             cheat: self.cheat_view(&state, now),
             open_todos,
@@ -879,6 +880,11 @@ impl TaskPlanner {
         let review_by = if review_by == TodoChangeReview::ByTheAi && needs_no_review(&change, &open)
         {
             TodoChangeReview::NotNeeded
+        } else if review_by == TodoChangeReview::ByTheAi
+            && review_kind(&change).is_some_and(|kind| !self.config.get().todo_reviews.is_on(kind))
+        {
+            // The owner turned this kind's review off (the default): in force at once.
+            TodoChangeReview::TurnedOff
         } else {
             review_by
         };
@@ -1057,6 +1063,8 @@ impl TaskPlanner {
                     "{}{}",
                     if review_by == TodoChangeReview::None {
                         "아직 엄격 모드가 아니어서 AI 심사 없이 바로 적용했습니다."
+                    } else if review_by == TodoChangeReview::TurnedOff {
+                        "설정에서 이 종류의 할 일 변경은 AI가 심사하지 않게 해 두어서 바로 적용했습니다."
                     } else if matches!(change, TodoChange::Split { .. }) {
                         "같은 일을 단계의 경계로 나눈 것이라서 AI 심사 없이 바로 적용했습니다."
                     } else {
@@ -1085,11 +1093,7 @@ impl TaskPlanner {
             return Ok(record);
         }
         // Adding, editing and removing each have their own instruction.
-        let review_kind = match &change {
-            TodoChange::Add { .. } => TodoReviewKind::Add,
-            TodoChange::Remove { .. } => TodoReviewKind::Remove,
-            _ => TodoReviewKind::Edit,
-        };
+        let review_kind = review_kind(&change).unwrap_or(TodoReviewKind::Edit);
         let review = (self.advisor)(&self.focus.ai_settings()).and_then(|advisor| {
             advisor.review_todo_change(&TodoChangeRequest {
                 instructions: config.instructions.todo_review_or_default(review_kind),
@@ -2805,6 +2809,17 @@ fn end_after(now: DateTime<Utc>, minutes: u32) -> DateTime<Utc> {
     now + Duration::minutes(minutes.clamp(MIN_ASSIGNMENT_MINUTES, MAX_ASSIGNMENT_MINUTES) as i64)
 }
 
+/// Which kind of reviewed change `change` is: adding, editing or removing a to-do; `None` for
+/// the others (moves, the order, splits and appointments).
+fn review_kind(change: &TodoChange) -> Option<TodoReviewKind> {
+    match change {
+        TodoChange::Add { .. } => Some(TodoReviewKind::Add),
+        TodoChange::Edit { .. } => Some(TodoReviewKind::Edit),
+        TodoChange::Remove { .. } => Some(TodoReviewKind::Remove),
+        _ => None,
+    }
+}
+
 /// Trim the texts of a change and refuse an addition without a usable title.
 /// Responsibility: Say whether a to-do change goes to the AI.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2814,6 +2829,9 @@ enum TodoChangeReview {
     None,
     /// The change needs no review ([`needs_no_review`]): in force at once, in strict mode too.
     NotNeeded,
+    /// The owner turned off the review of this kind of change ([`crate::TodoReviews`]): in
+    /// force at once, in strict mode too.
+    TurnedOff,
 }
 
 /// `change` is put in force without the AI's review, in strict mode too: adding a group (it

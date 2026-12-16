@@ -19,6 +19,8 @@ pub const SETTINGS_FILE: SettingsFile = SettingsFile {
 fn direction(path: &[&str], edit: &Edit, in_force: &Value) -> Direction {
     match path {
         ["enabled"] => true_is_stricter(edit),
+        // Turning a to-do change review on is stricter; turning it off is scheduled.
+        ["todo_reviews", _] => true_is_stricter(edit),
         // More answers, and more time between the questions, make a looser edit harder.
         ["confirmations", _] => larger_is_stricter(edit, in_force),
         // Less cheat time is stricter (applied at once); more, or another way of giving it,

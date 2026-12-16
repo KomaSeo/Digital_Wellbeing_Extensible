@@ -77,6 +77,9 @@ pub struct TodoUiState {
     /// The settings are not protected yet: editing and removing a to-do take effect at once,
     /// without the AI (set each frame from the status).
     without_review: bool,
+    /// Which kinds of to-do change the AI reviews now: in strict mode the owner's switches,
+    /// in the setup stage none.
+    ai_reviews: task_planner::TodoReviews,
     /// Notes and steps being edited, for this to-do.
     notes_for: Option<String>,
     notes: TaskNotes,
@@ -281,6 +284,10 @@ impl FocusApp {
     /// stage's notice.
     fn planner_header_ui(&mut self, ui: &mut egui::Ui, status: &Status) {
         self.todo_ui.without_review = !status.settings_protected;
+        self.todo_ui.ai_reviews = match &status.planner {
+            Some(planner) if status.settings_protected => planner.todo_reviews,
+            _ => task_planner::TodoReviews::default(),
+        };
         if status.settings_questions_due > 0 {
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(
@@ -1094,8 +1101,9 @@ impl FocusApp {
                     }
                 });
                 ui.small(if self.todo_ui.look_into {
-                    "알아보기 할 일은 할 일 추가처럼 AI가 심사합니다. AI가 받아들이면 이 할 일은 \
-                     알아보기를 먼저 끝내야 받을 수 있습니다. 알아보면서 이 할 일의 단계를 적으세요."
+                    "알아보기 할 일은 할 일 추가와 같게 다룹니다(할 일 추가를 AI가 심사하게 해 두었으면 \
+                     AI가 심사합니다). 추가되면 이 할 일은 알아보기를 먼저 끝내야 받을 수 있습니다. \
+                     알아보면서 이 할 일의 단계를 적으세요."
                 } else {
                     "다음에 이 할 일을 받으면, 먼저 무엇이 필요한지 알아보고 단계를 적으세요. 단계를 \
                      적으면 남은 시간을 더 잘 예상할 수 있습니다."
@@ -1579,12 +1587,14 @@ impl FocusApp {
                 }
             });
             if self.todo_ui.removing.as_deref() == Some(todo.id.as_str()) {
-                let without_review = self.todo_ui.without_review;
+                let without_review = !self.todo_ui.ai_reviews.remove;
                 ui.add(
                     egui::TextEdit::singleline(&mut self.todo_ui.remove_reason)
                         .desired_width(f32::INFINITY)
-                        .hint_text(if without_review {
+                        .hint_text(if without_review && self.todo_ui.without_review {
                             "이유(선택) — 설정 단계라서 AI 없이 바로 지워집니다"
+                        } else if without_review {
+                            "이유(선택) — 할 일 지우기는 AI 심사를 꺼 두어서 바로 지워집니다"
                         } else {
                             "왜 지우나요? AI가 정합니다"
                         }),
@@ -1736,9 +1746,16 @@ impl FocusApp {
         }
         let editing = self.todo_ui.editing.clone();
         let group = self.todo_ui.form.group;
+        // Whether this form's change goes to the AI: the setup stage reviews nothing, strict
+        // mode what the owner turned on.
+        let form_without_review = match &editing {
+            Some(_) => !self.todo_ui.ai_reviews.edit,
+            None => !self.todo_ui.ai_reviews.add,
+        };
+        let setup_stage = self.todo_ui.without_review;
         // What 0 means in the number fields: an edit leaves the field as it is; an addition
         // lets the AI decide, or, outside strict mode (no AI), takes the default.
-        let (priority_zero, estimate_zero) = match (&editing, self.todo_ui.without_review) {
+        let (priority_zero, estimate_zero) = match (&editing, form_without_review) {
             (Some(_), _) => ("1 낮음 … 5 급함, 0 = 그대로", "0 = 그대로"),
             (None, true) => ("1 낮음 … 5 급함, 0 = 기본값(3)", "0 = 정하지 않음"),
             (None, false) => ("1 낮음 … 5 급함, 0 = AI가 정함", "0 = AI가 정함"),
@@ -1763,8 +1780,15 @@ impl FocusApp {
                         .iter()
                         .find(|todo| &todo.id == todo_id)
                         .map_or(todo_id.as_str(), |todo| todo.title.as_str());
-                    if self.todo_ui.without_review {
-                        ui.strong(format!("\"{title}\" 고치기 — 설정 단계라서 바로 적용됩니다"));
+                    if form_without_review {
+                        ui.strong(format!(
+                            "\"{title}\" 고치기 — {}",
+                            if setup_stage {
+                                "설정 단계라서 바로 적용됩니다"
+                            } else {
+                                "할 일 고치기는 AI 심사를 꺼 두어서 바로 적용됩니다"
+                            }
+                        ));
                     } else if place_only {
                         ui.strong(format!(
                             "\"{title}\" 고치기 — 위치와 먼저 끝낼 일만 바꾸면 AI 심사 없이 바로 \
@@ -1778,8 +1802,10 @@ impl FocusApp {
                     ui.strong("묶음 추가 — 빈 묶음은 할 일 고르기에 영향이 없어서 바로 추가됩니다");
                 }
                 None => {
-                    ui.strong(if self.todo_ui.without_review {
+                    ui.strong(if form_without_review && setup_stage {
                         "할 일 추가 — 엄격 모드가 아니라서 바로 추가됩니다(비워 둔 칸은 기본값)"
+                    } else if form_without_review {
+                        "할 일 추가 — 할 일 추가는 AI 심사를 꺼 두어서 바로 추가됩니다(비워 둔 칸은 기본값)"
                     } else {
                         "할 일 추가 — 비워 둔 칸은 AI가 채웁니다"
                     });
@@ -1789,7 +1815,7 @@ impl FocusApp {
                 ui.scroll_to_cursor(Some(egui::Align::Center));
             }
             let outline = Outline::new(&planner.open_todos);
-            let without_review = self.todo_ui.without_review;
+            let without_review = form_without_review;
             let form = &mut self.todo_ui.form;
             egui::Grid::new("todo_form").num_columns(2).show(ui, |ui| {
                 ui.label("제목");
@@ -1835,7 +1861,10 @@ impl FocusApp {
                                 "선택 — 위치와 먼저 끝낼 일은 AI 없이 바로 바뀝니다"
                             }
                             (Some(_), false) => "왜 고치나요? AI가 정합니다",
-                            (Some(_), true) => "선택 — 설정 단계라서 AI 없이 바로 고쳐집니다",
+                            (Some(_), true) if setup_stage => {
+                                "선택 — 설정 단계라서 AI 없이 바로 고쳐집니다"
+                            }
+                            (Some(_), true) => "선택 — AI 심사를 꺼 두어서 바로 고쳐집니다",
                             (None, _) => "선택",
                         }),
                 );
@@ -1855,7 +1884,7 @@ impl FocusApp {
                 && match &editing {
                     None => form.title.trim().chars().count() >= if group { 1 } else { 2 },
                     Some(_) => {
-                        self.todo_ui.without_review
+                        form_without_review
                             || place_only
                             || form.reason.trim().chars().count() >= 4
                     }
@@ -1868,7 +1897,7 @@ impl FocusApp {
             };
             let reason = form.reason.trim().to_string();
             let mut close = false;
-            let send_label = match (&editing, self.todo_ui.without_review) {
+            let send_label = match (&editing, form_without_review) {
                 (Some(_), true) => "바로 고치기",
                 (Some(_), false) if place_only => "바로 고치기",
                 (None, true) => "바로 추가하기",

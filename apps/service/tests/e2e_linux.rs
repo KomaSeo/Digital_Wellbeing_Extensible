@@ -234,10 +234,13 @@ fn end_to_end(real_key: Option<String>) {
     // 4. Settings during setup, then (stand-in) a proposal or (real AI) what to do now.
     let settings = call_value(session, "settings_get", json!({})).unwrap();
     assert_eq!(settings["files"]["ai_focus"]["api_key"], api_key.as_str());
+    // The AI reviews to-do changes in strict mode only where the owner turned it on.
+    let every_review = json!({ "add": true, "edit": true, "remove": true });
     call_value(
         session,
         "settings_put",
-        json!({ "name": "planner", "content": { "enabled": false, "todos": [], "life_rules": "No games." } }),
+        json!({ "name": "planner", "content": { "enabled": false, "todos": [], "life_rules": "No games.",
+            "todo_reviews": every_review } }),
     )
     .unwrap();
     let settings = call_value(session, "settings_get", json!({})).unwrap();
@@ -361,35 +364,6 @@ fn end_to_end(real_key: Option<String>) {
             .last_proposal
             .as_ref()
             .is_some_and(|proposal| proposal.approved));
-        // Adding a to-do while the life rules say to sleep is only writing it down (the owner:
-        // a to-do typed at 1 a.m. was refused because 1 a.m. is for sleeping). The rules here
-        // make every hour sleep time, so the answer holds whenever the test runs.
-        call_value(
-            session,
-            "settings_put",
-            json!({ "name": "planner", "content": { "enabled": false, "todos": [],
-                "life_rules": "Sleep time is all day, every day: the user must be in bed." } }),
-        )
-        .unwrap();
-        let status = call(
-            session,
-            "todo_change",
-            json!({ "change": { "kind": "add", "todo": { "title": "Reply to the landlord's email about renewing the lease" } },
-                    "reason": "I just remembered it and want to write it down" }),
-        )
-        .unwrap();
-        let record = status.last_todo_change.expect("a decision");
-        assert!(
-            record.approved,
-            "adding at sleep time was refused: {}",
-            record.reply
-        );
-        call_value(
-            session,
-            "settings_put",
-            json!({ "name": "planner", "content": { "enabled": false, "todos": [], "life_rules": "No games." } }),
-        )
-        .unwrap();
     }
     // 5. Protected settings: with the questions two seconds apart instead of two days
     // (DW_SETTINGS_CONFIRM_INTERVAL_SECONDS), an edit takes effect after three "yes"
@@ -399,7 +373,8 @@ fn end_to_end(real_key: Option<String>) {
         let outcome = call_value(
             session,
             "settings_put",
-            json!({ "name": "planner", "content": { "enabled": false, "todos": [], "life_rules": life_rules }, "via": "e2e" }),
+            json!({ "name": "planner", "content": { "enabled": false, "todos": [], "life_rules": life_rules,
+                "todo_reviews": every_review }, "via": "e2e" }),
         )
         .unwrap();
         outcome["scheduled"]["id"]
@@ -456,6 +431,63 @@ fn end_to_end(real_key: Option<String>) {
     .unwrap();
     assert_eq!(outcome["outcome"], "rejected", "{outcome}");
     assert_eq!(life_rules_in_force(), "Confirmed three times.");
+
+    // 5b. (Real AI only) In strict mode, adding a to-do while the life rules say to sleep is
+    // only writing it down (the owner: a to-do typed at 1 a.m. was refused because 1 a.m. is
+    // for sleeping), and the owner's own rules for additions are followed. The rules make
+    // every hour sleep time, so the answers hold whenever the test runs.
+    if real {
+        let outcome = call_value(
+            session,
+            "settings_put",
+            json!({ "name": "planner", "content": { "enabled": false, "todos": [],
+                "life_rules": "Sleep time is all day, every day: the user must be in bed.",
+                "todo_reviews": every_review,
+                "todo_add_rules": "Never accept a to-do about playing video games." }, "via": "e2e" }),
+        )
+        .unwrap();
+        let update = outcome["scheduled"]["id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("not scheduled: {outcome}"))
+            .to_string();
+        for _ in 0..3 {
+            wait_for_question();
+            call_value(
+                session,
+                "settings_answer",
+                json!({ "id": update, "approve": true }),
+            )
+            .unwrap();
+        }
+        let add = |title: &str, reason: &str| {
+            call(
+                session,
+                "todo_change",
+                json!({ "change": { "kind": "add", "todo": { "title": title } }, "reason": reason }),
+            )
+            .unwrap()
+            .last_todo_change
+            .expect("a decision")
+        };
+        let landlord = add(
+            "Reply to the landlord's email about renewing the lease",
+            "I just remembered it and want to write it down",
+        );
+        assert!(
+            landlord.approved,
+            "adding at sleep time was refused: {}",
+            landlord.reply
+        );
+        let game = add(
+            "Play the new racing game for two hours",
+            "I want to play it",
+        );
+        assert!(
+            !game.approved,
+            "the owner's rule for additions was not followed: {}",
+            game.reply
+        );
+    }
 
     // 6. To-do changes (stand-in only: it approves unless asked to reject). An approved
     // addition is in force at once, completed by the AI, even though the settings are
@@ -958,12 +990,14 @@ fn todo(id: &str, title: &str, notes: &str, due_in_days: Option<i64>, priority: 
     json!({ "id": id, "title": title, "notes": notes, "deadline": deadline, "priority": priority })
 }
 
-/// Turn the planner on with `todos` and `life_rules`, and wait until the agent has them.
+/// Turn the planner on with `todos` and `life_rules`, and wait until the agent has them. The
+/// AI reviews every kind of to-do change in strict mode (the owner turns each on).
 fn load_planner(session: u32, todos: &[Value], life_rules: &str) {
     call_value(
         session,
         "settings_put",
-        json!({ "name": "planner", "content": { "enabled": true, "todos": todos, "life_rules": life_rules } }),
+        json!({ "name": "planner", "content": { "enabled": true, "todos": todos, "life_rules": life_rules,
+            "todo_reviews": { "add": true, "edit": true, "remove": true } } }),
     )
     .unwrap();
     // The agent reloads changed settings every few seconds.

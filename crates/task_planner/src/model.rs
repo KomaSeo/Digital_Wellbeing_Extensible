@@ -288,6 +288,9 @@ pub struct PlannerConfig {
     /// so they could be used to dodge work; like the life rules they change only in the
     /// settings.
     pub appointment_rules: String,
+    /// Which kinds of to-do change the AI reviews in strict mode; the others take effect at
+    /// once, as outside strict mode. All off unless the owner turns them on.
+    pub todo_reviews: TodoReviews,
     /// The owner's rules for which to-dos the AI lets the user add ("no to-dos for games on
     /// weekdays"). Read only by the review of an addition (strict mode); like the life rules
     /// they change only in the settings.
@@ -326,6 +329,40 @@ impl PlannerConfig {
             TodoReviewKind::Add => &self.todo_add_rules,
             TodoReviewKind::Edit => &self.todo_edit_rules,
             TodoReviewKind::Remove => &self.todo_remove_rules,
+        }
+    }
+}
+
+/// Responsibility: Say which kinds of to-do change the AI reviews in strict mode
+/// (planner.json `todo_reviews`).
+///
+/// The owner: "할 일 추가 고치기 지우기를 심사할지 여부도 유저가 각각 결정하게 해주고 … 디폴트는
+/// 사용하지 않는 걸로". Turning one on makes the rules stricter (at once in strict mode);
+/// turning one off is scheduled.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TodoReviews {
+    pub add: bool,
+    pub edit: bool,
+    pub remove: bool,
+}
+
+impl TodoReviews {
+    /// Whether the AI reviews `kind` of change.
+    pub fn is_on(self, kind: TodoReviewKind) -> bool {
+        match kind {
+            TodoReviewKind::Add => self.add,
+            TodoReviewKind::Edit => self.edit,
+            TodoReviewKind::Remove => self.remove,
+        }
+    }
+
+    /// Every kind reviewed.
+    pub fn all() -> Self {
+        Self {
+            add: true,
+            edit: true,
+            remove: true,
         }
     }
 }
@@ -1274,6 +1311,8 @@ pub struct PlannerStatus {
     /// Appointments that have not ended, soonest first.
     #[serde(default)]
     pub appointments: Vec<Appointment>,
+    /// Which kinds of to-do change the AI reviews in strict mode ([`TodoReviews`]).
+    pub todo_reviews: TodoReviews,
     /// The owner's program usage rules, to name the ones a to-do has.
     #[serde(default)]
     pub usage_rules: Vec<UsageRule>,
