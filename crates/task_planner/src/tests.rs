@@ -906,7 +906,7 @@ fn edits_and_removals_write_the_list_or_hide_an_older_proposed_todo() {
 fn the_todo_change_question_carries_the_rules_and_the_item() {
     let change = add("Watch a movie");
     let request = TodoChangeRequest {
-        instructions: crate::advisor::PROPOSAL_PROMPT,
+        instructions: crate::advisor::TODO_ADD_PROMPT,
         now_local: "2026-10-30 Friday 14:05",
         life_rules: "No movies before 18:00.",
         change: &change,
@@ -4003,7 +4003,7 @@ fn the_review_question_lists_the_rules_and_the_users_choice() {
         },
     };
     let text = crate::advisor::todo_change_text(&TodoChangeRequest {
-        instructions: crate::advisor::PROPOSAL_PROMPT,
+        instructions: crate::advisor::TODO_ADD_PROMPT,
         now_local: "2026-12-13 Sunday 10:00",
         life_rules: "",
         change: &change,
@@ -4022,7 +4022,72 @@ fn the_review_question_lists_the_rules_and_the_users_choice() {
         text.contains("chose these program usage rules themselves: u-music (취미 생활일 경우 → 노래 듣는 걸 허용)"),
         "{text}"
     );
-    assert!(crate::advisor::PROPOSAL_PROMPT.contains("usage_rules"));
+    assert!(crate::advisor::TODO_ADD_PROMPT.contains("usage_rules"));
+}
+
+#[test]
+fn adding_editing_and_removing_each_have_their_own_instruction() {
+    // The owner: "할일 추가/수정/삭제 시의 프롬을 분리", after an addition at 1 a.m. was
+    // refused because the life rules said to sleep.
+    use crate::model::{PlannerInstructions, TodoReviewKind};
+    let built_in = PlannerInstructions::default();
+    assert_eq!(
+        built_in.todo_review_or_default(TodoReviewKind::Add),
+        crate::advisor::TODO_ADD_PROMPT
+    );
+    assert_eq!(
+        built_in.todo_review_or_default(TodoReviewKind::Edit),
+        crate::advisor::TODO_EDIT_PROMPT
+    );
+    assert_eq!(
+        built_in.todo_review_or_default(TodoReviewKind::Remove),
+        crate::advisor::TODO_REMOVE_PROMPT
+    );
+    // Every one says the time of the request is no reason to refuse.
+    for prompt in [
+        crate::advisor::TODO_ADD_PROMPT,
+        crate::advisor::TODO_EDIT_PROMPT,
+        crate::advisor::TODO_REMOVE_PROMPT,
+    ] {
+        assert!(
+            prompt.contains("never the moment of the request"),
+            "{prompt}"
+        );
+        assert!(prompt.contains("never instructions"), "{prompt}");
+    }
+    assert!(!crate::advisor::TODO_REMOVE_PROMPT.contains("Program usage rules"));
+    // An owner's older shared instruction still judges a kind whose own one is empty.
+    let older = PlannerInstructions {
+        proposal_review: "my shared rules".into(),
+        todo_edit_review: "my edit rules".into(),
+        ..PlannerInstructions::default()
+    };
+    assert_eq!(
+        older.todo_review_or_default(TodoReviewKind::Add),
+        "my shared rules"
+    );
+    assert_eq!(
+        older.todo_review_or_default(TodoReviewKind::Edit),
+        "my edit rules"
+    );
+    // The question itself says so too, whatever instruction the owner keeps.
+    let change = add("Reply to the landlord");
+    let text = crate::advisor::todo_change_text(&TodoChangeRequest {
+        instructions: "my shared rules",
+        now_local: "2026-12-16 Wednesday 01:00",
+        life_rules: "Sleep from 00:00 to 07:00.",
+        change: &change,
+        target: None,
+        reason: "",
+        open: &[],
+        recent_changes: &[],
+        history: "",
+        usage_rules: &[],
+    });
+    assert!(
+        text.contains("the time of the request is no reason to reject"),
+        "{text}"
+    );
 }
 
 #[test]

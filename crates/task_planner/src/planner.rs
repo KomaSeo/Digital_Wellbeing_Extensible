@@ -25,8 +25,8 @@ use crate::model::{
     AssignmentSpan, ChangeKind, ChangeRecord, DoneRecord, EstimateMiss, ExtensionOffer, GraphPlace,
     IdleSpan, ListedAppointment, MissCause, PlannerConfig, PlannerState, PlannerStatus,
     ProposalInput, SplitPart, TaskNotes, TaskStep, TimetableEntry, TimetableKind, TodoChange,
-    TodoChangeRecord, TodoItem, TodoListWrite, UsageRule, WaitingItem, WeekPlan, WeekPlanDay,
-    WeekPlanTodo, WhenTimeIsUp, APPOINTMENT_GRACE_MINUTES,
+    TodoChangeRecord, TodoItem, TodoListWrite, TodoReviewKind, UsageRule, WaitingItem, WeekPlan,
+    WeekPlanDay, WeekPlanTodo, WhenTimeIsUp, APPOINTMENT_GRACE_MINUTES,
 };
 use crate::outline::Outline;
 use ai_client::JudgeError;
@@ -1084,9 +1084,15 @@ impl TaskPlanner {
             self.log_todo_change(&record)?;
             return Ok(record);
         }
+        // Adding, editing and removing each have their own instruction.
+        let review_kind = match &change {
+            TodoChange::Add { .. } => TodoReviewKind::Add,
+            TodoChange::Remove { .. } => TodoReviewKind::Remove,
+            _ => TodoReviewKind::Edit,
+        };
         let review = (self.advisor)(&self.focus.ai_settings()).and_then(|advisor| {
             advisor.review_todo_change(&TodoChangeRequest {
-                instructions: config.instructions.proposal_review_or_default(),
+                instructions: config.instructions.todo_review_or_default(review_kind),
                 now_local: &now_local,
                 life_rules: &config.life_rules,
                 change: &change,

@@ -28,8 +28,8 @@ pub use advisor::{
     AdvisorProvider, AppointmentRequest, AppointmentReview, ClaudeAdvisor, ListChange, Pick,
     PickRequest, Review, ReviewRequest, ReviewedTodo, TodoChangeRequest, TodoReview,
     WeekPlanAnswer, WeekPlanAnswerDay, WeekPlanAnswerTodo, WeekPlanRequest, APPOINTMENT_PROMPT,
-    COMPLETION_PROMPT, EXTENSION_PROMPT, PICK_PROMPT, PROPOSAL_PROMPT, REVIEW_PROMPT,
-    WEEK_PLAN_PROMPT,
+    COMPLETION_PROMPT, EXTENSION_PROMPT, PICK_PROMPT, REVIEW_PROMPT, TODO_ADD_PROMPT,
+    TODO_EDIT_PROMPT, TODO_REMOVE_PROMPT, WEEK_PLAN_PROMPT,
 };
 pub use deadline::parse_deadline;
 pub use focus_link::{FocusLink, WatchedTask};
@@ -41,7 +41,7 @@ pub use model::{
     GraphPlace, IdleSpan, ListedAppointment, MissCause, PlannerConfig, PlannerInstructions,
     PlannerState, PlannerStatus, ProposalInput, ProposalRecord, SplitPart, TaskNotes, TaskStep,
     TimetableEntry, TimetableKind, TodoChange, TodoChangeRecord, TodoItem, TodoListWrite,
-    UsageRule, WaitingItem, WeekPlan, WeekPlanDay, WeekPlanTodo, WhenTimeIsUp,
+    TodoReviewKind, UsageRule, WaitingItem, WeekPlan, WeekPlanDay, WeekPlanTodo, WhenTimeIsUp,
     APPOINTMENT_GRACE_MINUTES,
 };
 pub use phone_list::phone_list;

@@ -39,7 +39,8 @@ use system_care::uninstall::UninstallOutcome;
 use system_care::{CareStatus, UpdateOutcome};
 use task_planner::{
     CheatMode, Confirmations, PlannerConfig, PlannerStatus, APPOINTMENT_PROMPT, COMPLETION_PROMPT,
-    EXTENSION_PROMPT, PICK_PROMPT, PROPOSAL_PROMPT, REVIEW_PROMPT, WEEK_PLAN_PROMPT,
+    EXTENSION_PROMPT, PICK_PROMPT, REVIEW_PROMPT, TODO_ADD_PROMPT, TODO_EDIT_PROMPT,
+    TODO_REMOVE_PROMPT, WEEK_PLAN_PROMPT,
 };
 
 mod devices;
@@ -139,10 +140,30 @@ const COMPLETION_INSTRUCTION: Block = Block {
     paths: &[&["instructions", "completion_review"]],
     has_default: true,
 };
+/// The older shared to-do change instruction (before rc.125); shown only while it holds the
+/// owner's text.
 const PROPOSAL_INSTRUCTION: Block = Block {
     id: "instruction_proposal_review",
     file: "planner",
     paths: &[&["instructions", "proposal_review"]],
+    has_default: true,
+};
+const TODO_ADD_INSTRUCTION: Block = Block {
+    id: "instruction_todo_add_review",
+    file: "planner",
+    paths: &[&["instructions", "todo_add_review"]],
+    has_default: true,
+};
+const TODO_EDIT_INSTRUCTION: Block = Block {
+    id: "instruction_todo_edit_review",
+    file: "planner",
+    paths: &[&["instructions", "todo_edit_review"]],
+    has_default: true,
+};
+const TODO_REMOVE_INSTRUCTION: Block = Block {
+    id: "instruction_todo_remove_review",
+    file: "planner",
+    paths: &[&["instructions", "todo_remove_review"]],
     has_default: true,
 };
 const APPOINTMENT_RULES: Block = Block {
@@ -264,7 +285,7 @@ const TIME_ZONE: Block = Block {
     has_default: false,
 };
 /// Every group; an edit outside them (such as a timestamp) is not the user's.
-const BLOCKS: [&Block; 25] = [
+const BLOCKS: [&Block; 28] = [
     &API_KEY,
     &MODEL,
     &BUDGET,
@@ -277,6 +298,9 @@ const BLOCKS: [&Block; 25] = [
     &REVIEW_INSTRUCTION,
     &COMPLETION_INSTRUCTION,
     &PROPOSAL_INSTRUCTION,
+    &TODO_ADD_INSTRUCTION,
+    &TODO_EDIT_INSTRUCTION,
+    &TODO_REMOVE_INSTRUCTION,
     &WEEK_PLAN_INSTRUCTION,
     &BLACKLIST,
     &BLOCKED_SITES,
@@ -1507,7 +1531,7 @@ impl SettingsTab {
              영어로 씁니다. 비어 있으면 프로그램에 들어 있는 기본 지시문을 씁니다.",
         );
         type Accessor = fn(&mut PlannerConfig) -> &mut String;
-        let instructions: [(&str, Accessor, &str, &'static Block); 7] = [
+        let mut instructions: Vec<(&str, Accessor, &str, &'static Block)> = vec![
             (
                 "지금 할 일과 시간 고르기",
                 |planner| &mut planner.instructions.pick,
@@ -1527,10 +1551,22 @@ impl SettingsTab {
                 &REVIEW_INSTRUCTION,
             ),
             (
-                "할 일 변경 심사(새 할 일의 빈 칸 채우기 포함)",
-                |planner| &mut planner.instructions.proposal_review,
-                PROPOSAL_PROMPT,
-                &PROPOSAL_INSTRUCTION,
+                "할 일 추가 심사(새 할 일의 빈 칸 채우기 포함)",
+                |planner| &mut planner.instructions.todo_add_review,
+                TODO_ADD_PROMPT,
+                &TODO_ADD_INSTRUCTION,
+            ),
+            (
+                "할 일 고치기 심사",
+                |planner| &mut planner.instructions.todo_edit_review,
+                TODO_EDIT_PROMPT,
+                &TODO_EDIT_INSTRUCTION,
+            ),
+            (
+                "할 일 지우기 심사",
+                |planner| &mut planner.instructions.todo_remove_review,
+                TODO_REMOVE_PROMPT,
+                &TODO_REMOVE_INSTRUCTION,
             ),
             (
                 "앞으로 7일 계획(날마다 일에 써야 할 시간과 여유)",
@@ -1551,6 +1587,28 @@ impl SettingsTab {
                 &EXTENSION_INSTRUCTION,
             ),
         ];
+        // The older shared to-do instruction, only while it holds the owner's text: it still
+        // judges each kind whose own instruction is empty, and can be emptied here.
+        // In force or in the drafts: emptying it keeps it shown until that is applied.
+        let in_force = snapshot.files["planner"]["instructions"]["proposal_review"]
+            .as_str()
+            .is_some_and(|text| !text.trim().is_empty());
+        let drafted = self.drafts.as_ref().is_some_and(|drafts| {
+            !drafts
+                .planner
+                .instructions
+                .proposal_review
+                .trim()
+                .is_empty()
+        });
+        if in_force || drafted {
+            instructions.push((
+                "예전 할 일 변경 심사(위 셋 중 비어 있는 것에 쓰임)",
+                |planner| &mut planner.instructions.proposal_review,
+                "",
+                &PROPOSAL_INSTRUCTION,
+            ));
+        }
         for (label, accessor, built_in, block) in instructions {
             egui::CollapsingHeader::new(label)
                 .id_salt(("instruction", block.id))
@@ -1558,16 +1616,31 @@ impl SettingsTab {
                     if let Some(drafts) = &mut self.drafts {
                         // Before the two were apart, the change review instruction judged the
                         // reports too; an owner's version of it still does while this is empty.
-                        let older_own = (block.id == COMPLETION_INSTRUCTION.id)
-                            .then(|| drafts.planner.instructions.change_review.clone())
-                            .filter(|text| !text.trim().is_empty());
+                        let older_own = if block.id == COMPLETION_INSTRUCTION.id {
+                            Some(drafts.planner.instructions.change_review.clone())
+                        } else if [
+                            TODO_ADD_INSTRUCTION.id,
+                            TODO_EDIT_INSTRUCTION.id,
+                            TODO_REMOVE_INSTRUCTION.id,
+                        ]
+                        .contains(&block.id)
+                        {
+                            Some(drafts.planner.instructions.proposal_review.clone())
+                        } else {
+                            None
+                        }
+                        .filter(|text| !text.trim().is_empty());
                         let own = accessor(&mut drafts.planner);
                         if let (true, Some(older_own)) = (own.trim().is_empty(), &older_own) {
                             ui.horizontal(|ui| {
-                                ui.small(
+                                ui.small(if block.id == COMPLETION_INSTRUCTION.id {
                                     "비어 있어서, \"하는 일을 바꾸는 요청 심사\"에 고쳐 둔 지시문을 \
-                                     씁니다(예전에는 그 지시문이 완료 보고도 심사했습니다).",
-                                );
+                                     씁니다(예전에는 그 지시문이 완료 보고도 심사했습니다)."
+                                } else {
+                                    "비어 있어서, 아래 \"예전 할 일 변경 심사\"에 고쳐 둔 지시문을 \
+                                     씁니다(예전에는 그 지시문 하나가 추가, 고치기, 지우기를 모두 \
+                                     심사했습니다)."
+                                });
                                 if ui.small_button("기본 지시문을 복사해서 고치기").clicked()
                                 {
                                     *own = built_in.to_string();

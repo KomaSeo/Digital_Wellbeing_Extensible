@@ -361,6 +361,35 @@ fn end_to_end(real_key: Option<String>) {
             .last_proposal
             .as_ref()
             .is_some_and(|proposal| proposal.approved));
+        // Adding a to-do while the life rules say to sleep is only writing it down (the owner:
+        // a to-do typed at 1 a.m. was refused because 1 a.m. is for sleeping). The rules here
+        // make every hour sleep time, so the answer holds whenever the test runs.
+        call_value(
+            session,
+            "settings_put",
+            json!({ "name": "planner", "content": { "enabled": false, "todos": [],
+                "life_rules": "Sleep time is all day, every day: the user must be in bed." } }),
+        )
+        .unwrap();
+        let status = call(
+            session,
+            "todo_change",
+            json!({ "change": { "kind": "add", "todo": { "title": "Reply to the landlord's email about renewing the lease" } },
+                    "reason": "I just remembered it and want to write it down" }),
+        )
+        .unwrap();
+        let record = status.last_todo_change.expect("a decision");
+        assert!(
+            record.approved,
+            "adding at sleep time was refused: {}",
+            record.reply
+        );
+        call_value(
+            session,
+            "settings_put",
+            json!({ "name": "planner", "content": { "enabled": false, "todos": [], "life_rules": "No games." } }),
+        )
+        .unwrap();
     }
     // 5. Protected settings: with the questions two seconds apart instead of two days
     // (DW_SETTINGS_CONFIRM_INTERVAL_SECONDS), an edit takes effect after three "yes"

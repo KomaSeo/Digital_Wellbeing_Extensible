@@ -435,7 +435,15 @@ fn clamp(value: u32, range: std::ops::RangeInclusive<u32>) -> u32 {
     value.clamp(*range.start(), *range.end())
 }
 
-/// Responsibility: Hold the owner's own versions of the planner's three AI instructions.
+/// Responsibility: Name the kinds of to-do change the AI reviews, each with its instruction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TodoReviewKind {
+    Add,
+    Edit,
+    Remove,
+}
+
+/// Responsibility: Hold the owner's own versions of the planner's AI instructions.
 ///
 /// Like every setting they change only through the Settings tab (or a scheduled update from
 /// Claude Desktop) and, once the settings are protected, only after three confirmations.
@@ -449,8 +457,15 @@ pub struct PlannerInstructions {
     pub change_review: String,
     /// Whether a report about the current to-do (done, already done, changed) is approved.
     pub completion_review: String,
-    /// Whether a to-do change (add, edit, remove) is approved; fills in a new to-do.
+    /// Before rc.125 one instruction judged adding, editing and removing a to-do; an owner's
+    /// version of it still does while the separate one below is empty.
     pub proposal_review: String,
+    /// Whether adding a to-do is approved; fills in the new to-do.
+    pub todo_add_review: String,
+    /// Whether editing a to-do is approved.
+    pub todo_edit_review: String,
+    /// Whether removing a to-do is approved.
+    pub todo_remove_review: String,
     /// How much work each of the next seven days needs, and how much free time is left.
     pub week_plan: String,
     /// Whether an appointment the user adds is accepted.
@@ -481,8 +496,22 @@ impl PlannerInstructions {
         }
     }
 
-    pub fn proposal_review_or_default(&self) -> &str {
-        or_default(&self.proposal_review, crate::advisor::PROPOSAL_PROMPT)
+    /// The instruction for reviewing `kind` of change: the owner's version for that kind;
+    /// while it is empty, the owner's older shared version (before they were apart it judged
+    /// all three); else the built-in one for that kind.
+    pub fn todo_review_or_default(&self, kind: TodoReviewKind) -> &str {
+        let (own, built_in) = match kind {
+            TodoReviewKind::Add => (&self.todo_add_review, crate::advisor::TODO_ADD_PROMPT),
+            TodoReviewKind::Edit => (&self.todo_edit_review, crate::advisor::TODO_EDIT_PROMPT),
+            TodoReviewKind::Remove => {
+                (&self.todo_remove_review, crate::advisor::TODO_REMOVE_PROMPT)
+            }
+        };
+        if !own.trim().is_empty() {
+            own
+        } else {
+            or_default(&self.proposal_review, built_in)
+        }
     }
 
     pub fn week_plan_or_default(&self) -> &str {
