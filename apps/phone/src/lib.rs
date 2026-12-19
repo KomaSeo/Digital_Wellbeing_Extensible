@@ -197,11 +197,30 @@ impl Phone {
                         "아직 준비되지 않았습니다: 로그인하고 첫 동기화가 끝나야 합니다."
                             .to_string()
                     })?;
-                agent_api::user_api::dispatch(&agent, method, params)
+                // The planner answers one request at a time ("busy" while it checks the
+                // assignment, or with another call): ask again for a while, as the Focus app
+                // does, instead of showing that to the user.
+                let mut answer = agent_api::user_api::dispatch(&agent, method, params);
+                for _ in 0..BUSY_RETRIES {
+                    match &answer {
+                        Err(error) if error.contains(PLANNER_BUSY) => {
+                            thread::sleep(BUSY_WAIT);
+                            answer = agent_api::user_api::dispatch(&agent, method, params);
+                        }
+                        _ => break,
+                    }
+                }
+                answer
             }
         }
     }
 }
+
+/// The planner's answer while it handles another request.
+const PLANNER_BUSY: &str = "다른 요청을 아직 처리하고 있습니다";
+/// How long to wait before asking a busy planner again, and how often (half a minute).
+const BUSY_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+const BUSY_RETRIES: usize = 60;
 
 /// How often the phone syncs (the PCs' interval).
 pub const SYNC_INTERVAL: std::time::Duration = agent_runtime::device_sync::SYNC_INTERVAL;
