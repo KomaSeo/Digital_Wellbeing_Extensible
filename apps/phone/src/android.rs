@@ -46,3 +46,38 @@ pub extern "system" fn Java_io_github_komaseo_digitalwellbeing_Native_call<'loca
     let reply = crate::call(&method, &params);
     answer(&mut env, &reply)
 }
+
+/// `Native.screen(report)`: what the app check sees now (see [`crate::screen::report`]).
+#[no_mangle]
+pub extern "system" fn Java_io_github_komaseo_digitalwellbeing_Native_screen<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    report: JString<'local>,
+) -> jstring {
+    let report = text(&mut env, &report);
+    let reply = crate::screen::report(&report);
+    answer(&mut env, &reply)
+}
+
+/// `Native.screenPoll()`: what the app check should do now (see [`crate::screen::poll`]).
+#[no_mangle]
+pub extern "system" fn Java_io_github_komaseo_digitalwellbeing_Native_screenPoll<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) -> jstring {
+    let reply = crate::screen::poll();
+    answer(&mut env, &reply)
+}
+
+/// `Native.screenshot(rgba, width, height)`: the screenshot the window check asked for.
+#[no_mangle]
+pub extern "system" fn Java_io_github_komaseo_digitalwellbeing_Native_screenshot<'local>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    rgba: jni::objects::JByteArray<'local>,
+    width: jni::sys::jint,
+    height: jni::sys::jint,
+) {
+    let bytes = env.convert_byte_array(&rgba).unwrap_or_default();
+    crate::screen::deliver_screenshot(bytes, width.max(0) as u32, height.max(0) as u32);
+}

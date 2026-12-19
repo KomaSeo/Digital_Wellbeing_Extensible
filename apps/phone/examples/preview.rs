@@ -1,6 +1,9 @@
 //! Responsibility: Show the phone app's page in a PC browser, backed by the real phone library
 //! and a sync server on this PC, to check the phone's screens without a phone.
 //!
+//! `POST /screen` (a report as the screen reader sends it) and `POST /poll` stand in for the
+//! phone's screen reader, to try the app check.
+//!
 //! `cargo run -p digital_wellbeing_phone --example preview -- [port]` serves the page on
 //! `http://127.0.0.1:<port>/` (8790 by default) with a stand-in for the Android bridge, and
 //! starts a sync server on the next port (log in to `127.0.0.1:<port + 1>`). The phone's files
@@ -23,6 +26,9 @@ window.DigitalWellbeing = {
   set(key, value) { if (value) localStorage.setItem("dw_" + key, value); else localStorage.removeItem("dw_" + key); },
   version() { return "preview"; },
   openDownload() { window.open("about:blank"); },
+  screenReaderOn() { return localStorage.getItem("dw_screen_reader") === "on"; },
+  openScreenReaderSettings() { localStorage.setItem("dw_screen_reader", "on"); },
+  takeScreen() { const screen = new URLSearchParams(location.search).get("screen") || ""; history.replaceState(null, "", "/"); return screen; },
 };
 </script>
 "#;
@@ -53,7 +59,28 @@ fn answer(mut stream: TcpStream) -> std::io::Result<()> {
     }
     let mut body = vec![0u8; length];
     reader.read_exact(&mut body)?;
-    let (content_type, reply) = if request_line.starts_with("POST /call") {
+    let (content_type, reply) = if request_line.starts_with("POST /screen ") {
+        // Stands in for the screen reader: what is in front (`Native.screen`).
+        (
+            "application/json",
+            digital_wellbeing_phone::screen::report(&String::from_utf8_lossy(&body)),
+        )
+    } else if let Some(size) = request_line
+        .strip_prefix("POST /screenshot?")
+        .and_then(|rest| rest.split_whitespace().next())
+    {
+        // A screenshot as the screen reader sends it: raw RGBA, `?<width>x<height>`.
+        let (width, height) = size.split_once('x').unwrap_or(("0", "0"));
+        digital_wellbeing_phone::screen::deliver_screenshot(
+            body,
+            width.parse().unwrap_or(0),
+            height.parse().unwrap_or(0),
+        );
+        ("application/json", "{}".to_string())
+    } else if request_line.starts_with("POST /poll") {
+        // What the screen reader would be told to do (`Native.screenPoll`).
+        ("application/json", digital_wellbeing_phone::screen::poll())
+    } else if request_line.starts_with("POST /call") {
         let request: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
         let method = request["method"].as_str().unwrap_or_default();
         let params = request["params"].as_str().unwrap_or("{}");

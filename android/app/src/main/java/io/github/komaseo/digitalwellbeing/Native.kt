@@ -17,4 +17,16 @@ object Native {
      * `{"result": …}` or `{"error": "…"}`. It may wait for the AI: never on the main thread.
      */
     external fun call(method: String, params: String): String
+
+    /**
+     * What the app check sees (JSON: `service`, and the app in front: `package`, `label`,
+     * `title`, `address`, `ignored`). Called by [ScreenReader] when it changes.
+     */
+    external fun screen(report: String): String
+
+    /** What [ScreenReader] should do now: `{ "actions": [...], "cover": bool, "screenshot_wanted": bool }`. */
+    external fun screenPoll(): String
+
+    /** The screenshot asked for (RGBA, `width` × `height`); empty when it could not be taken. */
+    external fun screenshot(rgba: ByteArray, width: Int, height: Int)
 }

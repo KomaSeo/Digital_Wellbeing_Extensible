@@ -329,6 +329,15 @@ async function load() {
   try {
     phone = await api("phone_state");
     if (phone.agent_running) status = await api("status");
+    // Opened by the app check after a block: ask whether it was right.
+    const screen = app.takeScreen ? app.takeScreen() : "";
+    if (screen === "block" && status && status.last_block) {
+      ui.block = { entry: status.last_block, step: "ask", target: "", site: false, purpose: "", task: "", reason: "" };
+      ui.tab = "work"; ui.form = null; ui.split = null;
+      lastShown = "";
+    } else if (screen === "lock") {
+      ui.tab = "work"; lastShown = "";
+    }
   } catch (error) {
     message = { tone: "error", text: error.message };
   }
@@ -345,6 +354,7 @@ function schedulePoll() {
 // The app calls these when it comes back to the screen and when the back button is pressed.
 window.phoneResume = () => { load(); schedulePoll(); };
 window.phoneBack = () => {
+  if (ui.block) { ui.block = null; render(); return true; }
   if (ui.split) { ui.split = null; render(); return true; }
   if (ui.form) { ui.form = null; render(); return true; }
   if (ui.open) { ui.open = null; render(); return true; }
@@ -370,7 +380,8 @@ function render() {
   renderHeader();
   if (message) main.append(notice(message.text, message.tone));
   if (pending) main.append(spinnerLine(pending));
-  if (ui.split) renderSplit();
+  if (ui.block) renderBlock();
+  else if (ui.split) renderSplit();
   else if (ui.form) renderForm();
   else if (ui.tab === "work") renderWork();
   else renderTodoTab();
@@ -466,7 +477,22 @@ const REASON_START = {
   not_finished: "한 데까지: ", repick: "다른 일을 받으려는 까닭: ", end: "AI 검사를 멈추려는 까닭: ",
 };
 
+// The app check (Settings → Accessibility): on or off, and how to turn it on.
+function renderScreenReader() {
+  if (!app.screenReaderOn) return;
+  const on = app.screenReaderOn();
+  if (on) {
+    main.append(el("p", { class: "weak" }, [el("span", { class: "tone-green", text: "● " }), "앱 검사 켜짐: AI가 지금 할 일에 비추어 이 휴대폰의 앱을 봅니다."]));
+    return;
+  }
+  main.append(el("div", { class: "notice warning" }, [
+    "앱 검사가 꺼져 있습니다. 켜면 AI가 이 휴대폰에서 쓰는 앱을 지금 할 일에 비추어 보고, 상관없는 앱은 홈 화면으로 보냅니다. 설정 → 접근성 → 설치된 앱(또는 다운로드한 앱) → Digital Wellbeing을 켜세요.",
+    el("div", { class: "buttons" }, el("button", { class: "primary", text: "접근성 설정 열기", onclick: () => app.openScreenReaderSettings() })),
+  ]));
+}
+
 function renderWork() {
+  renderScreenReader();
   const plan = planner();
   if (plan) renderCheat(plan);
   if (plan && plan.extension_offer) renderExtensionOffer(plan.extension_offer);
@@ -772,6 +798,79 @@ async function sendEstimateMiss(todo, time) {
       await api("todo_change", { change: { kind: "set_after", todo_id: todo.id, after: (todo.after || []).concat([record.after.id]) }, reason: "", via: "phone" }).catch(() => null);
     }
   }
+}
+
+// --- a block just made (the app check sent the phone home) -----------------------------------
+// What was blocked, in the words the PC's "맞는 차단인가요?" window uses.
+function blockedThing(entry) {
+  return (entry.title || entry.process_name || "").replace(/ \(Android phone app\)$/, "").replace(/ - (Google Chrome|Mozilla Firefox|Microsoft Edge|Whale|Brave|Opera|Vivaldi)$/, "");
+}
+// The access request's target from the block's key (the PC's `prefill_access`).
+function prefillAccess(block) {
+  const key = block.entry.key || "";
+  const cut = key.indexOf("|");
+  if (cut < 0) { block.site = false; block.target = key.replace(/\.exe$/, ""); return; }
+  const title = key.slice(cut + 1);
+  block.site = true;
+  if (title.startsWith("search: ")) {
+    block.target = title.slice(8).split("|")[0].replace(/[\\^$.*+?()[\]{}]/g, "").trim();
+  } else {
+    const marker = title.split(" channel: ")[0] !== title ? title.split(" channel: ")[0] : title.split(" page: ")[0];
+    block.target = (marker !== title ? marker : title.split(" - ").pop()).trim();
+  }
+}
+function renderBlock() {
+  const block = ui.block;
+  const entry = block.entry;
+  const box = el("div", { class: "card", style: "padding: 8px 12px 12px" });
+  box.append(el("h2", { style: "margin-top:4px", text: "방금 막았습니다. 맞는 차단인가요?" }));
+  box.append(el("p", { text: (entry.is_tab ? "웹사이트: " : "앱: ") + blockedThing(entry) }));
+  if (entry.reason) box.append(el("p", { class: "weak", text: "AI가 본 까닭: " + entry.reason }));
+  box.append(el("p", { class: "hint", text: entry.is_tab
+    ? "그 페이지 대신 홈 화면으로 보냈습니다. 접근이 허용되면 그 페이지를 다시 열 수 있습니다."
+    : "그 앱 대신 홈 화면으로 보냈습니다. 접근이 허용되면 다시 열 수 있습니다." }));
+  if (block.step === "ask") {
+    const buttons = el("div", { class: "buttons", style: "flex-direction: column" });
+    buttons.append(el("button", { text: "네, 딴짓이었어요(닫기)", onclick: () => { ui.block = null; render(); } }));
+    buttons.append(el("button", { class: "primary", text: "아니요, 지금 일에 필요해요: 접근 요청하기(AI가 정함)", onclick: () => { prefillAccess(block); block.step = "access"; render(); } }));
+    buttons.append(el("button", { text: "나중에 할 일로 넣기", onclick: () => { ui.block = null; setTab("todo"); openTodoForm("add", { title: blockedThing(entry) }); } }));
+    buttons.append(el("button", { text: "급한 일이라 지금 할 일을 이것으로 바꾸기(AI가 정함)", onclick: () => { block.task = blockedThing(entry); block.step = "urgent"; render(); } }));
+    box.append(buttons);
+  } else if (block.step === "access") {
+    box.append(el("label", { text: block.site ? "웹사이트(제목이나 주소에 든 낱말)" : "앱" }), bound("input", block, "target", {}));
+    box.append(el("label", { text: "무엇에 쓰나요? AI가 지금 할 일에 필요한지 보고 정합니다" }), bound("textarea", block, "purpose", { rows: "3", placeholder: "예: 과제에 필요한 강의 영상을 봐야 합니다" }));
+    box.append(el("div", { class: "actions" }, [
+      el("button", { text: "돌아가기", onclick: () => { block.step = "ask"; render(); } }),
+      el("button", { class: "primary", text: "접근 요청", disabled: !idle(), onclick: async () => {
+        if (block.purpose.trim().length < 4) { message = { tone: "error", text: "무엇에 쓰는지 4글자 이상 적으세요." }; render(); return; }
+        const target = block.site ? { kind: "site", keyword: block.target.trim() } : { kind: "app", process: block.target.trim() };
+        const result = await act("request_access", { target, duration: { kind: "ai_decides" }, purpose: block.purpose.trim() }, "AI가 정하는 중…");
+        if (result && result.last_access) { block.answer = result.last_access; block.step = "answered"; render(); }
+      } }),
+    ]));
+  } else if (block.step === "urgent") {
+    box.append(el("label", { text: "지금 할 급한 일" }), bound("input", block, "task", {}));
+    box.append(el("label", { text: "왜 지금 해야 하나요? AI가 정말 급한지 봅니다" }), bound("textarea", block, "reason", { rows: "3" }));
+    box.append(el("div", { class: "actions" }, [
+      el("button", { text: "돌아가기", onclick: () => { block.step = "ask"; render(); } }),
+      el("button", { class: "primary", text: "요청 보내기", disabled: !idle(), onclick: async () => {
+        if (block.reason.trim().length < 4) { message = { tone: "error", text: "까닭을 4글자 이상 적으세요." }; render(); return; }
+        const result = await act("request_change", { request: { kind: "switch_free", task: block.task.trim() }, reason: "급한 일: " + block.reason.trim() }, "AI가 정하는 중…");
+        if (result && result.last_decision) { block.decision = result.last_decision; block.step = "answered"; render(); }
+      } }),
+    ]));
+  } else {
+    const answer = block.answer, decision = block.decision;
+    const approved = answer ? !!(answer.event && answer.event.approved) : !!(decision && decision.approved);
+    box.append(el("div", { class: "reply" }, [
+      el("strong", { class: approved ? "tone-green" : "tone-red", text: approved ? (answer ? "허용 " : "승인 ") : "거절 " }),
+      answer ? answer.message : decision.reply,
+    ]));
+    if (answer && approved) box.append(el("p", { class: "hint", text: "이제 그 앱이나 페이지를 다시 열면 됩니다." }));
+    if (answer && !approved) box.append(el("div", { class: "buttons" }, el("button", { text: "다시 적기", onclick: () => { block.step = "access"; render(); } })));
+    box.append(el("div", { class: "actions" }, el("button", { text: "닫기", onclick: () => { ui.block = null; render(); } })));
+  }
+  main.append(box);
 }
 
 // --- the To-do tab (할 일) --------------------------------------------------------------------

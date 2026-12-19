@@ -75,6 +75,8 @@ impl Edit {
                 .join(", ")
         };
         match self {
+            // An API key is never written out: these lines go to logs and screens.
+            Edit::Set { .. } if path.ends_with("api_key") => format!("{path} = (새 키)"),
             Edit::Set { value, .. } => format!("{path} = {}", short(value)),
             Edit::AddItems { items, .. } => format!("{path}: + {}", shown(items)),
             Edit::RemoveItems { items, .. } => format!("{path}: − {}", shown(items)),

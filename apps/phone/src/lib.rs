@@ -216,6 +216,57 @@ impl Phone {
     }
 }
 
+/// The agent's user API, once the agent runs.
+fn running_agent() -> Option<Arc<AgentApi>> {
+    PHONE.get().and_then(|phone| {
+        phone
+            .agent
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    })
+}
+
+/// Whether the phone is locked so that only this app may be in front: the same lock that
+/// covers a PC's screen (no task yet, paused, report due, login needed; in strict mode only,
+/// and never during cheat time).
+pub fn cover_now() -> bool {
+    running_agent().is_some_and(|agent| {
+        agent_api::user_api::lockdown_now(agent.planner.as_deref())
+            .is_some_and(|lockdown| lockdown.covers_screen)
+    })
+}
+
+/// Whether the app in front must go (the phone app presses Home and shows why): an app the
+/// window check blocked (Android lets no app close another, so this stands in for the PC's
+/// enforcer), or, in strict mode with the AI out of reach, any app but a browser (the PC closes
+/// them then). Never during cheat time.
+pub fn front_blocked_now() -> bool {
+    let Some(front) = screen::front().filter(|front| !front.ignored) else {
+        return false;
+    };
+    let Some(agent) = running_agent() else {
+        return false;
+    };
+    let config = agent.monitor.store().get();
+    if config.cheat_active {
+        return false;
+    }
+    let (process, _) = screen::identity(&front);
+    if config.is_browser(&process) {
+        // Pages are closed by the window check itself (`close_active_tab`).
+        return false;
+    }
+    let blocked = agent
+        .monitor
+        .state()
+        .blocked_processes
+        .contains_key(&enforcer::normalize_process_name(&process));
+    blocked
+        || agent_api::user_api::lockdown_now(agent.planner.as_deref())
+            .is_some_and(|lockdown| lockdown.browsers_allowed)
+}
+
 /// The planner's answer while it handles another request.
 const PLANNER_BUSY: &str = "다른 요청을 아직 처리하고 있습니다";
 /// How long to wait before asking a busy planner again, and how often (half a minute).

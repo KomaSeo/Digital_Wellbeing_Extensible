@@ -26,8 +26,18 @@ class MainActivity : Activity() {
     private lateinit var webView: WebView
     private val requests = Executors.newCachedThreadPool()
 
+    companion object {
+        /** The extra that says which screen [ScreenReader] opened the app for. */
+        const val SCREEN = "screen"
+    }
+
+    /** The screen the app was opened for by [ScreenReader] ("block", "lock"), until the page takes it. */
+    @Volatile
+    private var pendingScreen = ""
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingScreen = intent?.getStringExtra(SCREEN).orEmpty()
         showPage()
         if (Build.VERSION.SDK_INT >= 33) {
             onBackInvokedDispatcher.registerOnBackInvokedCallback(
@@ -63,6 +73,13 @@ class MainActivity : Activity() {
         webView.addJavascriptInterface(Bridge(), "DigitalWellbeing")
         setContentView(webView)
         webView.loadUrl("file:///android_asset/phone.html")
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        pendingScreen = intent.getStringExtra(SCREEN).orEmpty()
+        if (pendingScreen.isNotEmpty()) webView.evaluateJavascript("window.phoneResume && window.phoneResume()", null)
     }
 
     @Deprecated("Android 13 and newer use the back callback registered in onCreate")
@@ -113,6 +130,20 @@ class MainActivity : Activity() {
 
         @JavascriptInterface
         fun version(): String = packageManager.getPackageInfo(packageName, 0).versionName ?: ""
+
+        /** Whether the app check (the accessibility service) is on. */
+        @JavascriptInterface
+        fun screenReaderOn(): Boolean = ScreenReader.running
+
+        /** Open the accessibility settings, where the user turns the app check on. */
+        @JavascriptInterface
+        fun openScreenReaderSettings() {
+            runOnUiThread { startActivity(ScreenReader.settingsIntent()) }
+        }
+
+        /** The screen the app was opened for ("block", "lock" or ""), once. */
+        @JavascriptInterface
+        fun takeScreen(): String = pendingScreen.also { pendingScreen = "" }
 
         /** Open the newest app's download (only that address) in the phone's browser. */
         @JavascriptInterface

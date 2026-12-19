@@ -1659,7 +1659,8 @@ mod tests {
             &[],
         )
         .unwrap();
-        assert_eq!(outcome.applied, ["api_key = third"], "{outcome:?}");
+        // The key itself is never written out (logs, screens).
+        assert_eq!(outcome.applied, ["api_key = (새 키)"], "{outcome:?}");
         assert!(outcome.scheduled.is_some());
         assert_eq!(in_force(&data_directory, "ai_focus")["api_key"], "third");
     }
