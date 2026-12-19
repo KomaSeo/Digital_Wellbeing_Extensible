@@ -47,7 +47,7 @@ mod devices;
 mod programs;
 mod usage_views;
 
-use devices::{device_label, sync_ui, PhoneCode};
+use devices::{device_label, sync_ui};
 pub(crate) use usage_views::{comparison_ui, escalation_ui, usage_ui};
 
 const YELLOW: egui::Color32 = egui::Color32::from_rgb(200, 150, 40);
@@ -433,14 +433,14 @@ pub struct SettingsTab {
     cheat_request: Option<&'static str>,
     /// A cheat time request was sent from here: its refusal shows under the buttons.
     cheat_sent: bool,
-    /// The code made for a phone, with what the phone app needs next to it.
-    phone_code: Option<PhoneCode>,
+    /// "휴대폰 앱 설치 안내" is open.
+    phone_guide_open: bool,
+    /// The app's download address as a QR code, made the first time it shows.
+    phone_app_qr: Option<egui::TextureHandle>,
     /// What the last phone request said when it failed.
     phone_message: String,
     /// "연결 끊기" was pressed once for this phone: asks before taking it off.
     phone_remove_confirm: Option<String>,
-    /// The phone that joined with the last code made here.
-    phone_joined: Option<String>,
     /// "시뮬레이션 돌려보기" under the AI rules.
     simulation: crate::simulation::SimulationPanel,
 }
@@ -531,10 +531,10 @@ impl SettingsTab {
             safe_mode_message: None,
             cheat_request: None,
             cheat_sent: false,
-            phone_code: None,
+            phone_guide_open: false,
+            phone_app_qr: None,
             phone_message: String::new(),
             phone_remove_confirm: None,
-            phone_joined: None,
             simulation: crate::simulation::SimulationPanel::default(),
         }
     }

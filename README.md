@@ -24,7 +24,7 @@ Digital Wellbeing is a Windows program that helps one person stay on the to-dos 
 - Emergency use (비상 사용) is time when the AI checks rest. The user gives it as a daily budget, a weekly budget or fixed times of day, and uses it without the AI's approval, in strict mode too.
 - A rule simulation (시뮬레이션 돌려보기) lets the user try the life rules on a virtual day before applying them: the user plays what happens (finishing early, taking longer, not doing the task, being stuck) and the AI answers as it would, with the rules being edited and the rules in force side by side.
 - The program can be used by talking to it through Claude Desktop.
-- An Android phone app ("DW 할 일") shows the to-do list and adds or edits to-dos and appointments. It talks to the sync server, and a PC that is on reviews the changes.
+- An Android phone app ("Digital Wellbeing") logs in to the same account and becomes one more device: it has everything the Work and To-do tabs have (getting a task, reporting, pausing, editing the list, appointments), with its own planner and AI calls, so it works even when every PC is off.
 - Once strict mode is on, the program stops the user from dodging the rules by breaking the API key, not taking tasks, changing the time zone and the like.
 
 ## 3. Installing
@@ -59,6 +59,7 @@ This repository is a Rust workspace.
 | `apps/service` | `digital-wellbeing-service.exe`. Installing and uninstalling, the Windows service, the agent for each account |
 | `apps/focus` | `digital-wellbeing-focus.exe`. The Focus app the user sees (egui) |
 | `apps/mcp` | `digital-wellbeing-mcp.exe`. The MCP server Claude Desktop uses |
+| `apps/phone` | The phone app's native library (`libdigital_wellbeing_phone.so`): the phone's own agent and sync, called by the Android app in `android/` |
 | `crates/enforcer` | Watches the processes and closes the programs the rules say to block, together with their helpers |
 | `crates/list_based_rule` | Always-blocked programs (blacklist and whitelist) |
 | `crates/ai_window_check` | The AI window check, blocks, access grants |
@@ -71,6 +72,7 @@ This repository is a Rust workspace.
 | `crates/app_identity` | The names of this app's executables |
 | `crates/setting_edits` | Code that splits a change to a settings file into single settings and applies them, and the frame a rule uses to describe its own settings file (`SettingsFile`) |
 | `crates/browser_pages` | Browser names, reading the page and the site from a tab title, YouTube channels, search terms |
+| `crates/agent_runtime` | Starting one device's agent (rules, window check, planner, user API) and one sync round of the device; the PC service and the phone app both use it |
 | `crates/sync` | The server and the client for syncing several devices, encryption, merging, the sign-in list |
 | `installer/` | The Inno Setup install script, the release version and the release notes |
 | `.github/workflows/` | `ci.yml` (tests on Linux and Windows, a real install test), `release.yml` (publishing) |

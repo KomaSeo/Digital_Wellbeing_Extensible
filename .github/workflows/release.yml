@@ -165,6 +165,14 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: phone
+      - name: Build the phone library
+        run: scripts/build_phone_library.sh
       - name: Build, sign and publish the phone app
         env:
           SIGNING_KEY: ${{ secrets.ANDROID_SIGNING_KEY }}
@@ -191,7 +199,7 @@ jobs:
             if ! gh release view phone-latest >/dev/null 2>&1; then
               gh release create phone-latest --prerelease --latest=false --target "$GITHUB_SHA" \
                 --title "Phone app (latest)" \
-                --notes "휴대폰 앱(DW 할 일)의 최신 빌드입니다. PC의 Focus 앱이 설정 탭 → 기기 동기화 → 휴대폰에서 이 파일의 QR 코드를 보여 줍니다."
+                --notes "휴대폰 앱(Digital Wellbeing)의 최신 빌드입니다. PC의 Focus 앱이 설정 탭 → 기기 동기화 → 휴대폰 → 휴대폰 앱 설치 안내에서 이 파일의 QR 코드를 보여 줍니다."
             fi
             gh release upload phone-latest dist/DigitalWellbeing-Phone.apk --clobber
           fi

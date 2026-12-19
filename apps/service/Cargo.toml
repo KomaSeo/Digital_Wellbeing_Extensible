@@ -10,6 +10,7 @@ path = "src/main.rs"
 [dependencies]
 system_care = { workspace = true }
 agent_api = { workspace = true }
+agent_runtime = { workspace = true }
 ai_client = { workspace = true }
 app_identity = { workspace = true }
 enforcer = { workspace = true }

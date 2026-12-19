@@ -1,10 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The phone app of Digital Wellbeing: the to-do page and nothing else. The sync server speaks
-     plain HTTP (the owner chose "HTTP 그대로"), so cleartext traffic is allowed. -->
+<!-- The phone app of Digital Wellbeing: this phone's own agent (the phone library) and its Work and
+     To-do tabs. The sync server speaks plain HTTP (the owner chose "HTTP 그대로"), so cleartext
+     traffic is allowed. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
 
     <application
+        android:name=".PhoneApplication"
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"

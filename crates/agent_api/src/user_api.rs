@@ -88,6 +88,8 @@ pub use ai_window_check::Verdict;
 pub use task_planner::{AssignmentSource, ProposalInput as TodoProposal, TodoItem};
 
 pub const BASE_PORT: u16 = 8770;
+/// Where a phone downloads the phone app (the newest release's APK).
+pub const PHONE_APP_DOWNLOAD: &str = sync::phone::APP_DOWNLOAD;
 /// Large enough for a whole settings file in `settings_put`.
 const MAX_REQUEST: usize = 512 * 1024;
 

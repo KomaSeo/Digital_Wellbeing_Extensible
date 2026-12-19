@@ -4,96 +4,61 @@
 use super::*;
 
 impl SettingsTab {
-    /// The phones that see the to-do list through the sync server: connecting one with a
-    /// one-time code, and taking one off (the owner: "핸드폰에서 할 일 만 관리할 수 있게 만들 수
-    /// 있나.").
+    /// The phone app: since rc.128 a phone logs in to the account and is a device of its own
+    /// (the owner: "핸드폰에서도 할일, 일하기 탭의 모든 기능을 사용할 수 있게 만들 수는 없나");
+    /// how to install it and log in, and the phones the older app connected with a code, to take
+    /// off.
     pub(super) fn phones_ui(&mut self, ui: &mut egui::Ui, sync: &agent_api::user_api::SyncStatus) {
-        egui::CollapsingHeader::new(format!("휴대폰({}대)", sync.phones.len()))
+        egui::CollapsingHeader::new("휴대폰")
             .id_salt("sync_phones")
-            .default_open(self.phone_code.is_some())
+            .default_open(self.phone_guide_open)
             .show(ui, |ui| {
                 ui.label(
-                    "연결한 휴대폰은 휴대폰 앱(\"DW 할 일\", 안드로이드)에서 할 일 목록을 보고, 할 일을 \
-                     추가하거나 고치거나 지우고, 약속을 추가할 수 있습니다. 설정은 바꿀 수 없습니다. \
-                     휴대폰이 보낸 변경은 켜져 있는 PC가 할 일 탭에서와 똑같이 처리합니다. 엄격 \
-                     모드에서는 AI가 승인해야 적용됩니다.",
+                    "휴대폰 앱(\"Digital Wellbeing\", 안드로이드)은 이 PC와 같은 계정으로 로그인하면 \
+                     기기 하나가 됩니다. 일하기 탭과 할 일 탭의 기능을 모두 쓰고, 할 일 목록, 지금 할 \
+                     일, 설정을 PC와 함께 씁니다. PC가 꺼져 있어도 휴대폰에서 할 일을 받고 보고할 수 \
+                     있습니다. 로그인한 휴대폰은 위의 기기 목록에 나옵니다.",
                 );
                 ui.small(
-                    "휴대폰과 서버 사이는 암호화하지 않습니다(HTTP). 공용 와이파이에서는 같은 \
-                     와이파이의 다른 사람이 할 일 목록을 엿볼 수 있습니다.",
+                    "휴대폰과 서버 사이는 암호화하지 않습니다(HTTP). 비밀번호는 서버에 보내지 않지만, \
+                     공용 와이파이에서는 같은 와이파이의 다른 사람이 오가는 내용을 엿볼 수 있습니다.",
                 );
-                if ui.button("휴대폰 연결하기").clicked() {
-                    match call_value(self.session, "phone_code", json!({})) {
-                        Ok(answer) => {
-                            let expires_at = serde_json::from_value(answer["expires_at"].clone())
-                                .unwrap_or_else(|_| Utc::now());
-                            let text = |name: &str| {
-                                answer[name].as_str().unwrap_or_default().to_string()
-                            };
-                            self.phone_code = Some(PhoneCode {
-                                code: text("code"),
-                                expires_at,
-                                server: text("server"),
-                                app: text("app"),
-                                app_qr: None,
-                            });
-                            self.phone_message.clear();
-                            self.phone_joined = None;
-                        }
-                        Err(error) => self.phone_message = error,
-                    }
+                let label = if self.phone_guide_open {
+                    "설치 안내 닫기"
+                } else {
+                    "휴대폰 앱 설치 안내"
+                };
+                if ui.button(label).clicked() {
+                    self.phone_guide_open = !self.phone_guide_open;
                 }
-                // A phone that joined after the code was made used it: the code is done.
-                if let Some(PhoneCode { expires_at, .. }) = &self.phone_code {
-                    let made_at = *expires_at
-                        - chrono::Duration::minutes(agent_api::user_api::PHONE_CODE_MINUTES);
-                    if let Some(phone) = sync
-                        .phones
-                        .iter()
-                        .filter(|phone| phone.paired_at >= made_at)
-                        .max_by_key(|phone| phone.paired_at)
-                    {
-                        self.phone_joined = Some(phone.name.clone());
-                        self.phone_code = None;
-                    }
-                }
-                if let Some(name) = &self.phone_joined {
-                    ui.colored_label(GREEN, format!("\"{name}\"이(가) 연결되었습니다."));
-                }
-                if let Some(made) = &mut self.phone_code {
-                    if made.expires_at > Utc::now() {
-                        ui.group(|ui| {
-                            ui.label(
-                                "1. 처음 한 번은 휴대폰의 카메라로 이 QR 코드를 찍거나 아래 주소를 \
-                                 열어 앱을 내려받아 설치합니다. 설치할 때 \"출처를 알 수 없는 \
-                                 앱\"을 허용해야 합니다.",
-                            );
-                            qr_code(ui, &made.app, &mut made.app_qr);
-                            copyable(ui, &made.app);
-                            ui.label("2. 휴대폰의 \"DW 할 일\" 앱에 서버 주소와 코드를 넣습니다.");
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label("서버 주소:");
-                                copyable(ui, &made.server);
-                            });
-                            ui.label(
-                                egui::RichText::new(&made.code)
-                                    .size(28.0)
-                                    .strong()
-                                    .monospace(),
-                            );
-                            ui.small(format!(
-                                "코드는 {}까지 한 번만 쓸 수 있습니다. 서버에는 다음 동기화(20초쯤 뒤)에 \
-                                 닿으므로, 그 전에 넣으면 \"맞지 않는다\"고 나올 수 있습니다.",
-                                local(made.expires_at)
-                            ));
+                if self.phone_guide_open {
+                    ui.group(|ui| {
+                        ui.label(
+                            "1. 휴대폰의 카메라로 이 QR 코드를 찍거나 아래 주소를 열어 앱을 내려받아 \
+                             설치합니다. 설치할 때 \"출처를 알 수 없는 앱\"을 허용해야 합니다. 새 \
+                             버전도 같은 주소에서 내려받습니다.",
+                        );
+                        let app = agent_api::user_api::PHONE_APP_DOWNLOAD;
+                        qr_code(ui, app, &mut self.phone_app_qr);
+                        copyable(ui, app);
+                        ui.label("2. 앱을 열고 서버 주소, 이름, 비밀번호를 넣고 \"로그인\"을 누릅니다.");
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("서버 주소:");
+                            copyable(ui, &sync.server_url);
                         });
-                    } else {
-                        ui.small("만든 코드의 시간이 지났습니다. 다시 \"휴대폰 연결하기\"를 누르세요.");
-                    }
+                        ui.small(
+                            "이름과 비밀번호는 이 PC에 로그인할 때 쓴 것과 같습니다. 로그인하면 휴대폰이 \
+                             계정의 파일과 API 키를 받아 옵니다.",
+                        );
+                    });
                 }
                 if !self.phone_message.is_empty() {
                     ui.colored_label(RED, &self.phone_message);
                 }
+                if sync.phones.is_empty() {
+                    return;
+                }
+                ui.label("예전 휴대폰 앱이 코드로 연결한 휴대폰(새 앱에서 로그인하면 끊어도 됩니다):");
                 for phone in &sync.phones {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(format!("{} — {}에 연결", phone.name, local(phone.paired_at)));
@@ -168,7 +133,7 @@ pub(super) fn sync_ui(ui: &mut egui::Ui, sync: Option<&agent_api::user_api::Sync
         ui.colored_label(
             YELLOW,
             format!(
-                "업데이트해야 다시 동기화하는 다른 PC: {device} (그 PC가 켜지면 저절로 업데이트합니다)"
+                "업데이트해야 다시 동기화하는 다른 기기: {device} (PC는 켜지면 저절로 업데이트하고, 휴대폰은 앱에서 \"새 버전 내려받기\"로 설치합니다)"
             ),
         );
     }
@@ -255,18 +220,6 @@ pub(super) fn device_label(sync: &agent_api::user_api::SyncStatus, id: &str) -> 
     } else {
         named
     }
-}
-
-/// Responsibility: Hold a code made for the phone app and what to type next to it.
-pub(super) struct PhoneCode {
-    code: String,
-    expires_at: DateTime<Utc>,
-    /// The sync server's address, typed into the app.
-    server: String,
-    /// Where the phone downloads the app.
-    app: String,
-    /// `app` as a QR code, made the first time it shows.
-    app_qr: Option<egui::TextureHandle>,
 }
 
 /// `text` as a QR code a phone camera reads (black on white, whatever the theme).

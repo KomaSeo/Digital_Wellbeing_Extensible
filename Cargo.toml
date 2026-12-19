@@ -8,6 +8,7 @@ members = [
     "crates/setting_edits",
     "crates/system_care",
     "crates/agent_api",
+    "crates/agent_runtime",
     "crates/list_based_rule",
     "crates/enforcer",
     "crates/ai_window_check",
@@ -18,6 +19,7 @@ members = [
     "apps/service",
     "apps/focus",
     "apps/mcp",
+    "apps/phone",
 ]
 
 [workspace.package]
@@ -49,6 +51,7 @@ browser_pages = { path = "crates/browser_pages" }
 setting_edits = { path = "crates/setting_edits" }
 system_care = { path = "crates/system_care" }
 agent_api = { path = "crates/agent_api" }
+agent_runtime = { path = "crates/agent_runtime" }
 ai_window_check = { path = "crates/ai_window_check" }
 machine = { path = "crates/machine" }
 task_planner = { path = "crates/task_planner" }

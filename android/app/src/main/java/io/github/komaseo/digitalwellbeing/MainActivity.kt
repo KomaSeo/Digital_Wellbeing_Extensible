@@ -3,9 +3,12 @@ package io.github.komaseo.digitalwellbeing
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
@@ -15,35 +18,51 @@ import org.json.JSONObject
 import java.util.concurrent.Executors
 
 /**
- * Responsibility: Show the to-do page (assets/phone.html) and carry its requests to the sync
- * server (the owner: "브라우저 말고 휴대폰 앱으로 만들자"). The page keeps its token and the
- * server address in this app's preferences through [Bridge]; nothing else is loaded.
+ * Responsibility: Show the phone's page (assets/phone.html: the Work and To-do tabs and the
+ * login) and carry its calls to the phone library ([Native]), which runs this phone's own agent
+ * (the owner: "핸드폰에서도 할일, 일하기 탭의 모든 기능을 사용할 수 있게"). Nothing else is loaded.
  */
 class MainActivity : Activity() {
     private lateinit var webView: WebView
     private val requests = Executors.newCachedThreadPool()
 
-    @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        webView = WebView(this)
-        webView.settings.javaScriptEnabled = true
-        webView.settings.allowFileAccess = false
-        webView.settings.allowContentAccess = false
-        // The page asks with confirm() before a phone disconnects.
-        webView.webChromeClient = WebChromeClient()
-        webView.webViewClient = object : WebViewClient() {
-            // The page never leaves itself.
-            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
-        }
-        webView.addJavascriptInterface(Bridge(), "DigitalWellbeing")
-        setContentView(webView)
-        webView.loadUrl("file:///android_asset/phone.html")
+        showPage()
         if (Build.VERSION.SDK_INT >= 33) {
             onBackInvokedDispatcher.registerOnBackInvokedCallback(
                 OnBackInvokedDispatcher.PRIORITY_DEFAULT,
             ) { goBack() }
         }
+    }
+
+    /** A new WebView with the page; also after the WebView's renderer died. */
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun showPage() {
+        webView = WebView(this)
+        webView.settings.javaScriptEnabled = true
+        webView.settings.allowFileAccess = false
+        webView.settings.allowContentAccess = false
+        // The page asks with confirm() before some actions.
+        webView.webChromeClient = WebChromeClient()
+        webView.webViewClient = object : WebViewClient() {
+            // The page never leaves itself.
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
+
+            // The renderer process died (low memory): start the page again instead of letting
+            // the whole app go down with it. The agent keeps running in this process.
+            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                if (view === webView) {
+                    (view.parent as? android.view.ViewGroup)?.removeView(view)
+                    view.destroy()
+                    if (!isDestroyed) showPage()
+                }
+                return true
+            }
+        }
+        webView.addJavascriptInterface(Bridge(), "DigitalWellbeing")
+        setContentView(webView)
+        webView.loadUrl("file:///android_asset/phone.html")
     }
 
     @Deprecated("Android 13 and newer use the back callback registered in onCreate")
@@ -82,44 +101,51 @@ class MainActivity : Activity() {
     inner class Bridge {
         private val preferences = getSharedPreferences("phone", Context.MODE_PRIVATE)
 
-        /** A stored value ("" when there is none): "token" or "server". */
+        /** A value the page keeps between starts ("" when there is none), e.g. the open tab. */
         @JavascriptInterface
         fun get(key: String): String = preferences.getString(key, "") ?: ""
 
-        /** Store a value; "" removes it. */
+        /** Keep a value; "" removes it. */
         @JavascriptInterface
         fun set(key: String, value: String) {
             preferences.edit().apply { if (value.isEmpty()) remove(key) else putString(key, value) }.apply()
         }
 
-        /** Store the server address the user typed; answers it as stored, or "" when it is not one. */
-        @JavascriptInterface
-        fun setServer(typed: String): String {
-            val address = PhoneServer.normalize(typed) ?: return ""
-            set("server", address)
-            return address
-        }
-
         @JavascriptInterface
         fun version(): String = packageManager.getPackageInfo(packageName, 0).versionName ?: ""
 
+        /** Open the newest app's download (only that address) in the phone's browser. */
+        @JavascriptInterface
+        fun openDownload() {
+            runOnUiThread {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(APP_DOWNLOAD)))
+            }
+        }
+
         /**
-         * Send `body` to the server on another thread; the answer comes back as
-         * `window.phoneReply(callId, status, text)` (status 0: the server was not reached).
+         * Call the phone library on another thread (it may wait for the AI); the answer comes back
+         * as `window.nativeReply(callId, text)` with `{"result": …}` or `{"error": "…"}`.
          */
         @JavascriptInterface
-        fun post(callId: String, body: String) {
-            val server = get("server")
+        fun call(callId: String, method: String, params: String) {
             requests.execute {
-                val reply = if (server.isEmpty()) {
-                    PhoneServer.Reply(0, "no server address")
-                } else {
-                    PhoneServer.post(server, body)
+                val problem = PhoneApplication.startProblem
+                val reply = try {
+                    if (problem.isNotEmpty()) {
+                        JSONObject().put("error", "앱의 라이브러리가 시작하지 못했습니다: $problem").toString()
+                    } else {
+                        Native.call(method, params)
+                    }
+                } catch (error: Throwable) {
+                    JSONObject().put("error", error.toString()).toString()
                 }
-                val script = "window.phoneReply(${JSONObject.quote(callId)}, ${reply.status}, " +
-                    "${JSONObject.quote(reply.body)})"
+                val script = "window.nativeReply(${JSONObject.quote(callId)}, ${JSONObject.quote(reply)})"
                 runOnUiThread { if (!isDestroyed) webView.evaluateJavascript(script, null) }
             }
         }
     }
 }
+
+/** Where the newest phone app is (the same address the PC's Focus app shows as a QR code). */
+const val APP_DOWNLOAD =
+    "https://github.com/KomaSeo/Digital_Wellbeing_Extensible/releases/download/phone-latest/DigitalWellbeing-Phone.apk"

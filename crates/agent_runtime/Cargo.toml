@@ -1,0 +1,20 @@
+[package]
+name = "agent_runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+agent_api = { workspace = true }
+ai_client = { workspace = true }
+ai_window_check = { workspace = true }
+app_identity = { workspace = true }
+enforcer = { workspace = true }
+list_based_rule = { workspace = true }
+machine = { workspace = true }
+task_planner = { workspace = true }
+sync = { workspace = true }
+anyhow = { workspace = true }
+chrono = { workspace = true }
+tracing = { workspace = true }

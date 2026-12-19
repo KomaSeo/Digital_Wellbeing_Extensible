@@ -24,7 +24,7 @@ Digital Wellbeing은 한 사람이 정한 할 일에 집중하도록 돕는 Wind
 - 비상 사용은 AI의 검사가 쉬는 시간입니다. 사용자가 하루 예산, 주 예산, 정해진 시간대 가운데 하나로 정하고, 엄격 모드에서도 AI의 허락 없이 씁니다.
 - 시뮬레이션 돌려보기로 생활 규칙을 적용하기 전에 가상의 하루에서 시험할 수 있습니다. 사용자가 일어난 일(일찍 끝냄, 오래 걸림, 일을 안 함, 감을 못 잡음)을 정하면 AI가 실제처럼 답하고, 고치는 중인 규칙과 지금 규칙이 나란히 돕니다.
 - Claude Desktop으로, 말로 이 프로그램을 쓸 수 있습니다.
-- 안드로이드 휴대폰 앱("DW 할 일")에서 할 일 목록을 보고, 할 일과 약속을 추가하거나 고칠 수 있습니다. 앱은 동기화 서버와 통신하고, 켜져 있는 PC가 변경을 심사합니다.
+- 안드로이드 휴대폰 앱("Digital Wellbeing")은 같은 계정으로 로그인해 기기 하나가 됩니다. 일하기 탭과 할 일 탭의 기능(할 일 받기, 보고, 일시 정지, 목록 고치기, 약속)을 모두 쓰고, 플래너와 AI 호출을 휴대폰이 직접 하므로 PC가 모두 꺼져 있어도 됩니다.
 - 엄격 모드를 켠 뒤에는 API 키를 망가뜨리거나, 할 일을 받지 않거나, 시간대를 바꾸는 식으로 규칙을 피할 수 없게 막습니다.
 
 ## 3. 설치하기
@@ -59,6 +59,7 @@ Digital Wellbeing은 한 사람이 정한 할 일에 집중하도록 돕는 Wind
 | `apps/service` | `digital-wellbeing-service.exe`. 설치와 제거, Windows 서비스, 계정마다의 agent |
 | `apps/focus` | `digital-wellbeing-focus.exe`. 사용자가 보는 Focus 앱(egui) |
 | `apps/mcp` | `digital-wellbeing-mcp.exe`. Claude Desktop이 쓰는 MCP 서버 |
+| `apps/phone` | 휴대폰 앱의 네이티브 라이브러리(`libdigital_wellbeing_phone.so`). 휴대폰 자신의 agent와 동기화이고, `android/`의 안드로이드 앱이 부릅니다 |
 | `crates/enforcer` | 프로세스를 살펴보고, 규칙이 막으라는 프로그램과 그 도우미를 끕니다 |
 | `crates/list_based_rule` | 항상 막을 프로그램(블랙리스트와 화이트리스트) |
 | `crates/ai_window_check` | AI 창 검사, 차단, 접근 허용 |
@@ -71,6 +72,7 @@ Digital Wellbeing은 한 사람이 정한 할 일에 집중하도록 돕는 Wind
 | `crates/app_identity` | 이 앱의 실행 파일 이름 |
 | `crates/setting_edits` | 설정 파일의 변경을 설정 하나하나로 나누고 적용하는 코드, 규칙이 자기 설정 파일을 설명하는 틀(`SettingsFile`) |
 | `crates/browser_pages` | 브라우저 이름, 탭 제목에서 페이지·사이트 읽기, YouTube 채널, 검색어 |
+| `crates/agent_runtime` | 기기 하나의 agent(규칙, 창 검사, 플래너, 사용자 API)를 시작하는 것과 그 기기의 동기화 한 번. PC의 서비스와 휴대폰 앱이 함께 씁니다 |
 | `crates/sync` | 여러 기기 동기화의 서버와 클라이언트, 암호화, 병합, 로그인 목록 |
 | `installer/` | Inno Setup 설치 스크립트, 릴리스 버전과 릴리스 노트 |
 | `.github/workflows/` | `ci.yml`(리눅스와 Windows의 테스트, 실제 설치 시험), `release.yml`(배포) |

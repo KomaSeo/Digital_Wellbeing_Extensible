@@ -109,7 +109,7 @@ GitHub Actions는 모든 push마다 다음 작업들을 돌립니다.
 | 작업 | 하는 일 |
 |---|---|
 | **linux** (ubuntu-latest) | Xvfb를 설치하고 `xvfb-run -a cargo test --workspace`를 실행합니다. 위의 X11 테스트와 끝에서 끝까지 테스트가 여기서 돕니다. |
-| **android** (ubuntu-latest) | 휴대폰 앱(`android/`, [`sync.md`](sync.md) 11장)을 빌드하고, 단위 테스트(사용자가 적은 서버 주소 읽기, 서버로 요청을 보내고 답 받기)와 Android lint를 실행합니다(`./gradlew assembleDebug testDebugUnitTest lintDebug`). 개발자 PC에서는 JDK 17 이상과 Android SDK(환경 변수 `ANDROID_HOME`)가 있으면 `android` 폴더에서 같은 명령을 실행합니다. |
+| **android** (ubuntu-latest) | 휴대폰 라이브러리(`apps/phone`)를 휴대폰용(aarch64-linux-android)으로 빌드하고(`scripts/build_phone_library.sh`), 휴대폰 앱(`android/`, [`sync.md`](sync.md) 11장)을 빌드하고, 단위 테스트(휴대폰 이름 만들기)와 Android lint를 실행합니다(`./gradlew assembleDebug testDebugUnitTest lintDebug`). 개발자 PC에서는 Rust, 안드로이드 NDK(환경 변수 `ANDROID_NDK_HOME`), JDK 17 이상, Android SDK(환경 변수 `ANDROID_HOME`)가 있으면 같은 스크립트와 명령을 실행합니다. 휴대폰 라이브러리 자체의 테스트(`a_phone_logs_in_syncs_and_runs_its_own_agent`: 이 PC에서 띄운 동기화 서버에 회원가입하고, 동기화하고, 휴대폰의 agent로 할 일을 추가해 서버까지 가는지)는 linux 작업의 `cargo test`에서 돕니다. |
 | **windows** (windows-latest) | release 설정으로 테스트하고 빌드한 뒤, 실제로 서비스를 설치·업데이트하고, 서비스가 띄운 agent를 사용자 API로 시험하고, 서비스를 제거합니다. |
 
 windows 작업의 설치 시험은 다음을 확인합니다.

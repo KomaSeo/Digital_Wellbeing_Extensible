@@ -1,0 +1,26 @@
+[package]
+name = "digital_wellbeing_phone"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+# The phone app's native library (`libdigital_wellbeing_phone.so`, loaded by the Android app)
+# and a normal library for the tests on a PC.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+agent_runtime = { workspace = true }
+agent_api = { workspace = true }
+ai_window_check = { workspace = true }
+machine = { workspace = true }
+sync = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"

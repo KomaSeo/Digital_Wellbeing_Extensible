@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>할 일</title>
+<title>Digital Wellbeing</title>
 <style>
   :root {
     color-scheme: light dark;
@@ -62,7 +62,6 @@
   .hint { color: var(--weak); font-size: 13px; margin: 4px 0 0; }
   .chip-button { font-size: 14px; padding: 5px 10px; }
   #after select { margin-top: 8px; }
-  .pair #code { font-size: 22px; letter-spacing: 3px; text-transform: uppercase; text-align: center; }
   .inline { display: flex; gap: 8px; }
   .inline > * { flex: 1; min-width: 0; }
   .chip { display: inline-block; font-size: 12px; border-radius: 999px; padding: 1px 8px; border: 1px solid var(--line); margin-left: 6px; white-space: nowrap; }
@@ -73,30 +72,82 @@
   .hidden { display: none; }
   .footer { margin-top: 28px; text-align: center; }
   .footer button { font-size: 14px; color: var(--weak); }
+  nav.tabs { display: flex; gap: 6px; position: sticky; top: 0; z-index: 5; background: var(--background); padding: 8px 0; }
+  nav.tabs button { flex: 1; padding: 8px 0; }
+  nav.tabs button.on { background: var(--accent); color: var(--accent-text); border-color: var(--accent); font-weight: 600; }
+  .task { padding: 12px; }
+  .task .path { color: var(--accent); font-size: 13px; }
+  .task .what { font-size: 18px; font-weight: 600; margin: 2px 0 4px; }
+  .bar { height: 26px; border-radius: 13px; background: var(--line); position: relative; overflow: hidden; margin: 10px 0 4px; }
+  .bar > div { position: absolute; inset: 0 auto 0 0; background: var(--accent); }
+  .bar > span { position: absolute; inset: 0; display: flex; align-items: center; padding: 0 12px; font-size: 14px; color: var(--text); }
+  .bar.done > div { background: var(--red); }
+  .tone-red { color: var(--red); }
+  .tone-yellow { color: var(--yellow); }
+  .tone-green { color: var(--green); }
+  .choices label { display: flex; align-items: center; gap: 8px; margin: 6px 0; color: var(--text); font-size: 15px; }
+  .choices input { width: auto; }
+  .step { display: flex; align-items: center; gap: 6px; padding: 4px 0; }
+  .step input[type=checkbox] { width: auto; }
+  .step input.minutes { width: 64px; flex: none; }
+  .step .text { flex: 1; }
+  .step .text.done { text-decoration: line-through; color: var(--weak); }
+  .waiting-mark { color: var(--yellow); font-size: 13px; }
+  .ready-mark { color: var(--green); font-size: 13px; }
+  .group-row { font-weight: 700; display: flex; align-items: center; gap: 6px; cursor: pointer; }
+  .spinner { display: inline-block; width: 14px; height: 14px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin 0.8s linear infinite; vertical-align: -2px; margin-right: 6px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .weekdays { display: flex; gap: 4px; flex-wrap: wrap; }
+  .weekdays label { margin: 0; display: flex; align-items: center; gap: 2px; color: var(--text); }
+  .weekdays input { width: auto; }
+  .part { border-left: 3px solid var(--accent); padding-left: 8px; margin: 8px 0; }
+  .cut { width: 100%; font-size: 13px; padding: 4px; margin: 2px 0; color: var(--weak); border-style: dashed; }
+  .cut.on { color: var(--accent); border-color: var(--accent); border-style: solid; font-weight: 600; }
 </style>
 </head>
 <body>
 <header>
-  <h1 id="heading">할 일</h1>
+  <h1 id="heading">Digital Wellbeing</h1>
   <span class="weak" id="state"></span>
 </header>
 <main id="main"></main>
 <script>
 "use strict";
-// The to-do page of the Digital Wellbeing phone app. It reads the to-do list from the sync server
-// and sends changes; a PC reviews each change with the AI (in strict mode) and applies it.
-// The app (MainActivity.kt) gives it `DigitalWellbeing`: the stored token and server address, and
-// the requests to the server, whose answers come back through window.phoneReply.
+// The Digital Wellbeing phone app's page. The phone runs its own agent (the phone library,
+// `apps/phone`): the same planner, AI and sync as a PC's. This page is the phone's Work and
+// To-do tabs; it calls the agent's user API (the methods the PC's Focus app sends) and the
+// phone's own `phone_…` methods through the app (MainActivity.kt), whose answers come back
+// through window.nativeReply.
 const app = window.DigitalWellbeing;
 const main = document.getElementById("main");
 const stateLine = document.getElementById("state");
-let data = null;
-let view = { screen: "list", open: null, form: null };
-let message = null;
-let pollTimer = null;
 
-function storedToken() { return app.get("token"); }
-function storeToken(token) { app.set("token", token || ""); }
+// What the phone knows: its login (phone_state) and the agent's status.
+let phone = null;
+let status = null;
+// The screen: the tab, the opened to-do, the open form, and what the user typed.
+let ui = {
+  tab: app.get("tab") || "work",
+  open: null,
+  closedGroups: new Set(),
+  form: null,
+  situation: null,
+  choice: null,
+  reason: "",
+  extendMinutes: 30,
+  missCause: null,
+  moreMinutes: 0,
+  lookInto: true,
+  lookIntoMinutes: 30,
+  newEstimate: 0,
+  notesDraft: null,
+  split: null,
+  login: { server: app.get("server"), name: "", password: "", signup: false },
+};
+// A call that waits for the AI: its words, shown with a spinner.
+let pending = null;
+let message = null;
+let lastShown = "";
 
 // Build an element: el("div", { class: "row", onclick }, [children or text]).
 function el(tag, attributes, children) {
@@ -105,6 +156,8 @@ function el(tag, attributes, children) {
     if (value === undefined || value === null || value === false) continue;
     if (name.startsWith("on")) element.addEventListener(name.slice(2), value);
     else if (name === "text") element.textContent = value;
+    else if (name === "value") element.value = value;
+    else if (name === "checked") element.checked = !!value;
     else element.setAttribute(name, value === true ? "" : value);
   }
   for (const child of [].concat(children || [])) {
@@ -113,483 +166,1087 @@ function el(tag, attributes, children) {
   }
   return element;
 }
+// An input bound to `target[key]`: what is typed stays there across redraws.
+function bound(tag, target, key, attributes) {
+  const element = el(tag, Object.assign({}, attributes || {}));
+  if (element.type === "checkbox") {
+    element.checked = !!target[key];
+    element.addEventListener("change", () => { target[key] = element.checked; render(); });
+  } else {
+    element.value = target[key] === undefined || target[key] === null ? "" : target[key];
+    element.addEventListener("input", () => { target[key] = element.value; });
+  }
+  return element;
+}
 
-// Requests on their way to the server, by call number.
+// Calls to the phone library, by call number.
 const calls = new Map();
 let lastCall = 0;
-window.phoneReply = (callId, status, text) => {
+window.nativeReply = (callId, text) => {
   const call = calls.get(callId);
   calls.delete(callId);
   if (!call) return;
-  if (status === 0) { call.reject(new Error(text)); return; }
-  try { call.resolve(JSON.parse(text)); } catch (error) { call.reject(error); }
+  try {
+    const answer = JSON.parse(text);
+    if (answer.error !== undefined) call.reject(new Error(answer.error));
+    else call.resolve(answer.result);
+  } catch (error) { call.reject(error); }
 };
-function api(body) {
+function api(method, params) {
   return new Promise((resolve, reject) => {
     const callId = String(++lastCall);
     calls.set(callId, { resolve, reject });
-    app.post(callId, JSON.stringify(body));
+    app.call(callId, method, JSON.stringify(params || {}));
   });
 }
+// A call the user made: a spinner with `words` while it runs, the status it answers, or its
+// error on top of the page.
+async function act(method, params, words) {
+  if (pending) return null;
+  pending = words || "보내는 중…";
+  message = null;
+  render();
+  try {
+    const result = await api(method, params);
+    if (result && result.planner !== undefined) status = result;
+    return result;
+  } catch (error) {
+    message = { tone: "error", text: error.message };
+    return null;
+  } finally {
+    pending = null;
+    render();
+  }
+}
 
+function two(number) { return String(number).padStart(2, "0"); }
+function clock(value) { const date = new Date(value); return two(date.getHours()) + ":" + two(date.getMinutes()); }
+const WEEKDAYS = ["일", "월", "화", "수", "목", "금", "토"];
+function dayText(value) {
+  const date = new Date(value);
+  return two(date.getMonth() + 1) + "-" + two(date.getDate()) + " (" + WEEKDAYS[date.getDay()] + ")";
+}
+function dateInput(date) { return date.getFullYear() + "-" + two(date.getMonth() + 1) + "-" + two(date.getDate()); }
 function minutesText(minutes) {
+  minutes = Math.max(0, Math.round(minutes));
   const hours = Math.floor(minutes / 60), rest = minutes % 60;
   if (hours === 0) return rest + "분";
   return rest === 0 ? hours + "시간" : hours + "시간 " + rest + "분";
 }
-function two(number) { return String(number).padStart(2, "0"); }
-function clock(date) { return two(date.getHours()) + ":" + two(date.getMinutes()); }
-function dayText(date) {
-  const weekdays = ["일", "월", "화", "수", "목", "금", "토"];
-  return two(date.getMonth() + 1) + "-" + two(date.getDate()) + " (" + weekdays[date.getDay()] + ")";
-}
-function todayText() {
-  const now = new Date();
-  return now.getFullYear() + "-" + two(now.getMonth() + 1) + "-" + two(now.getDate());
-}
+function notice(text, tone) { return el("div", { class: "notice " + (tone || ""), text }); }
+function spinnerLine(words) { return el("p", { class: "weak" }, [el("span", { class: "spinner" }), words]); }
+function idle() { return !pending; }
 
-function todos() { return (data && data.list && data.list.todos) || []; }
-// "묶음 › 묶음 › 제목": where a to-do sits, as the PC's to-do tab names it.
-function placeName(todo) {
-  const names = [todo.title];
-  const seen = new Set([todo.id]);
-  let parent = todo.parent;
+// --- the to-do list's shape ------------------------------------------------------------------
+function planner() { return (status && status.planner) || null; }
+function todos() { return (planner() && planner().open_todos) || []; }
+function todoById(todoId) { return todos().find((todo) => todo.id === todoId) || null; }
+function childrenOf(parentId) {
+  const ids = new Set(todos().map((todo) => todo.id));
+  return todos()
+    .filter((todo) => (parentId === null ? !todo.parent || !ids.has(todo.parent) : todo.parent === parentId))
+    .sort((first, second) => (first.rank || 0) - (second.rank || 0));
+}
+// "묶음 › 묶음": the groups a to-do sits in.
+function pathOf(todoId) {
+  const names = [];
+  const seen = new Set([todoId]);
+  let current = todoById(todoId);
+  let parent = current ? current.parent : null;
   while (parent && !seen.has(parent)) {
     seen.add(parent);
-    const group = todos().find((item) => item.id === parent);
+    const group = todoById(parent);
     if (!group) break;
     names.unshift(group.title);
     parent = group.parent;
   }
   return names.join(" › ");
 }
+function placeName(todo) { const path = pathOf(todo.id); return path ? path + " › " + todo.title : todo.title; }
 // The groups `groupId` sits in, and itself.
 function groupAndAbove(groupId) {
   const ids = [];
   let current = groupId;
   while (current && !ids.includes(current)) {
     ids.push(current);
-    const group = todos().find((item) => item.id === current);
+    const group = todoById(current);
     current = group ? group.parent : null;
   }
   return ids;
 }
-function todoTitle(todoId) {
-  const found = todos().find((todo) => todo.id === todoId);
-  return found ? found.title : "(목록에 없는 할 일)";
-}
-
-async function load() {
-  const token = storedToken();
-  if (!token) { data = null; render(); return; }
-  try {
-    const answer = await api({ action: "list", token });
-    if (answer.unpaired) { storeToken(""); data = null; message = { tone: "error", text: answer.error }; }
-    else if (answer.error) { message = { tone: "error", text: answer.error }; }
-    else {
-      data = answer;
-      // "보냈습니다" goes once every request has its outcome (the outcomes show instead).
-      if (message && message.tone === "" && data.requests.every((request) => request.status === "done")) message = null;
-    }
-  } catch (error) {
-    message = { tone: "error", text: "서버에 닿지 않습니다. 인터넷 연결을 확인하세요." };
+// Whether `todoId` may be given now: what it and its groups wait for is done (`without`: as if
+// that to-do were done too).
+function isReady(todoId, without) {
+  const open = (id) => {
+    if (id === without) return false;
+    const item = todoById(id);
+    if (!item) return false;
+    if (!item.group) return true;
+    return todos().some((child) => child.parent === id && open(child.id));
+  };
+  for (const id of groupAndAbove(todoId)) {
+    const item = todoById(id);
+    if (item && (item.after || []).some(open)) return false;
   }
-  render();
-  schedulePoll();
+  return true;
+}
+// The to-dos that can be given once `todoId` is done (and not before).
+function unlockedBy(todoId) {
+  return todos().filter((todo) => !todo.group && todo.id !== todoId && !isReady(todo.id) && isReady(todo.id, todoId))
+    .map(placeName);
+}
+// How a to-do stands against its estimate (task_planner::time::todo_time).
+function todoTime(todo) {
+  const spent = (planner().minutes_this_round || {})[todo.id] || 0;
+  const notes = (planner().task_notes || {})[todo.id];
+  const stepsLeft = notes ? notes.steps.filter((step) => !step.done) : [];
+  const withoutMinutes = stepsLeft.filter((step) => step.minutes === null || step.minutes === undefined).length;
+  const estimate = todo.estimate_minutes;
+  const overBy = estimate && spent > estimate ? spent - estimate : null;
+  const fromSteps = stepsLeft.length > 0 && withoutMinutes === 0;
+  const remaining = fromSteps
+    ? stepsLeft.reduce((sum, step) => sum + (step.minutes || 0), 0)
+    : (estimate ? Math.max(0, estimate - spent) : null);
+  return { spent, estimate, remaining, fromSteps, overBy };
+}
+function usageRulesText(ids) {
+  const rules = (planner() && planner().usage_rules) || [];
+  return ids.map((id) => {
+    const rule = rules.find((item) => item.id === id);
+    return rule ? rule.when + " → " + rule.what : id;
+  }).join(", ");
+}
+function protectedNow() { return !!(status && status.settings_protected); }
+// Whether the AI reviews this kind of to-do change now: in strict mode, where the owner turned
+// it on (settings tab of a PC).
+function reviewed(kind) {
+  const reviews = (planner() && planner().todo_reviews) || {};
+  return protectedNow() && !!reviews[kind];
 }
 
+// --- loading and redrawing -------------------------------------------------------------------
+async function load() {
+  try {
+    phone = await api("phone_state");
+    if (phone.agent_running) status = await api("status");
+  } catch (error) {
+    message = { tone: "error", text: error.message };
+  }
+  // A redraw while typing would take the cursor away; it waits for the next one.
+  const typing = document.activeElement && ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName);
+  const shown = JSON.stringify([phone, status]);
+  if (!typing && shown !== lastShown) render();
+}
+let pollTimer = null;
 function schedulePoll() {
   clearTimeout(pollTimer);
-  if (!storedToken()) return;
-  const waiting = data && data.requests.some((request) => request.status !== "done");
-  pollTimer = setTimeout(load, waiting ? 4000 : 30000);
+  pollTimer = setTimeout(async () => { await load(); schedulePoll(); }, 3000);
 }
-
 // The app calls these when it comes back to the screen and when the back button is pressed.
-window.phoneResume = () => { if (storedToken()) load(); };
+window.phoneResume = () => { load(); schedulePoll(); };
 window.phoneBack = () => {
-  if (view.screen === "form") { closeForm(); return true; }
-  if (view.open) { view.open = null; render(); return true; }
+  if (ui.split) { ui.split = null; render(); return true; }
+  if (ui.form) { ui.form = null; render(); return true; }
+  if (ui.open) { ui.open = null; render(); return true; }
+  if (ui.tab !== "work") { setTab("work"); return true; }
   return false;
 };
+function setTab(tab) { ui.tab = tab; app.set("tab", tab); ui.form = null; ui.split = null; message = null; render(); window.scrollTo(0, 0); }
 
 function render() {
+  lastShown = JSON.stringify([phone, status]);
   main.replaceChildren();
-  if (message) main.append(el("div", { class: "notice " + message.tone, text: message.text }));
-  if (!storedToken()) { renderPair(); stateLine.textContent = ""; return; }
-  if (!data) { main.append(el("p", { class: "weak", text: "불러오는 중…" })); return; }
-  stateLine.textContent = data.pc_ready ? "PC 켜짐" : "켜진 PC 없음";
-  if (view.screen === "form") { renderForm(); return; }
-  renderList();
-}
-
-function renderPair() {
-  const server = el("input", { id: "server", autocomplete: "off", autocapitalize: "none", inputmode: "url", placeholder: "3.35.0.1:47820", value: app.get("server") });
-  const code = el("input", { id: "code", autocomplete: "off", autocapitalize: "characters", placeholder: "ABCD-EFGH", maxlength: "9" });
-  const name = el("input", { id: "name", value: "휴대폰", maxlength: "40" });
-  const button = el("button", { class: "primary", text: "연결하기" });
-  button.addEventListener("click", async () => {
-    const typed = { server: server.value, code: code.value, name: name.value };
-    if (!app.setServer(typed.server)) {
-      message = { tone: "error", text: "서버 주소를 PC에 나온 그대로 적으세요. 예: 3.35.0.1:47820" };
-    } else {
-      button.disabled = true;
-      try {
-        const answer = await api({ action: "pair", code: typed.code, name: typed.name });
-        if (answer.error) { message = { tone: "error", text: answer.error }; }
-        else { storeToken(answer.token); message = null; await load(); return; }
-      } catch (error) {
-        message = { tone: "error", text: "서버에 닿지 않습니다. 서버 주소와 인터넷 연결을 확인하세요." };
-      }
-    }
-    render();
-    // The new fields keep what the user typed.
-    for (const [id, typedValue] of Object.entries(typed)) document.getElementById(id).value = typedValue;
-  });
-  main.append(el("div", { class: "pair" }, [
-    el("p", { text: "이 휴대폰을 연결합니다. PC의 Focus 앱에서 설정 탭 → 기기 동기화 → 휴대폰 → \"휴대폰 연결하기\"를 누르면 서버 주소와 코드가 나옵니다. 코드는 10분 동안 한 번만 쓸 수 있습니다." }),
-    el("label", { for: "server", text: "서버 주소" }), server,
-    el("label", { for: "code", text: "코드" }), code,
-    el("label", { for: "name", text: "이 휴대폰의 이름" }), name,
-    el("div", { class: "actions" }, button),
-    el("p", { class: "weak", text: "연결한 휴대폰은 할 일 목록을 보고, 할 일을 추가하거나 고치거나 지우고, 약속을 추가할 수 있습니다. 설정은 바꿀 수 없습니다." }),
-    el("p", { class: "weak", text: "휴대폰과 서버 사이는 암호화하지 않습니다(HTTP). 공용 와이파이에서는 같은 와이파이의 다른 사람이 할 일 목록을 엿볼 수 있습니다." }),
+  if (!phone) {
+    main.append(message ? notice(message.text, message.tone) : el("p", { class: "weak", text: "여는 중…" }));
+    return;
+  }
+  if (!phone.logged_in) { stateLine.textContent = ""; renderLogin(); return; }
+  stateLine.textContent = phone.account ? phone.account + " · " + (phone.device || "") : "";
+  if (!phone.agent_running || !status) { renderStarting(); return; }
+  main.append(el("nav", { class: "tabs" }, [
+    el("button", { class: ui.tab === "work" ? "on" : "", text: "일하기", onclick: () => setTab("work") }),
+    el("button", { class: ui.tab === "todo" ? "on" : "", text: "할 일", onclick: () => setTab("todo") }),
   ]));
+  renderHeader();
+  if (message) main.append(notice(message.text, message.tone));
+  if (pending) main.append(spinnerLine(pending));
+  if (ui.split) renderSplit();
+  else if (ui.form) renderForm();
+  else if (ui.tab === "work") renderWork();
+  else renderTodoTab();
+  renderFooter();
 }
 
-function changeSummary(change) {
-  switch (change.kind) {
-    case "add": return "할 일 추가: " + ((change.todo && change.todo.title) || "");
-    case "edit": return "고치기: " + todoTitle(change.todo_id);
-    case "remove": return "지우기: " + todoTitle(change.todo_id);
-    case "add_appointment": {
-      const appointment = change.appointment || {};
-      const start = new Date(appointment.start), end = new Date(appointment.end);
-      return "약속 추가: " + (appointment.title || "") + " (" + dayText(start) + " " + clock(start) + "–" + clock(end) + ")";
-    }
-    default: return change.kind;
+// What both tabs show first: the lock, a question waiting on a PC, a sync problem.
+function renderHeader() {
+  const lockdown = status.lockdown;
+  if (lockdown) {
+    const words = {
+      no_task: "할 일을 받기 전까지 모든 앱이 잠겨 있습니다. 아래에서 \"할 일 받기\"를 누르세요.",
+      report_due: "할 일의 시간이 끝났습니다. 일하기 탭의 \"변경 요청\"에서 보고하세요.",
+      paused: "일시 정지 중이라 모든 앱이 잠겨 있습니다. 다시 시작하면 풀립니다.",
+      offline: "인터넷에 연결되지 않아 모든 앱이 잠겨 있습니다.",
+      login_required: "로그인해야 합니다.",
+    };
+    const cause = lockdown.cause && (lockdown.cause.kind || lockdown.cause);
+    main.append(notice(lockdown.reason || words[cause] || "모든 앱과 웹사이트가 잠겨 있습니다.", "error"));
+  }
+  if (status.settings_questions_due > 0) {
+    main.append(notice("예약된 업데이트가 답을 기다립니다. PC의 Focus 앱 설정 탭에서 답하세요.", "warning"));
+  }
+  if (phone.behind) {
+    main.append(el("div", { class: "notice error" }, [
+      "다른 기기가 새 버전이라 이 휴대폰은 동기화를 멈췄습니다. 새 앱을 내려받아 설치하면 다시 동기화합니다(지우지 않고 그 위에 설치합니다).",
+      el("div", { class: "buttons" }, el("button", { class: "primary", text: "새 버전 내려받기", onclick: () => app.openDownload() })),
+    ]));
+  } else if (phone.last_sync && phone.last_sync.error) {
+    main.append(notice("동기화하지 못했습니다: " + phone.last_sync.error, "warning"));
   }
 }
 
-function renderList() {
-  main.append(el("div", { class: "actions" }, [
-    el("button", { class: "primary", text: "+ 할 일", onclick: () => openForm({ kind: "add" }) }),
-    el("button", { text: "+ 약속", onclick: () => openForm({ kind: "add_appointment" }) }),
-  ]));
-  if (!data.pc_ready) {
-    main.append(el("div", { class: "notice warning", text: "지금 켜진 PC가 없습니다. 보낸 요청은 PC가 켜지면 처리됩니다." }));
-  }
-  if (data.strict) {
-    main.append(el("p", { class: "weak", text: "엄격 모드입니다. 보낸 변경은 PC가 AI에게 물어, 승인되면 적용됩니다." }));
-  }
-  renderRequests();
-  renderTodos();
-  renderAppointments();
+function renderFooter() {
+  const sync = phone.last_sync || {};
   main.append(el("div", { class: "footer" }, [
-    el("button", {
-      text: "이 휴대폰의 연결 끊기",
-      onclick: () => {
-        if (!confirm("이 휴대폰의 연결을 끊을까요? 다시 쓰려면 PC에서 새 코드를 만들어야 합니다.")) return;
-        storeToken(""); data = null; message = null; render();
-      },
-    }),
-    el("p", { class: "weak", text: "서버 " + app.get("server") + " · 앱 " + app.version() }),
+    el("p", { class: "weak", text:
+      (sync.at ? "마지막 동기화 " + clock(sync.at) : "아직 동기화하지 않았습니다") +
+      " · 서버 " + (phone.server || "") + " · 앱 " + app.version() }),
+    el("button", { text: "지금 동기화", onclick: async () => { await act("phone_sync_now", {}, "동기화하는 중…").then((state) => { if (state) phone = state; }); load(); } }),
   ]));
 }
 
-function renderRequests() {
-  const recent = data.requests.filter((request) =>
-    request.status !== "done" || Date.now() - new Date(request.outcome.at).getTime() < 24 * 3600 * 1000);
-  if (recent.length === 0) return;
-  main.append(el("h2", { text: "보낸 요청" }));
-  const card = el("div", { class: "card" });
-  for (const request of recent) {
-    let chip;
-    if (request.status === "done") {
-      chip = request.outcome.approved
-        ? el("span", { class: "chip done", text: "적용됨" })
-        : el("span", { class: "chip refused", text: "적용되지 않음" });
-    } else if (request.status === "handling") {
-      chip = el("span", { class: "chip waiting", text: "PC가 처리하는 중" });
-    } else {
-      chip = el("span", { class: "chip waiting", text: "PC를 기다리는 중" });
+// --- logging in ------------------------------------------------------------------------------
+function renderLogin() {
+  const form = ui.login;
+  if (message) main.append(notice(message.text, message.tone));
+  if (pending) main.append(spinnerLine(pending));
+  const button = el("button", { class: "primary", text: form.signup ? "회원가입" : "로그인", disabled: !idle() });
+  button.addEventListener("click", async () => {
+    app.set("server", form.server.trim());
+    const result = await act("phone_login", {
+      server: form.server, name: form.name, password: form.password, signup: form.signup,
+    }, "로그인하고 동기화하는 중…");
+    if (result) { form.password = ""; await load(); render(); }
+  });
+  main.append(el("div", { class: "card", style: "padding: 4px 12px 12px" }, [
+    el("p", { text: "PC와 같은 계정으로 로그인하면 이 휴대폰이 기기 하나가 됩니다. 할 일 목록, 지금 할 일, 설정을 PC와 함께 쓰고, PC가 꺼져 있어도 이 휴대폰에서 할 일을 받고 보고할 수 있습니다." }),
+    el("label", { for: "server", text: "서버 주소" }),
+    bound("input", form, "server", { id: "server", autocomplete: "off", autocapitalize: "none", inputmode: "url", placeholder: "3.35.0.1" }),
+    el("label", { for: "name", text: "이름" }),
+    bound("input", form, "name", { id: "name", autocomplete: "username", autocapitalize: "none" }),
+    el("label", { for: "password", text: "비밀번호" }),
+    bound("input", form, "password", { id: "password", type: "password", autocomplete: "current-password" }),
+    el("label", { class: "check" }, [bound("input", form, "signup", { type: "checkbox" }), " 서버에 계정이 아직 없습니다(첫 계정 만들기)"]),
+    el("div", { class: "actions" }, button),
+    el("p", { class: "weak", text: "서버 주소, 이름, 비밀번호는 PC의 Focus 앱에서 로그인할 때 쓴 것과 같습니다. 비밀번호는 서버에 보내지 않습니다(OPAQUE)." }),
+  ]));
+}
+
+function renderStarting() {
+  if (message) main.append(notice(message.text, message.tone));
+  const sync = phone.last_sync || {};
+  main.append(spinnerLine("계정의 파일을 받는 중입니다. 첫 동기화가 끝나면 시작합니다."));
+  if (sync.error) main.append(notice("동기화하지 못했습니다: " + sync.error, "warning"));
+  main.append(el("div", { class: "actions" }, el("button", { text: "다시 동기화", onclick: async () => { const state = await act("phone_sync_now", {}, "동기화하는 중…"); if (state) phone = state; load(); } })));
+}
+
+// --- the Work tab (일하기) --------------------------------------------------------------------
+const WAITING_TEXT = "지금 할 일이 없습니다. 준비되면 \"할 일 받기\"를 누르세요. AI가 그때 할 일을 고르고, 그때부터 시간이 갑니다.";
+const CHOICES = [
+  ["done", "끝냈다"],
+  ["already_done", "이미 처리했어요"],
+  ["changed", "일이 변경되었어요"],
+  ["extend", "연장하기"],
+  ["not_finished", "다 못 했다"],
+  ["repick", "다른 일 받기"],
+  ["end", "AI 검사 멈추기"],
+];
+// How the reason starts for each kind of request (the PC's Focus app's words).
+const REASON_START = {
+  done: "끝낸 것: ", already_done: "이미 한 때와 곳: ", changed: "바뀐 것: ", extend: "더 필요한 까닭: ",
+  not_finished: "한 데까지: ", repick: "다른 일을 받으려는 까닭: ", end: "AI 검사를 멈추려는 까닭: ",
+};
+
+function renderWork() {
+  const plan = planner();
+  if (plan) renderCheat(plan);
+  if (plan && plan.extension_offer) renderExtensionOffer(plan.extension_offer);
+  if (!plan || (!plan.active && !plan.assignment)) {
+    main.append(el("p", { text: "할 일 목록이 비어 있습니다. 할 일 탭의 \"+ 할 일\"로 할 일을 넣으세요. 쉬기와 놀기도 할 일로 넣을 수 있습니다. 할 일이 생기면 AI가 생활 규칙에 맞춰 지금 할 일을 고릅니다." }));
+    if (status.session_active && status.task) {
+      main.append(el("div", { class: "notice" }, [
+        el("span", { class: "tone-green", text: "AI 검사 켜짐 " }), "지금 하는 일: " + status.task,
+        el("div", { class: "buttons" }, el("button", { text: "AI 검사 멈추기", disabled: !idle(), onclick: () => act("stop_session", {}) })),
+      ]));
     }
-    card.append(el("div", { class: "row" }, [
-      el("div", {}, [changeSummary(request.change), chip]),
-      request.outcome && request.outcome.reply ? el("div", { class: "reply weak", text: request.outcome.reply }) : null,
+    return;
+  }
+  // A paused task is shown too: the window check rests while it is paused.
+  const assignment = plan.assignment && (status.session_active || plan.assignment.paused_since) ? plan.assignment : null;
+  if (!assignment) { renderAsk(plan); return; }
+  renderAssignment(plan, assignment);
+  if (status.blocked && status.blocked.length) {
+    main.append(el("p", { class: "weak", text: "지금 " + status.blocked.length + "개가 차단되어 있습니다." }));
+  }
+}
+
+// Cheat time while it runs: what is left and ending it early (it is started on a PC's
+// settings tab).
+function renderCheat(plan) {
+  const running = plan.cheat && plan.cheat.running;
+  if (!running) return;
+  const left = Math.max(0, Math.round((new Date(running.until) - Date.now()) / 60000)) + 1;
+  main.append(el("div", { class: "notice" }, [
+    "비상 사용 중입니다. " + clock(running.until) + "에 끝납니다(" + minutesText(left) + " 남음). 비상 사용 중에는 AI의 창 검사와 AI가 건 차단이 쉽니다." +
+      (running.paused_task ? " 하던 일은 일시 정지했고, 비상 사용이 끝나면 저절로 다시 시작합니다." : ""),
+    el("div", { class: "buttons" }, el("button", { text: "비상 사용 끝내기", disabled: !idle(), onclick: () => act("cheat_end", {}) })),
+  ]));
+}
+
+// An appointment ran past its end: keep it going a while (the AI approves a fitting reason).
+function renderExtensionOffer(offer) {
+  const form = ui.appointmentExtension || (ui.appointmentExtension = { minutes: 30, reason: "" });
+  main.append(el("div", { class: "notice warning" }, [
+    "약속 \"" + offer.appointment.title + "\"이(가) " + clock(offer.ended_at) + "에 끝났습니다. 더 이어지면 연장하세요.",
+    el("div", { class: "inline", style: "margin-top:8px" }, [
+      bound("input", form, "minutes", { type: "number", min: "5", max: "240", inputmode: "numeric" }),
+      bound("input", form, "reason", { placeholder: "이유(4글자 이상)" }),
+    ]),
+    el("div", { class: "buttons" }, el("button", {
+      text: "약속 연장 요청", disabled: !idle(),
+      onclick: () => act("request_change", {
+        request: { kind: "extend_appointment", appointment_id: offer.appointment.id, minutes: Number(form.minutes) || 30 },
+        reason: form.reason,
+      }, "AI가 정하는 중…"),
+    })),
+  ]));
+}
+
+// Nothing assigned: the situation in the user's own words, and "할 일 받기".
+function renderAsk(plan) {
+  // The answer to the last request (e.g. "끝냈다"), while it is fresh.
+  const decision = status.last_decision;
+  if (decision && Date.now() - new Date(decision.at).getTime() < 10 * 60 * 1000) {
+    main.append(el("div", { class: "notice" }, [
+      el("strong", { class: decision.approved ? "tone-green" : "tone-red", text: decision.approved ? "승인 " : "거절 " }),
+      decision.reply,
     ]));
   }
+  main.append(notice(WAITING_TEXT));
+  if (protectedNow() && !(plan.cheat && plan.cheat.running)) {
+    main.append(el("p", { class: "tone-red", text: "할 일을 받기 전까지는 앱이 잠겨 있습니다." }));
+  }
+  if (ui.situation === null) ui.situation = plan.situation || "";
+  main.append(el("label", { for: "situation", text: "지금 상황(선택)" }));
+  main.append(bound("textarea", ui, "situation", { id: "situation", rows: "2", placeholder: "예: 지하철, 휴대폰만 있음, 30분 뒤 도착" }));
+  main.append(el("p", { class: "hint", text: "적은 상황은 AI가 할 일을 고를 때 함께 보고, 바꿀 때까지 남습니다." }));
+  main.append(el("div", { class: "actions" }, el("button", {
+    class: "primary", text: "할 일 받기", disabled: !idle(),
+    onclick: () => act("assign", { situation: ui.situation || "" }, "AI가 할 일을 고르는 중…"),
+  })));
+}
+
+function renderAssignment(plan, assignment) {
+  const card = el("div", { class: "card task" });
+  const todo = assignment.todo_id ? todoById(assignment.todo_id) : null;
+  if (assignment.todo_id && pathOf(assignment.todo_id)) card.append(el("div", { class: "path", text: pathOf(assignment.todo_id) }));
+  card.append(el("div", { class: "what", text: assignment.task }));
+  card.append(el("div", { class: "meta", text: (assignment.why || "").replace(/<\/?br\s*\/?>/g, " ").trim() + " — " + clock(assignment.at) + "부터" }));
+  if (todo) {
+    const time = todoTime(todo);
+    const parts = [
+      "마감 " + (todo.deadline || "없음"),
+      "중요도 " + todo.priority,
+      "예상 " + (todo.estimate_minutes ? minutesText(todo.estimate_minutes) : "없음"),
+      "들인 시간 " + minutesText(time.spent),
+    ];
+    if (time.fromSteps && time.remaining !== null) parts.push("남은 예상 " + minutesText(time.remaining) + "(단계 기준)");
+    card.append(el("details", { open: true, class: "details" }, [
+      el("summary", { text: "할 일 원문: " + todo.title }),
+      todo.notes ? el("div", { class: "notes", text: "메모: " + todo.notes }) : null,
+      todo.constraints ? el("div", { class: "meta", text: "조건: " + todo.constraints }) : null,
+      todo.usage_rules && todo.usage_rules.length ? el("div", { class: "meta", text: "프로그램 사용 규칙: " + usageRulesText(todo.usage_rules) }) : null,
+      el("div", { class: "meta", text: parts.join(" · ") }),
+    ]));
+    renderOverEstimate(card, todo, time);
+    const unlocked = unlockedBy(todo.id);
+    if (unlocked.length) card.append(el("div", { class: "meta", text: "이 일이 끝나면 " + unlocked.join(", ") + "을(를) 받을 수 있게 됩니다." }));
+  }
+  if (assignment.until) {
+    const now = assignment.paused_since ? new Date(assignment.paused_since) : new Date();
+    const until = new Date(assignment.until), at = new Date(assignment.at);
+    const running = now < until;
+    const share = Math.min(1, Math.max(0, (now - at) / Math.max(1, until - at)));
+    card.append(el("div", { class: "bar" + (running ? "" : " done") }, [
+      el("div", { style: "width:" + (share * 100).toFixed(1) + "%" }),
+      el("span", { text: running ? clock(until) + "까지 · " + minutesText((until - now) / 60000) + " 남음" : clock(until) + "에 시간이 다 되었습니다" }),
+    ]));
+    card.append(running
+      ? el("p", { class: "hint", text: "시간이 다 되면 끝냈는지 보고합니다. 다음 할 일은 보고한 뒤 \"할 일 받기\"로 받습니다." })
+      : el("p", { class: "tone-red", text: "시간이 다 되었습니다. 아래 \"변경 요청\"에서 끝냈는지, 다 못 했는지, 시간이 더 필요한지 알려 주세요. 보낼 때까지 다음 할 일을 받지 않습니다." }));
+  }
+  if (!assignment.appointment_id) {
+    const timeUp = assignment.until && new Date(assignment.until) <= new Date();
+    if (assignment.paused_since && plan.cheat && plan.cheat.running) {
+      card.append(el("p", { class: "tone-yellow", text: "비상 사용 동안 일시 정지했습니다. 비상 사용이 끝나면 저절로 다시 시작합니다." }));
+      card.append(el("div", { class: "buttons" }, el("button", { text: "비상 사용 끝내고 다시 시작", disabled: !idle(), onclick: () => act("unpause_task", {}) })));
+    } else if (assignment.paused_since) {
+      card.append(el("p", { class: "tone-yellow", text: clock(assignment.paused_since) + "부터 일시 정지 중입니다. 다시 시작하면 멈춘 만큼 끝나는 시각이 늦춰집니다. 일시 정지 중에는 창 검사도 쉬고, 엄격 모드에서는 앱이 잠깁니다." }));
+      card.append(el("div", { class: "buttons" }, el("button", { class: "primary", text: "다시 시작", disabled: !idle(), onclick: () => act("unpause_task", {}) })));
+    } else if (!timeUp) {
+      card.append(el("div", { class: "buttons" }, el("button", { text: "일시 정지", disabled: !idle(), onclick: () => act("pause_task", {}) })));
+    }
+  } else {
+    card.append(el("p", { class: "tone-yellow", text: "약속입니다. 정해진 시간에 저절로 시작했고, 끝나는 시각에 저절로 끝납니다. 일찍 끝나면 \"끝냈다\"를 보내세요. 다른 일로 바꾸려면 급한 이유가 필요합니다." }));
+  }
+  const today = assignment.todo_id && (plan.minutes_today || {})[assignment.todo_id];
+  if (today) card.append(el("div", { class: "meta", text: "오늘 이 할 일에 들인 시간: " + minutesText(today) }));
   main.append(card);
+  if (todo) renderNotes(todo);
+  renderChange(todo);
+}
+
+// Over the estimate: say so, and let the user write a new estimate (no AI review).
+function renderOverEstimate(card, todo, time) {
+  if (!time.overBy || !time.estimate) return;
+  card.append(notice("이 할 일은 예상 시간을 넘었습니다. 예상 " + minutesText(time.estimate) + ", 지금까지 들인 시간 " + minutesText(time.spent) + "(" + minutesText(time.overBy) + " 초과). 단계를 더 잘게 나누고 단계마다 시간을 적거나, 예상을 다시 적으세요.", "warning"));
+  if (!ui.newEstimate) ui.newEstimate = time.spent + 30;
+  card.append(el("div", { class: "inline" }, [
+    bound("input", ui, "newEstimate", { type: "number", min: "1", max: "6000", inputmode: "numeric" }),
+    el("button", {
+      text: "예상 다시 적기(분)", disabled: !idle(),
+      onclick: () => act("todo_change", { change: { kind: "edit", todo_id: todo.id, todo: { estimate_minutes: Number(ui.newEstimate) } }, reason: "예상 시간을 다시 적습니다.", via: "phone" }),
+    }),
+  ]));
+}
+
+// The to-do's memo and steps (saved for the AI that reviews "끝냈다" and for the time left).
+function renderNotes(todo) {
+  const saved = (planner().task_notes || {})[todo.id] || { text: "", steps: [] };
+  if (!ui.notesDraft || ui.notesDraft.todo_id !== todo.id) {
+    ui.notesDraft = { todo_id: todo.id, text: saved.text, steps: saved.steps.map((step) => Object.assign({}, step)), newStep: "" };
+  }
+  const draft = ui.notesDraft;
+  const save = () => act("task_notes_put", { todo_id: todo.id, notes: { text: draft.text, steps: draft.steps.map((step) => ({
+    text: step.text, done: !!step.done, minutes: step.minutes === "" || step.minutes === null || step.minutes === undefined ? null : Number(step.minutes),
+  })) } }, "저장하는 중…");
+  const box = el("details", { class: "card", style: "padding: 8px 12px; margin-top: 10px", open: true }, [el("summary", { text: "메모와 단계" })]);
+  draft.steps.forEach((step, index) => {
+    const done = el("input", { type: "checkbox", checked: step.done });
+    done.addEventListener("change", () => { step.done = done.checked; save(); });
+    const minutes = bound("input", step, "minutes", { class: "minutes", type: "number", min: "1", inputmode: "numeric", placeholder: "분" });
+    minutes.addEventListener("change", save);
+    box.append(el("div", { class: "step" }, [
+      done,
+      el("span", { class: "text" + (step.done ? " done" : ""), text: step.text }),
+      minutes,
+      el("button", { class: "chip-button", text: "×", onclick: () => { draft.steps.splice(index, 1); save(); } }),
+    ]));
+  });
+  box.append(el("div", { class: "inline", style: "margin-top:6px" }, [
+    bound("input", draft, "newStep", { placeholder: "단계 추가" }),
+    el("button", { text: "추가", onclick: () => {
+      if (!draft.newStep.trim()) return;
+      draft.steps.push({ text: draft.newStep.trim(), done: false, minutes: null });
+      draft.newStep = ""; save();
+    } }),
+  ]));
+  const memo = bound("textarea", draft, "text", { rows: "3", placeholder: "메모: 어디까지 했는지, 무엇이 남았는지" });
+  memo.addEventListener("change", save);
+  box.append(memo);
+  if (draft.steps.length >= 2) {
+    box.append(el("div", { class: "buttons" }, el("button", { text: "할 일로 나누기", onclick: () => openSplit(todo) })));
+  }
+  main.append(box);
+}
+
+// "변경 요청": finished, already done, changed, more time, not finished, another task, stop.
+function renderChange(todo) {
+  const time = todo ? todoTime(todo) : null;
+  const overEstimate = time && time.overBy ? time : null;
+  main.append(el("h2", { text: "변경 요청" }));
+  const box = el("div", { class: "card", style: "padding: 8px 12px 12px" });
+  const choices = el("div", { class: "choices" });
+  for (const [value, label] of CHOICES) {
+    const radio = el("input", { type: "radio", name: "choice", value, checked: ui.choice === value });
+    radio.addEventListener("change", () => {
+      const before = ui.choice;
+      ui.choice = value;
+      if (!ui.reason.trim() || (before && ui.reason.trim() === REASON_START[before].trim())) ui.reason = REASON_START[value];
+      render();
+    });
+    choices.append(el("label", {}, [radio, label]));
+  }
+  box.append(choices);
+  const choice = ui.choice;
+  if (choice) {
+    const doneAtOnce = !protectedNow() && (choice === "done" || choice === "already_done");
+    const explain = {
+      not_finished: "할 일은 목록에 남습니다. 어디까지 했는지 적으세요. 보고한 뒤에는 \"할 일 받기\"로 다음 할 일을 받습니다.",
+      extend: "이 할 일의 시간을 늘립니다. 늘릴지와 얼마나 늘릴지는 AI가 정합니다.",
+      repick: "지금 할 일을 그만두고 다른 일을 받습니다. 무엇을 할지는 AI가 생활 규칙과 할 일 목록을 보고 정합니다. 이유만 적으세요.",
+      already_done: "이 할 일이 이번 할당 전에 이미 끝나 있었다고 알립니다. 끝낸 것으로 기록하지만, 이번 할당의 시간은 이 일에 들인 시간으로 세지 않습니다.",
+      changed: "마감, 범위, 내용이 바뀌었거나 더는 필요 없으면, 무엇이 바뀌었는지 적으세요. AI가 그에 맞게 할 일을 고치거나 지우고, 바뀐 목록에서 다음 일을 고릅니다.",
+    }[choice];
+    if (explain) box.append(el("p", { class: "hint", text: explain }));
+    if (choice === "extend") {
+      box.append(el("label", { text: "더 필요한 시간(분)" }), bound("input", ui, "extendMinutes", { type: "number", min: "5", max: "240", inputmode: "numeric" }));
+    }
+    if (choice === "not_finished" && overEstimate) renderMissCause(box, todo, overEstimate);
+    const label = {
+      done: doneAtOnce ? "끝낸 것(선택)" : "끝낸 것(4글자 이상)",
+      already_done: doneAtOnce ? "언제, 어디서 했는지(선택)" : "언제, 어디서 했는지(4글자 이상)",
+      changed: "무엇이 바뀌었는지(4글자 이상)",
+      not_finished: "한 데까지(4글자 이상)",
+    }[choice] || "이유(4글자 이상)";
+    box.append(el("label", { text: label }));
+    box.append(bound("textarea", ui, "reason", { rows: "3", placeholder: doneAtOnce
+      ? "엄격 모드가 아니라서 AI 없이 바로 끝낸 것으로 기록됩니다"
+      : (choice === "done" || choice === "already_done") ? "무엇을 끝냈는지 적으세요. 증거는 필요 없고, AI는 이 말을 믿습니다" : "충분한 이유인지 AI가 정합니다" }));
+    const send = el("button", { class: "primary", text: doneAtOnce ? (choice === "already_done" ? "이미 처리했다고 기록하기" : "끝냈다고 기록하기") : "요청 보내기", disabled: !idle() });
+    send.addEventListener("click", () => sendChange(todo, overEstimate, doneAtOnce));
+    box.append(el("div", { class: "actions" }, send));
+  }
+  const decision = status.last_decision;
+  if (decision) {
+    box.append(el("div", { class: "reply" }, [
+      el("strong", { class: decision.approved ? "tone-green" : "tone-red", text: decision.approved ? "승인 " : "거절 " }),
+      decision.reply,
+    ]));
+    for (const line of decision.list_summary || []) box.append(el("div", { class: "meta", text: "할 일 목록: " + line }));
+  }
+  main.append(box);
+}
+
+function renderMissCause(box, todo, time) {
+  box.append(el("p", { class: "tone-yellow", text: "이 할 일은 예상(" + minutesText(time.estimate) + ")보다 " + minutesText(time.overBy) + " 더 걸렸습니다. 왜 넘겼나요?" }));
+  const causes = el("div", { class: "choices" });
+  for (const [value, label] of [["not_split", "단계를 충분히 나누지 않았다"], ["not_known", "이 일에 대해 잘 몰랐다"], ["other", "그 밖의 이유(방해받음, 일이 커짐)"]]) {
+    const radio = el("input", { type: "radio", name: "cause", checked: ui.missCause === value });
+    radio.addEventListener("change", () => { ui.missCause = value; render(); });
+    causes.append(el("label", {}, [radio, label]));
+  }
+  box.append(causes);
+  if (ui.missCause === "not_split") {
+    box.append(el("p", { class: "hint", text: "보낸 뒤 \"메모와 단계\"에서 단계를 더 잘게 나누고 단계마다 시간(분)을 적으세요. 남은 단계의 합이 이 할 일의 남은 예상이 됩니다." }));
+  } else if (ui.missCause === "not_known") {
+    box.append(el("label", { class: "check" }, [bound("input", ui, "lookInto", { type: "checkbox" }), " 앞에 \"알아보기: " + todo.title + "\" 할 일 넣기"]));
+    if (ui.lookInto) box.append(bound("input", ui, "lookIntoMinutes", { type: "number", min: "5", max: "240", inputmode: "numeric" }));
+  } else if (ui.missCause === "other") {
+    box.append(el("label", { text: "앞으로 얼마나 더 걸릴까요?(분)" }), bound("input", ui, "moreMinutes", { type: "number", min: "0", max: "6000", inputmode: "numeric" }));
+  } else {
+    box.append(el("p", { class: "hint", text: "이유를 고르면 보낼 수 있습니다. 고른 이유는 기록되고, AI가 다음에 참고합니다." }));
+  }
+}
+
+async function sendChange(todo, overEstimate, doneAtOnce) {
+  const choice = ui.choice;
+  const written = ui.reason.trim().replace(REASON_START[choice].trim(), "").trim();
+  if (!doneAtOnce && written.length < 4) {
+    message = { tone: "error", text: choice === "done" ? "끝낸 것을 4글자 이상 적어야 보낼 수 있습니다." : "4글자 이상 적어야 보낼 수 있습니다." };
+    render(); return;
+  }
+  if (choice === "not_finished" && overEstimate && !ui.missCause) {
+    message = { tone: "error", text: "예상을 넘긴 이유를 고르세요." }; render(); return;
+  }
+  const request = choice === "extend" ? { kind: "extend", minutes: Number(ui.extendMinutes) || 30 } : { kind: choice };
+  if (choice === "not_finished" && overEstimate && ui.missCause) await sendEstimateMiss(todo, overEstimate);
+  const result = await act("request_change", { request, reason: ui.reason }, "AI가 정하는 중…");
+  if (result && result.last_decision) { ui.reason = ""; ui.choice = null; ui.missCause = null; ui.situation = null; render(); }
+}
+
+// Why the to-do went over its estimate; "잘 몰랐다" adds an "알아보기" to-do in front of it,
+// "그 밖의 이유" with minutes sets a new estimate.
+async function sendEstimateMiss(todo, time) {
+  await api("estimate_miss", { todo_id: todo.id, cause: ui.missCause }).catch(() => null);
+  if (ui.missCause === "other" && Number(ui.moreMinutes) > 0) {
+    await api("todo_change", { change: { kind: "edit", todo_id: todo.id, todo: { estimate_minutes: time.spent + Number(ui.moreMinutes) } }, reason: "예상 시간을 다시 적습니다.", via: "phone" }).catch(() => null);
+  }
+  if (ui.missCause === "not_known" && ui.lookInto) {
+    const title = ("알아보기: " + todo.title).slice(0, 120);
+    const added = await api("todo_change", { change: { kind: "add", todo: {
+      title, notes: "\"" + todo.title + "\"에 무엇이 필요한지 알아보고, 그 할 일의 단계와 단계마다 걸릴 시간을 적습니다.",
+      deadline: todo.deadline, priority: todo.priority, estimate_minutes: Math.max(5, Number(ui.lookIntoMinutes) || 30), parent: todo.parent,
+    } }, reason: "\"" + todo.title + "\"이(가) 예상보다 오래 걸렸습니다. 이 일에 대해 잘 몰랐기 때문입니다. 먼저 무엇이 필요한지 알아보고 단계를 적은 뒤에 이어 하려고 합니다.", via: "phone" }).catch(() => null);
+    const record = added && added.last_todo_change;
+    if (record && record.approved && record.after) {
+      await api("todo_change", { change: { kind: "set_after", todo_id: todo.id, after: (todo.after || []).concat([record.after.id]) }, reason: "", via: "phone" }).catch(() => null);
+    }
+  }
+}
+
+// --- the To-do tab (할 일) --------------------------------------------------------------------
+function renderTodoTab() {
+  main.append(el("div", { class: "actions" }, [
+    el("button", { class: "primary", text: "+ 할 일", onclick: () => openTodoForm("add") }),
+    el("button", { text: "+ 묶음", onclick: () => openTodoForm("add", null, true) }),
+    el("button", { text: "+ 약속", onclick: () => openAppointmentForm(null) }),
+  ]));
+  renderLastChange();
+  renderList();
+  renderAppointments();
+  renderWaiting();
+}
+
+// The answer to the last to-do change; a refused one may be fixed or done without the AI.
+function renderLastChange() {
+  const record = status.last_todo_change;
+  if (!record || Date.now() - new Date(record.at).getTime() > 10 * 60 * 1000) return;
+  const label = record.approved ? ["tone-green", "승인"] : record.ai_failed ? ["tone-yellow", "심사 못 함"] : ["tone-red", "거절"];
+  const box = el("div", { class: "notice" }, [el("strong", { class: label[0], text: label[1] + " " }), changeSummary(record) + ": " + record.reply]);
+  if (!record.approved) {
+    const kind = record.change.kind;
+    const buttons = el("div", { class: "buttons" });
+    if (kind === "add" || kind === "edit") {
+      buttons.append(el("button", { text: "고쳐서 다시 보내기", onclick: () => reopenForm(record) }));
+    }
+    if (kind !== "add_appointment" && kind !== "edit_appointment") {
+      if (record.scheduled_update) box.append(el("div", { class: "meta", text: "예약됨: 정해진 간격으로 정해진 횟수만큼 확인한 뒤 적용됩니다(PC의 설정 탭에서 답합니다)." }));
+      else buttons.append(el("button", { text: "AI 없이 하기(예약, 여러 번 확인)", disabled: !idle(), onclick: () => act("todo_change_schedule", { id: record.id }) }));
+    }
+    box.append(buttons);
+  }
+  main.append(box);
+}
+function changeSummary(record) {
+  const change = record.change;
+  const title = (record.after && record.after.title) || (record.before && record.before.title) || "";
+  switch (change.kind) {
+    case "add": return "할 일 추가 \"" + ((change.todo && change.todo.title) || title) + "\"";
+    case "edit": return "고치기 \"" + title + "\"";
+    case "remove": return "지우기 \"" + title + "\"";
+    case "move": return "옮기기 \"" + title + "\"";
+    case "set_after": return "먼저 끝낼 일 \"" + title + "\"";
+    case "split": return "나누기 \"" + title + "\"";
+    case "add_appointment": return "약속 추가 \"" + change.appointment.title + "\"";
+    case "edit_appointment": return "약속 고치기 \"" + change.appointment.title + "\"";
+    case "remove_appointment": return "약속 지우기";
+    default: return change.kind;
+  }
 }
 
 function todoMeta(todo) {
   const parts = [];
   if (todo.deadline) parts.push("마감 " + todo.deadline.slice(5));
-  if (todo.priority) parts.push("중요도 " + todo.priority);
+  parts.push("중요도 " + todo.priority);
   if (todo.estimate_minutes) parts.push("예상 " + minutesText(todo.estimate_minutes));
+  const spent = (planner().minutes_total || {})[todo.id];
+  if (spent) parts.push("들인 " + minutesText(spent));
   if (todo.repeat) parts.push("반복");
   return parts.join(" · ");
 }
 
-function renderTodos() {
+function renderList() {
   const all = todos();
-  const plain = all.filter((todo) => !todo.group);
-  main.append(el("h2", { text: "할 일 (" + plain.length + ")" }));
-  if (all.length === 0) { main.append(el("p", { class: "weak", text: "할 일이 없습니다." })); return; }
-  const ids = new Set(all.map((todo) => todo.id));
-  const byRank = (first, second) => (first.rank || 0) - (second.rank || 0);
-  const children = (parent) => all
-    .filter((todo) => (parent === null ? !todo.parent || !ids.has(todo.parent) : todo.parent === parent))
-    .sort(byRank);
+  main.append(el("h2", { text: "할 일 목록 (" + all.filter((todo) => !todo.group).length + ")" }));
+  if (all.length === 0) { main.append(el("p", { class: "weak", text: "목록이 비어 있습니다." })); return; }
+  main.append(el("p", { class: "hint" }, [el("span", { class: "ready-mark", text: "▶ 지금 할 수 있음 " }), el("span", { class: "waiting-mark", text: "⏸ 먼저 끝낼 일을 기다림" })]));
   const card = el("div", { class: "card" });
-  const add = (todo, depth) => {
-    const indent = { style: "padding-left:" + (12 + depth * 16) + "px" };
+  const draw = (todo, depth) => {
+    const indent = "padding-left:" + (12 + depth * 16) + "px";
     if (todo.group) {
-      card.append(el("div", Object.assign({ class: "group-title" }, indent), todo.title));
-      for (const child of children(todo.id)) add(child, depth + 1);
+      const closed = ui.closedGroups.has(todo.id);
+      const row = el("div", { class: "row" }, [el("div", { class: "group-row", style: "", onclick: (event) => {
+        if (event.target.tagName === "BUTTON") return;
+        if (closed) ui.closedGroups.delete(todo.id); else ui.closedGroups.add(todo.id);
+        render();
+      } }, [(closed ? "▸ " : "▾ ") + todo.title, el("span", { class: "meta", text: " 묶음" })])]);
+      row.setAttribute("style", indent);
+      if (ui.open === todo.id || !closed) {
+        // A group's own buttons show when it is opened by a long look: tap its name opens/closes.
+      }
+      row.append(el("div", { class: "buttons" }, [
+        el("button", { class: "chip-button", text: "고치기", onclick: () => openTodoForm("edit", todo) }),
+        orderButtons(todo),
+        childrenOf(todo.id).length === 0 ? el("button", { class: "chip-button danger", text: "지우기", onclick: () => openTodoForm("remove", todo) }) : null,
+      ]));
+      card.append(row);
+      if (!closed) for (const child of childrenOf(todo.id)) draw(child, depth + 1);
       return;
     }
-    const opened = view.open === todo.id;
-    const row = el("div", Object.assign({ class: "row todo" }, indent), [
-      el("div", { class: "title", text: todo.title }),
-      todoMeta(todo) ? el("div", { class: "meta", text: todoMeta(todo) }) : null,
+    const opened = ui.open === todo.id;
+    const ready = isReady(todo.id);
+    const row = el("div", { class: "row todo", style: indent }, [
+      el("div", {}, [el("span", { class: ready ? "ready-mark" : "waiting-mark", text: ready ? "▶ " : "⏸ " }), el("span", { class: "title", text: todo.title })]),
+      el("div", { class: "meta", text: todoMeta(todo) }),
     ]);
     row.addEventListener("click", (event) => {
-      if (event.target.tagName === "BUTTON") return;
-      view.open = opened ? null : todo.id; render();
+      if (["BUTTON", "INPUT", "TEXTAREA", "SELECT", "SUMMARY"].includes(event.target.tagName)) return;
+      ui.open = opened ? null : todo.id; render();
     });
-    if (opened) {
-      const waits = (todo.after || []).map((waited) => {
-        const found = todos().find((item) => item.id === waited);
-        return found ? placeName(found) : null;
-      }).filter(Boolean);
-      row.append(el("div", { class: "details" }, [
-        todo.notes ? el("div", { class: "notes", text: todo.notes }) : null,
-        todo.constraints ? el("div", { class: "meta", text: "조건: " + todo.constraints }) : null,
-        waits.length ? el("div", { class: "meta", text: "먼저 끝낼 일: " + waits.join(", ") }) : null,
-        el("div", { class: "buttons" }, [
-          el("button", { text: "고치기", onclick: () => openForm({ kind: "edit", todo }) }),
-          el("button", { class: "danger", text: "지우기", onclick: () => openForm({ kind: "remove", todo }) }),
-        ]),
-      ]));
-    }
+    if (opened) row.append(todoDetails(todo));
     card.append(row);
   };
-  for (const todo of children(null)) add(todo, 0);
+  for (const todo of childrenOf(null)) draw(todo, 0);
   main.append(card);
 }
 
-function renderAppointments() {
-  const appointments = (data.list && data.list.appointments) || [];
-  if (appointments.length === 0) return;
-  main.append(el("h2", { text: "약속" }));
-  const card = el("div", { class: "card" });
-  for (const appointment of appointments) {
-    const start = new Date(appointment.start), end = new Date(appointment.end);
-    card.append(el("div", { class: "row" }, [
-      el("div", { class: "title", text: appointment.title }),
-      el("div", { class: "meta", text: dayText(start) + " " + clock(start) + "–" + clock(end) }),
-    ]));
-  }
-  main.append(card);
+function todoDetails(todo) {
+  const waits = (todo.after || []).map((id) => todoById(id)).filter(Boolean).map(placeName);
+  const notes = (planner().task_notes || {})[todo.id];
+  return el("div", { class: "details" }, [
+    todo.notes ? el("div", { class: "notes", text: "메모: " + todo.notes }) : null,
+    el("div", { class: "meta", text: todo.constraints ? "조건: " + todo.constraints : "조건: 없음 (AI는 할 일을 고를 때 제목, 마감, 중요도, 예상 시간만 봅니다)" }),
+    waits.length ? el("div", { class: "meta", text: "먼저 끝낼 일: " + waits.join(", ") }) : null,
+    todo.usage_rules && todo.usage_rules.length ? el("div", { class: "meta", text: "프로그램 사용 규칙: " + usageRulesText(todo.usage_rules) }) : null,
+    notes && notes.steps.length ? el("div", { class: "meta", text: "단계: " + notes.steps.map((step) => (step.done ? "✓ " : "") + step.text + (step.minutes ? " (" + step.minutes + "분)" : "")).join(" / ") }) : null,
+    el("div", { class: "buttons" }, [
+      el("button", { text: "고치기", onclick: () => openTodoForm("edit", todo) }),
+      el("button", { class: "danger", text: "지우기", onclick: () => openTodoForm("remove", todo) }),
+      orderButtons(todo),
+      notes && notes.steps.length >= 2 ? el("button", { text: "할 일로 나누기", onclick: () => openSplit(todo) }) : null,
+    ]),
+  ]);
 }
 
-function openForm(form) {
-  view = { screen: "form", open: view.open, form };
+// Up and down within its group (a move, put in force without the AI).
+function orderButtons(todo) {
+  const siblings = childrenOf(todo.parent && todoById(todo.parent) ? todo.parent : null);
+  const index = siblings.findIndex((item) => item.id === todo.id);
+  const move = (before) => act("todo_change", { change: { kind: "move", todo_id: todo.id, parent: todo.parent || null, before }, reason: "", via: "phone" });
+  return el("span", { class: "buttons", style: "margin:0" }, [
+    index > 0 ? el("button", { class: "chip-button", text: "↑", disabled: !idle(), onclick: () => move(siblings[index - 1].id) }) : null,
+    index >= 0 && index < siblings.length - 1 ? el("button", { class: "chip-button", text: "↓", disabled: !idle(), onclick: () => move(index + 2 < siblings.length ? siblings[index + 2].id : null) }) : null,
+  ]);
+}
+
+// --- the to-do form ----------------------------------------------------------------------------
+function openTodoForm(kind, todo, group) {
+  todo = todo || {};
+  const rules = (planner() && planner().usage_rules) || [];
+  ui.form = {
+    type: "todo", kind, todo, group: kind === "add" ? !!group : !!todo.group,
+    title: todo.title || "", notes: todo.notes || "", constraints: todo.constraints || "",
+    deadline: todo.deadline || "", priority: String(todo.priority || 3),
+    estimate: todo.estimate_minutes || "", repeat: !!todo.repeat, parent: todo.parent || "",
+    after: (todo.after || []).slice(), reason: "",
+    rulesByAi: !(todo.usage_rules && todo.usage_rules.length) || kind === "add",
+    rules: Object.fromEntries(rules.map((rule) => [rule.id, (todo.usage_rules || []).includes(rule.id)])),
+  };
   message = null;
   render();
   window.scrollTo(0, 0);
 }
-
-function closeForm() {
-  view = { screen: "list", open: view.open, form: null };
-  render();
+function reopenForm(record) {
+  const change = record.change;
+  if (change.kind === "add") {
+    openTodoForm("add", Object.assign({}, change.todo, { priority: change.todo.priority || 3 }), change.todo.group);
+  } else {
+    const todo = todoById(change.todo_id);
+    if (!todo) return;
+    openTodoForm("edit", todo);
+    Object.assign(ui.form, Object.fromEntries(Object.entries(change.todo).filter(([, value]) => value !== null && value !== undefined)
+      .map(([key, value]) => [key === "estimate_minutes" ? "estimate" : key, key === "priority" ? String(value) : value])));
+  }
+  ui.form.reason = record.reason || "";
 }
 
-function field(labelText, input) {
-  return [el("label", { for: input.id, text: labelText }), input];
+function renderForm() {
+  if (ui.form.type === "appointment") { renderAppointmentForm(); return; }
+  if (ui.form.type === "waiting") { renderWaitingForm(); return; }
+  const form = ui.form;
+  const todo = form.todo;
+  const kindName = form.group ? "묶음" : "할 일";
+  main.append(el("h2", { text: { add: kindName + " 추가", edit: kindName + " 고치기", remove: kindName + " 지우기" }[form.kind] }));
+  const body = el("div", { class: "card", style: "padding: 4px 12px 12px" });
+  const review = form.kind === "add" ? reviewed("add") : form.kind === "edit" ? reviewed("edit") : reviewed("remove");
+  if (form.kind === "remove") {
+    body.append(el("p", { text: "\"" + todo.title + "\"을(를) 목록에서 지웁니다." }));
+  } else {
+    body.append(el("label", { text: "제목" }), bound("input", form, "title", { maxlength: "200" }));
+    body.append(el("label", { text: form.group ? "설명" : "메모" }), bound("textarea", form, "notes", { rows: "3" }));
+    if (!form.group) {
+      body.append(el("label", { text: "조건 (비우면 AI가 적음)" }), bound("input", form, "constraints", { maxlength: "300", placeholder: "언제, 어디서, 무엇이 있어야 할 수 있는지" }));
+      body.append(el("p", { class: "hint", text: "AI가 할 일을 고를 때는 메모 대신 이 칸을 봅니다. 12월 1일 이후, 집에서만, 컴퓨터 필요처럼 언제 할지 정하는 데 필요한 것만 적습니다." }));
+      const priority = bound("select", form, "priority", {});
+      for (const number of [1, 2, 3, 4, 5]) priority.append(el("option", { value: String(number), text: number + (number === 5 ? " (급함)" : number === 1 ? " (낮음)" : "") }));
+      priority.value = form.priority;
+      body.append(el("div", { class: "inline" }, [
+        el("div", {}, [el("label", { text: "마감" }), bound("input", form, "deadline", { type: "date" })]),
+        el("div", {}, [el("label", { text: "중요도" }), priority]),
+      ]));
+      body.append(el("label", { text: "예상 시간 (분" + (review ? ", 비우면 AI가 정합니다)" : ")") }), bound("input", form, "estimate", { type: "number", min: "1", max: "6000", inputmode: "numeric" }));
+      body.append(el("label", { class: "check" }, [bound("input", form, "repeat", { type: "checkbox" }), " 반복하는 할 일 (잠자기, 출근 준비, 운동처럼 끝내도 목록에 남음)"]));
+      renderRulesField(body, form);
+    }
+    const groups = todos().filter((item) => item.group && item.id !== todo.id && !groupAndAbove(item.id).includes(todo.id));
+    if (groups.length) {
+      const parent = bound("select", form, "parent", {});
+      parent.append(el("option", { value: "", text: "맨 위 (묶음 없음)" }));
+      for (const group of groups) parent.append(el("option", { value: group.id, text: placeName(group) }));
+      parent.value = form.parent;
+      parent.addEventListener("change", () => { form.parent = parent.value; render(); });
+      body.append(el("label", { text: "위치" }), parent);
+    }
+    body.append(afterField(form, todo));
+  }
+  const needsReason = form.kind !== "add" && review;
+  body.append(el("label", { text: needsReason ? "이유 (4글자 이상, AI가 보고 정합니다)" : "이유 (선택)" }), bound("textarea", form, "reason", { rows: "2" }));
+  if (protectedNow() && !review) body.append(el("p", { class: "hint", text: "이 종류의 변경은 AI 심사를 꺼 두어서 바로 적용됩니다." }));
+  const send = el("button", { class: "primary", text: review ? "AI에게 보내기" : "바로 적용하기", disabled: !idle() });
+  send.addEventListener("click", () => submitTodo(needsReason, review));
+  body.append(el("div", { class: "actions" }, [el("button", { text: "취소", onclick: () => { ui.form = null; render(); } }), send]));
+  main.append(body);
 }
 
-// "먼저 끝낼 일": the chosen to-dos as buttons that take them off again, and a list to add
-// one. Never offered: the to-do itself, what is already chosen, and the group it goes in or
-// any group above that (it would wait for itself).
+// The program usage rules: chosen by the AI (the default) or by the user.
+function renderRulesField(body, form) {
+  const rules = (planner() && planner().usage_rules) || [];
+  if (!rules.length) return;
+  body.append(el("label", { text: "프로그램 사용 규칙" }));
+  const byAi = el("input", { type: "radio", name: "rules", checked: form.rulesByAi });
+  byAi.addEventListener("change", () => { form.rulesByAi = true; render(); });
+  const direct = el("input", { type: "radio", name: "rules", checked: !form.rulesByAi });
+  direct.addEventListener("change", () => { form.rulesByAi = false; render(); });
+  body.append(el("div", { class: "choices" }, [el("label", {}, [byAi, "AI가 정함"]), el("label", {}, [direct, "직접 고르기"])]));
+  if (!form.rulesByAi) {
+    for (const rule of rules) body.append(el("label", { class: "check" }, [bound("input", form.rules, rule.id, { type: "checkbox" }), " " + rule.when + " → " + rule.what]));
+  }
+}
+
+// "먼저 끝낼 일": the chosen to-dos as buttons that take them off again, and a list to add one.
+// Never offered: the to-do itself, what is already chosen, and the group it goes in or any group
+// above that (it would wait for itself).
 function afterField(form, todo) {
-  if (!form.after) form.after = (todo.after || []).slice();
-  const box = el("div", { id: "after" });
-  const draw = () => {
-    const parentSelect = document.getElementById("parent");
-    const parentId = parentSelect ? parentSelect.value : (todo.parent || "");
-    const blocked = new Set([todo.id, ...groupAndAbove(parentId)].filter(Boolean));
-    const chips = form.after.map((waited) => {
-      const found = todos().find((item) => item.id === waited);
-      return el("button", {
-        class: "chip-button",
-        text: (found ? placeName(found) : "(목록에 없는 할 일)") + " ×",
-        onclick: () => { form.after = form.after.filter((other) => other !== waited); draw(); },
-      });
-    });
-    const choices = todos().filter((item) => !blocked.has(item.id) && !form.after.includes(item.id));
-    const picker = el("select", { id: "after-pick" }, [el("option", { value: "", text: "+ 고르기" })]
-      .concat(choices.map((item) => el("option", {
-        value: item.id,
-        text: placeName(item) + (item.group ? " (묶음 전체)" : ""),
-      }))));
-    picker.addEventListener("change", () => {
-      if (picker.value) { form.after.push(picker.value); draw(); }
-    });
-    box.replaceChildren(el("div", { class: "buttons" }, chips.length ? chips : [el("span", { class: "weak", text: "없음" })]), picker);
-  };
-  draw();
-  // The group it goes in changes what may come first.
-  setTimeout(() => {
-    const parentSelect = document.getElementById("parent");
-    if (parentSelect) parentSelect.addEventListener("change", draw);
+  const blocked = new Set([todo.id, ...groupAndAbove(form.parent)].filter(Boolean));
+  const chips = form.after.map((waited) => {
+    const found = todoById(waited);
+    return el("button", { class: "chip-button", text: (found ? placeName(found) : "(목록에 없는 할 일)") + " ×", onclick: () => { form.after = form.after.filter((other) => other !== waited); render(); } });
   });
+  const picker = el("select", {}, [el("option", { value: "", text: "+ 고르기" })]
+    .concat(todos().filter((item) => !blocked.has(item.id) && !form.after.includes(item.id))
+      .map((item) => el("option", { value: item.id, text: placeName(item) + (item.group ? " (묶음 전체)" : "") }))));
+  picker.addEventListener("change", () => { if (picker.value) { form.after.push(picker.value); render(); } });
   return el("div", {}, [
     el("label", { text: "먼저 끝낼 일" }),
-    box,
+    el("div", { class: "buttons" }, chips.length ? chips : [el("span", { class: "weak", text: "없음" })]),
+    picker,
     el("p", { class: "hint", text: "고른 일이 모두 끝나야 이 일을 받을 수 있습니다. 묶음을 고르면 그 안의 할 일이 모두 끝나야 합니다." }),
   ]);
 }
 
-function reasonField() {
-  const hint = data.strict
-    ? "이유 (AI가 보고 승인할지 정합니다)"
-    : "이유 (선택)";
-  return field(hint, el("textarea", { id: "reason", rows: "3" }));
-}
-
-function renderForm() {
-  const form = view.form;
-  const titles = { add: "할 일 추가", edit: "할 일 고치기", remove: "할 일 지우기", add_appointment: "약속 추가" };
-  main.append(el("h2", { text: titles[form.kind] }));
-  const body = el("div", { class: "card", style: "padding: 4px 12px 12px" });
-  const todo = form.todo || {};
-  if (form.kind === "add" || form.kind === "edit") {
-    const groups = todos().filter((item) => item.group && item.id !== todo.id);
-    const parent = el("select", { id: "parent" }, [el("option", { value: "", text: "맨 위" })]
-      .concat(groups.map((group) => el("option", { value: group.id, text: group.title }))));
-    parent.value = todo.parent || "";
-    const priority = el("select", { id: "priority" }, [1, 2, 3, 4, 5].map((number) =>
-      el("option", { value: String(number), text: number + (number === 5 ? " (급함)" : number === 1 ? " (낮음)" : "") })));
-    priority.value = String(todo.priority || 3);
-    body.append(...field("제목", el("input", { id: "title", value: todo.title || "", maxlength: "200" })));
-    body.append(...field("메모", el("textarea", { id: "notes" })));
-    body.querySelector("#notes").value = todo.notes || "";
-    body.append(...field("조건 (비우면 AI가 적음)", el("input", { id: "constraints", value: todo.constraints || "", maxlength: "300", placeholder: "언제, 어디서, 무엇이 있어야 할 수 있는지" })));
-    body.append(el("p", { class: "hint", text: "AI가 할 일을 고를 때는 메모 대신 이 칸을 봅니다. 12월 1일 이후, 집에서만, 컴퓨터 필요처럼 언제 할지 정하는 데 필요한 것만 적습니다." }));
-    body.append(el("div", { class: "inline" }, [
-      el("div", {}, field("마감", el("input", { id: "deadline", type: "date", value: todo.deadline || "" }))),
-      el("div", {}, field("중요도", priority)),
-    ]));
-    body.append(...field("예상 시간 (분, 비우면 AI가 정합니다)", el("input", { id: "estimate", type: "number", min: "1", max: "6000", inputmode: "numeric", value: todo.estimate_minutes || "" })));
-    if (groups.length > 0) body.append(...field("묶음", parent));
-    const repeat = el("input", { id: "repeat", type: "checkbox" });
-    repeat.checked = !!todo.repeat;
-    body.append(el("label", { class: "check" }, [repeat, " 반복하는 할 일 (잠자기, 출근 준비, 운동처럼 끝내도 목록에 남음)"]));
-    body.append(afterField(form, todo));
-  } else if (form.kind === "remove") {
-    body.append(el("p", { text: "\"" + todo.title + "\"을(를) 목록에서 지웁니다." }));
-  } else if (form.kind === "add_appointment") {
-    body.append(...field("제목", el("input", { id: "title", maxlength: "200" })));
-    body.append(...field("메모", el("textarea", { id: "notes" })));
-    body.append(...field("날짜", el("input", { id: "day", type: "date", value: todayText() })));
-    body.append(el("div", { class: "inline" }, [
-      el("div", {}, field("시작", el("input", { id: "start", type: "time" }))),
-      el("div", {}, field("끝", el("input", { id: "end", type: "time" }))),
-    ]));
-  }
-  body.append(...reasonField());
-  const send = el("button", { class: "primary", text: "보내기" });
-  send.addEventListener("click", () => submit(send));
-  body.append(el("div", { class: "actions" }, [
-    el("button", { text: "취소", onclick: closeForm }),
-    send,
-  ]));
-  main.append(body);
-  if (!data.pc_ready) {
-    main.append(el("p", { class: "weak", text: "지금 켜진 PC가 없어, 보낸 변경은 PC가 켜지면 처리됩니다." }));
-  }
-}
-
-function value(id) {
-  const input = document.getElementById(id);
-  return input ? input.value.trim() : "";
-}
-
-// The change to send, or a message saying what is missing.
-function buildChange() {
-  const form = view.form;
-  const todo = form.todo || {};
-  if (form.kind === "add" || form.kind === "edit") {
-    const title = value("title");
-    if (!title) return { error: "제목을 적으세요." };
-    const estimate = value("estimate") ? Number(value("estimate")) : null;
-    if (estimate !== null && !(estimate >= 1 && estimate <= 6000)) return { error: "예상 시간은 1분에서 6000분 사이로 적으세요." };
+async function submitTodo(needsReason, review) {
+  const form = ui.form;
+  const todo = form.todo;
+  if (needsReason && form.reason.trim().length < 4) { message = { tone: "error", text: "이유를 4글자 이상 적으세요." }; render(); return; }
+  let change;
+  if (form.kind === "remove") change = { kind: "remove", todo_id: todo.id };
+  else {
+    const title = form.title.trim();
+    if (title.length < (form.group ? 1 : 2)) { message = { tone: "error", text: "제목을 적으세요." }; render(); return; }
+    const estimate = form.estimate === "" ? null : Number(form.estimate);
+    if (estimate !== null && !(estimate >= 1 && estimate <= 6000)) { message = { tone: "error", text: "예상 시간은 1분에서 6000분 사이로 적으세요." }; render(); return; }
+    const rules = form.rulesByAi ? null : Object.entries(form.rules).filter(([, chosen]) => chosen).map(([id]) => id);
     const fields = {
-      title,
-      notes: value("notes"),
-      constraints: value("constraints"),
-      deadline: value("deadline") || null,
-      priority: Number(value("priority") || 3),
-      estimate_minutes: estimate,
-      repeat: document.getElementById("repeat").checked,
+      title, notes: form.notes.trim(), constraints: form.constraints.trim(), deadline: form.deadline || null,
+      priority: Number(form.priority), estimate_minutes: estimate, repeat: form.repeat, group: form.group,
     };
-    const after = form.after || [];
-    const parent = document.getElementById("parent") ? value("parent") : (todo.parent || "");
     if (form.kind === "add") {
-      if (parent) fields.parent = parent;
-      if (after.length) fields.after = after;
-      return { change: { kind: "add", todo: fields } };
+      if (form.parent) fields.parent = form.parent;
+      if (form.after.length) fields.after = form.after;
+      if (rules) fields.usage_rules = rules;
+      change = { kind: "add", todo: fields };
+    } else {
+      // Editing: only what changed (empty fields stay as they are).
+      const changed = {};
+      if (fields.title !== todo.title) changed.title = fields.title;
+      if (fields.notes !== (todo.notes || "")) changed.notes = fields.notes;
+      if (fields.constraints !== (todo.constraints || "")) changed.constraints = fields.constraints;
+      if (fields.repeat !== !!todo.repeat) changed.repeat = fields.repeat;
+      if (fields.deadline && fields.deadline !== todo.deadline) changed.deadline = fields.deadline;
+      if (fields.priority !== todo.priority) changed.priority = fields.priority;
+      if (estimate && estimate !== todo.estimate_minutes) changed.estimate_minutes = estimate;
+      if (form.parent !== (todo.parent || "")) changed.parent = form.parent;
+      const before = todo.after || [];
+      if (form.after.length !== before.length || form.after.some((id) => !before.includes(id))) changed.after = form.after;
+      if (rules && JSON.stringify(rules.slice().sort()) !== JSON.stringify((todo.usage_rules || []).slice().sort())) changed.usage_rules = rules;
+      if (Object.keys(changed).length === 0) { message = { tone: "error", text: "바뀐 것이 없습니다." }; render(); return; }
+      change = { kind: "edit", todo_id: todo.id, todo: changed };
     }
-    // Editing: only what changed (empty fields stay as they are).
-    const changed = {};
-    if (fields.title !== todo.title) changed.title = fields.title;
-    if (fields.notes !== (todo.notes || "")) changed.notes = fields.notes;
-    if (fields.constraints !== (todo.constraints || "")) changed.constraints = fields.constraints;
-    if (fields.repeat !== !!todo.repeat) changed.repeat = fields.repeat;
-    const sameAfter = after.length === (todo.after || []).length && after.every((waited) => (todo.after || []).includes(waited));
-    if (!sameAfter) changed.after = after;
-    if (fields.deadline && fields.deadline !== todo.deadline) changed.deadline = fields.deadline;
-    if (fields.priority !== todo.priority) changed.priority = fields.priority;
-    if (fields.estimate_minutes && fields.estimate_minutes !== todo.estimate_minutes) changed.estimate_minutes = fields.estimate_minutes;
-    if (parent !== (todo.parent || "")) changed.parent = parent;
-    if (Object.keys(changed).length === 0) return { error: "바뀐 것이 없습니다." };
-    return { change: { kind: "edit", todo_id: todo.id, todo: changed } };
   }
-  if (form.kind === "remove") return { change: { kind: "remove", todo_id: todo.id } };
-  const title = value("title");
-  if (!title) return { error: "제목을 적으세요." };
-  if (!value("day") || !value("start") || !value("end")) return { error: "날짜와 시작, 끝 시각을 적으세요." };
-  const start = new Date(value("day") + "T" + value("start"));
-  const end = new Date(value("day") + "T" + value("end"));
-  if (!(end > start)) return { error: "끝이 시작보다 늦어야 합니다." };
-  return { change: { kind: "add_appointment", appointment: {
-    title, notes: value("notes"), start: start.toISOString(), end: end.toISOString(),
-  } } };
+  const result = await act("todo_change", { change, reason: form.reason.trim(), via: "phone" }, review ? "AI가 정하는 중…" : "적용하는 중…");
+  if (result && result.last_todo_change && result.last_todo_change.approved) { ui.form = null; ui.open = null; render(); }
+  else if (result) { ui.form = null; render(); }
 }
 
-async function submit(button) {
-  const built = buildChange();
-  if (built.error) { message = { tone: "error", text: built.error }; render(); return; }
-  button.disabled = true;
-  try {
-    const answer = await api({ action: "request", token: storedToken(), change: built.change, reason: value("reason") });
-    if (answer.unpaired) { storeToken(""); data = null; message = { tone: "error", text: answer.error }; render(); return; }
-    if (answer.error) { message = { tone: "error", text: answer.error }; button.disabled = false; render(); return; }
-    message = { tone: "", text: data.pc_ready
-      ? "보냈습니다. PC가 처리하면 \"보낸 요청\"에 결과가 나옵니다."
-      : "보냈습니다. PC가 켜지면 처리됩니다." };
-    view = { screen: "list", open: null, form: null };
-    await load();
-  } catch (error) {
-    message = { tone: "error", text: "서버에 닿지 않습니다." };
-    button.disabled = false;
-    render();
-  }
+// --- splitting a to-do at its step boundaries ---------------------------------------------------
+function openSplit(todo) {
+  const notes = (planner().task_notes || {})[todo.id] || { steps: [] };
+  ui.split = { todo, steps: notes.steps, cuts: new Set(), titles: {}, keepFirst: false, inOrder: false };
+  render();
+  window.scrollTo(0, 0);
+}
+function splitParts(split) {
+  const parts = [];
+  let start = 0;
+  split.steps.forEach((step, index) => {
+    if (split.cuts.has(index) || index === split.steps.length - 1) { parts.push([start, index + 1]); start = index + 1; }
+  });
+  return parts;
+}
+function renderSplit() {
+  const split = ui.split;
+  main.append(el("h2", { text: "할 일로 나누기: " + split.todo.title }));
+  const body = el("div", { class: "card", style: "padding: 8px 12px 12px" });
+  body.append(el("p", { class: "hint", text: "아래 \"+ 경계 넣기\"에서 어느 단계 뒤에서 나눌지 고릅니다. 나뉜 부분마다 새 할 일이 되고, 넣은 경계를 누르면 뺍니다. 같은 일을 나누는 것이라 AI 심사 없이 바로 적용됩니다." }));
+  const parts = splitParts(split);
+  parts.forEach(([start, end], number) => {
+    const steps = split.steps.slice(start, end);
+    const kept = number === 0 && split.keepFirst;
+    const finished = steps.every((step) => step.done);
+    if (!(start in split.titles)) split.titles[start] = steps.length === 1 ? steps[0].text : "";
+    const part = el("div", { class: "part" }, [
+      el("div", { class: "meta", text: (number + 1) + "번" + (kept ? " (이 할 일 그대로)" : finished ? " (모두 끝남: 할 일이 되지 않음)" : "") }),
+      kept || finished ? null : bound("input", split.titles, start, { placeholder: "이름(2글자 이상)" }),
+    ]);
+    steps.forEach((step, offset) => {
+      const index = start + offset;
+      part.append(el("div", { class: "step" }, [el("span", { class: "text" + (step.done ? " done" : ""), text: step.text + (step.minutes ? " (" + step.minutes + "분)" : "") })]));
+      if (index < split.steps.length - 1 && offset === steps.length - 1) {
+        // The boundary after this part is drawn below it.
+      }
+    });
+    body.append(part);
+    if (end < split.steps.length) body.append(el("button", { class: "cut on", text: "— 경계 (눌러서 빼기) —", onclick: () => { split.cuts.delete(end - 1); render(); } }));
+  });
+  // Between steps inside a part: add a boundary.
+  const adder = el("select", {}, [el("option", { value: "", text: "+ 경계 넣기: 이 단계 뒤에서 나누기" })]
+    .concat(split.steps.slice(0, -1).map((step, index) => split.cuts.has(index) ? null : el("option", { value: String(index), text: (index + 1) + ". " + step.text })).filter(Boolean)));
+  adder.addEventListener("change", () => { if (adder.value !== "") { split.cuts.add(Number(adder.value)); render(); } });
+  body.append(adder);
+  body.append(el("label", { class: "check" }, [bound("input", split, "keepFirst", { type: "checkbox" }), " 첫 부분은 이 할 일로 남기기 (아니면 이 할 일은 묶음이 됩니다)"]));
+  body.append(el("label", { class: "check" }, [bound("input", split, "inOrder", { type: "checkbox" }), " 차례대로 하기 (새 할 일마다 앞의 것을 먼저 끝낼 일로)"]));
+  const send = el("button", { class: "primary", text: "나누기", disabled: !idle() });
+  send.addEventListener("click", async () => {
+    const made = parts.map(([start, end], number) => ({ start, end, kept: number === 0 && split.keepFirst, finished: split.steps.slice(start, end).every((step) => step.done) }));
+    if (parts.length < 2) { message = { tone: "error", text: "경계를 하나 이상 넣으세요." }; render(); return; }
+    const missing = made.findIndex((part) => !part.kept && !part.finished && (split.titles[part.start] || "").trim().length < 2);
+    if (missing >= 0) { message = { tone: "error", text: (missing + 1) + "번 할 일의 이름을 적으면 나눌 수 있습니다(2글자 이상)." }; render(); return; }
+    const change = { kind: "split", todo_id: split.todo.id, keep_first: split.keepFirst, in_order: split.inOrder,
+      parts: parts.map(([start, end]) => ({ title: (split.titles[start] || "").trim(), steps: split.steps.slice(start, end) })) };
+    const result = await act("todo_change", { change, reason: "", via: "phone" }, "나누는 중…");
+    if (result) { ui.split = null; ui.notesDraft = null; render(); }
+  });
+  body.append(el("div", { class: "actions" }, [el("button", { text: "취소", onclick: () => { ui.split = null; render(); } }), send]));
+  main.append(body);
 }
 
-load();
+// --- appointments --------------------------------------------------------------------------------
+const WEEKDAY_NAMES = ["월", "화", "수", "목", "금", "토", "일"];
+function renderAppointments() {
+  const listed = (planner() && planner().appointment_list) || [];
+  main.append(el("h2", { text: "약속 (" + listed.length + ")" }));
+  main.append(el("p", { class: "hint", text: "약속은 시간이 정해진 일(만남, 수업, 병원)입니다. 약속 시간이 되면 하던 일 대신 약속이 저절로 시작되고, 끝나는 시각에 저절로 끝납니다. 약속을 받을지는 AI가 설정의 약속 규칙에 따라 정합니다." }));
+  if (!listed.length) return;
+  const card = el("div", { class: "card" });
+  for (const entry of listed) {
+    const appointment = entry.next;
+    const series = appointment.id.split("@")[0];
+    const repeats = appointment.repeat_weekdays && appointment.repeat_weekdays.length;
+    card.append(el("div", { class: "row" }, [
+      el("div", { class: "title", text: appointment.title }),
+      el("div", { class: "meta", text: dayText(appointment.start) + " " + clock(appointment.start) + "–" + clock(appointment.end) +
+        (repeats ? " · 매주 " + appointment.repeat_weekdays.map((day) => WEEKDAY_NAMES[day]).join("·") : "") +
+        (entry.skipped_days && entry.skipped_days.length ? " · 뺀 날 " + entry.skipped_days.map((day) => day.slice(5)).join(", ") : "") }),
+      appointment.notes ? el("div", { class: "notes", text: appointment.notes }) : null,
+      el("div", { class: "buttons" }, [
+        el("button", { class: "chip-button", text: "고치기", onclick: () => openAppointmentForm(appointment) }),
+        repeats ? el("button", { class: "chip-button", text: "이번만 빼기", disabled: !idle(), onclick: () => act("todo_change", { change: { kind: "remove_appointment", appointment_id: appointment.id }, reason: "", via: "phone" }) }) : null,
+        el("button", { class: "chip-button danger", text: repeats ? "반복 전체 지우기" : "지우기", disabled: !idle(), onclick: () => {
+          if (confirm("\"" + appointment.title + "\" 약속을 지울까요?")) act("todo_change", { change: { kind: "remove_appointment", appointment_id: series }, reason: "", via: "phone" });
+        } }),
+      ]),
+    ]));
+  }
+  main.append(card);
+}
+function openAppointmentForm(appointment) {
+  const start = appointment ? new Date(appointment.start) : null, end = appointment ? new Date(appointment.end) : null;
+  ui.form = {
+    type: "appointment", appointment,
+    title: appointment ? appointment.title : "", notes: appointment ? appointment.notes : "",
+    day: dateInput(start || new Date()), start: start ? clock(start) : "", end: end ? clock(end) : "",
+    weekdays: Object.fromEntries([0, 1, 2, 3, 4, 5, 6].map((day) => [day, !!(appointment && (appointment.repeat_weekdays || []).includes(day))])),
+    reason: "",
+  };
+  message = null;
+  render();
+  window.scrollTo(0, 0);
+}
+function renderAppointmentForm() {
+  const form = ui.form;
+  const editing = !!form.appointment;
+  main.append(el("h2", { text: editing ? "약속 고치기" : "약속 추가 — AI가 약속 규칙에 따라 받을지 정합니다" }));
+  const body = el("div", { class: "card", style: "padding: 4px 12px 12px" });
+  body.append(el("label", { text: "제목" }), bound("input", form, "title", { maxlength: "200" }));
+  body.append(el("label", { text: "메모" }), bound("textarea", form, "notes", { rows: "2" }));
+  body.append(el("label", { text: "날짜" }), bound("input", form, "day", { type: "date" }));
+  body.append(el("div", { class: "inline" }, [
+    el("div", {}, [el("label", { text: "시작" }), bound("input", form, "start", { type: "time" })]),
+    el("div", {}, [el("label", { text: "끝" }), bound("input", form, "end", { type: "time" })]),
+  ]));
+  body.append(el("label", { text: "매주 반복 (비우면 한 번)" }));
+  body.append(el("div", { class: "weekdays" }, [0, 1, 2, 3, 4, 5, 6].map((day) => el("label", {}, [bound("input", form.weekdays, day, { type: "checkbox" }), WEEKDAY_NAMES[day]]))));
+  const reviewedNow = !editing || protectedNow();
+  body.append(el("label", { text: reviewedNow ? "이유 (AI가 보고 정합니다)" : "이유 (선택)" }), bound("textarea", form, "reason", { rows: "2" }));
+  const send = el("button", { class: "primary", text: reviewedNow ? "AI에게 보내기" : "바로 고치기", disabled: !idle() });
+  send.addEventListener("click", async () => {
+    if (!form.title.trim()) { message = { tone: "error", text: "제목을 적으세요." }; render(); return; }
+    if (!form.day || !form.start || !form.end) { message = { tone: "error", text: "날짜와 시작, 끝 시각을 적으세요." }; render(); return; }
+    const start = new Date(form.day + "T" + form.start), end = new Date(form.day + "T" + form.end);
+    if (!(end > start)) { message = { tone: "error", text: "끝이 시작보다 늦어야 합니다." }; render(); return; }
+    const input = { title: form.title.trim(), notes: form.notes.trim(), start: start.toISOString(), end: end.toISOString(),
+      repeat_weekdays: Object.entries(form.weekdays).filter(([, on]) => on).map(([day]) => Number(day)) };
+    const change = editing
+      ? { kind: "edit_appointment", appointment_id: form.appointment.id.split("@")[0], appointment: input }
+      : { kind: "add_appointment", appointment: input };
+    const result = await act("todo_change", { change, reason: form.reason.trim(), via: "phone" }, reviewedNow ? "AI가 정하는 중…" : "적용하는 중…");
+    if (result) { ui.form = null; render(); }
+  });
+  body.append(el("div", { class: "actions" }, [el("button", { text: "취소", onclick: () => { ui.form = null; render(); } }), send]));
+  main.append(body);
+}
+
+// --- waiting for others (기다리는 일) -------------------------------------------------------------
+function renderWaiting() {
+  const waiting = (planner() && planner().waiting) || [];
+  main.append(el("h2", { text: "기다리는 일 (" + waiting.length + ")" }));
+  main.append(el("p", { class: "hint", text: "남에게서 기다리는 것(답장, 택배, 결제)입니다. AI는 이것을 할 일로 고르지 않습니다. 오면 \"답이 왔다\"를 누르세요. 그 처리가 할 일이 됩니다. 확인할 날이 되면 \"확인하기\" 할 일로 바뀝니다." }));
+  const card = el("div", { class: "card" });
+  for (const item of waiting) {
+    card.append(el("div", { class: "row" }, [
+      el("div", { class: "title", text: item.title }),
+      el("div", { class: "meta", text: "확인할 날 " + item.check_on + " · " + dayText(item.since) + "부터" }),
+      item.notes ? el("div", { class: "notes", text: item.notes }) : null,
+      el("div", { class: "buttons" }, [
+        el("button", { class: "chip-button", text: "답이 왔다", disabled: !idle(), onclick: () => act("waiting_end", { id: item.id, arrived: true }) }),
+        el("button", { class: "chip-button", text: "그만 기다리기", disabled: !idle(), onclick: () => act("waiting_end", { id: item.id, arrived: false }) }),
+      ]),
+    ]));
+  }
+  if (waiting.length) main.append(card);
+  main.append(el("div", { class: "actions" }, el("button", { text: "+ 기다리는 일", onclick: () => {
+    const week = new Date(Date.now() + 7 * 24 * 3600 * 1000);
+    ui.form = { type: "waiting", title: "", notes: "", check_on: dateInput(week) }; render(); window.scrollTo(0, 0);
+  } })));
+}
+function renderWaitingForm() {
+  const form = ui.form;
+  main.append(el("h2", { text: "기다리는 일 추가" }));
+  const body = el("div", { class: "card", style: "padding: 4px 12px 12px" });
+  body.append(el("label", { text: "무엇을 기다리나요" }), bound("input", form, "title", { maxlength: "200", placeholder: "예: 교수님 답장" }));
+  body.append(el("label", { text: "메모" }), bound("textarea", form, "notes", { rows: "2" }));
+  body.append(el("label", { text: "확인할 날" }), bound("input", form, "check_on", { type: "date" }));
+  const send = el("button", { class: "primary", text: "추가", disabled: !idle() });
+  send.addEventListener("click", async () => {
+    if (!form.title.trim() || !form.check_on) { message = { tone: "error", text: "무엇을 기다리는지와 확인할 날을 적으세요." }; render(); return; }
+    const result = await act("waiting_add", { title: form.title.trim(), notes: form.notes.trim(), check_on: form.check_on });
+    if (result) { ui.form = null; render(); }
+  });
+  body.append(el("div", { class: "actions" }, [el("button", { text: "취소", onclick: () => { ui.form = null; render(); } }), send]));
+  main.append(body);
+}
+
+load().then(schedulePoll);
 </script>
 </body>
 </html>
