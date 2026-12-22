@@ -81,8 +81,11 @@ pub struct AiFocusConfig {
     /// Off-task tabs are closed (Ctrl+W) instead of killing the whole browser.
     pub browsers: BTreeSet<String>,
     /// Upper limit for the temporary state an approved access request makes, in minutes
-    /// (never over a day: `ai_client::states::MAX_STATE_MINUTES`).
+    /// (never over [`Self::max_state_minutes`]).
     pub max_grant_minutes: u32,
+    /// The longest any temporary state may hold, in minutes (`ai_client::states`; 5 minutes
+    /// to a week, default a day). The agent hands it to the states module.
+    pub max_state_minutes: u32,
     /// Estimated US dollars per day after which focus checks stop until the next day
     /// (`0` = no limit). Planner and access-request calls are still allowed: refusing
     /// them could leave the user stuck on a task. See `usage.rs`.
@@ -140,6 +143,7 @@ impl Default for AiFocusConfig {
             private_apps: set(&["keepass.exe", "1password.exe", "bitwarden.exe"]),
             browsers: set(&browser_pages::DEFAULT_BROWSER_PROCESSES),
             max_grant_minutes: 120,
+            max_state_minutes: ai_client::states::DEFAULT_MAX_STATE_MINUTES,
             daily_budget_usd: 0.0,
             comparison_percent: 1,
             ended_states: BTreeSet::new(),

@@ -243,7 +243,11 @@ impl ClaudeClient {
         }
         let now = chrono::Utc::now();
         let in_force = states::active(now);
-        content.push(text_block(states::section_for(call, &in_force)));
+        content.push(text_block(states::section_for(
+            call,
+            &in_force,
+            states::max_minutes(),
+        )));
         let system = format!("{system}\n\n{}", states::INSTRUCTIONS);
         let body = self.body(
             &system,
@@ -255,7 +259,8 @@ impl ClaudeClient {
         let mut answer: Value = parse_structured(&response)?;
         let changes = states::take_changes(&mut answer);
         if !changes.is_empty() {
-            states::update(|book| book.apply(&changes, call, chrono::Utc::now()));
+            let cap = states::max_minutes();
+            states::update(|book| book.apply(&changes, call, cap, chrono::Utc::now()));
         }
         serde_json::from_value(answer).map_err(|error| JudgeError::BadResponse(error.to_string()))
     }

@@ -26,11 +26,11 @@
 use agent_api::user_api::AgentApi;
 use ai_client::claude::ClaudeClient;
 use ai_client::connection::{self, Connection, KeyProblem};
-use ai_client::states::{self as temporary_states, AiCall, StateBook, MAX_STATE_MINUTES};
+use ai_client::states::{self as temporary_states, AiCall, StateBook};
 use ai_client::usage::UsageRecorder;
 use ai_client::JudgeError;
 use ai_window_check::access_review::{purpose_state, AccessDecision};
-use ai_window_check::grants::{GrantState, GrantTarget};
+use ai_window_check::grants::{GrantDuration, GrantEvent, GrantLogEntry, GrantState, GrantTarget};
 use ai_window_check::platform::Desktop;
 use ai_window_check::{
     claude_judge_provider, AiFocusStore, AiWindowCheckHandle, FocusMonitor, SavedBlocks,
@@ -103,8 +103,9 @@ pub fn start(setup: AgentSetup) -> anyhow::Result<RunningAgent> {
     let access_log = JsonStore::<GrantState>::open(machine::grants_path_for(&profile), true)?;
     // Every AI call of this agent reads the person's temporary states and may change them.
     let state_book = JsonStore::<StateBook>::open(machine::states_path_for(&profile), true)?;
+    temporary_states::install(state_book.clone());
+    follow_state_limit(&ai_store);
     states_from_old_grants(&access_log, &state_book, chrono::Utc::now());
-    temporary_states::install(state_book);
     let blocks = JsonStore::<SavedBlocks>::open(machine::blocks_path_for(&profile), true)?;
     // Every Claude call of this agent (focus checks, planner, access reviews) is counted;
     // the daily budget adds up every user's file.
@@ -295,6 +296,16 @@ fn connection_probe_loop(ai_store: AiFocusStore) {
     }
 }
 
+/// Hand the settings' limit on how long a temporary state may hold to the states module, and
+/// cut the states in force to it when it was lowered.
+fn follow_state_limit(ai_store: &AiFocusStore) {
+    if temporary_states::set_max_minutes(ai_store.get().max_state_minutes) {
+        let limit = temporary_states::max_minutes();
+        info!("temporary states last at most {limit} minutes");
+        temporary_states::update(|book| book.cap_lengths(limit));
+    }
+}
+
 /// Before rc.132 an approved access request was a grant on the app or site, kept in the
 /// access-request file; the grants still in force become temporary states once (at most a
 /// day), and the file is written again without them.
@@ -317,6 +328,7 @@ fn states_from_old_grants(
     else {
         return;
     };
+    let mut migrated = Vec::new();
     for grant in &old_grants {
         let Ok(target) = serde_json::from_value::<GrantTarget>(grant["target"].clone()) else {
             continue;
@@ -326,13 +338,13 @@ fn states_from_old_grants(
             .and_then(|until| chrono::DateTime::parse_from_rfc3339(until).ok());
         let minutes = match until {
             // Once "until revoked": now a day at most.
-            None => MAX_STATE_MINUTES,
+            None => temporary_states::max_minutes(),
             Some(until) if until > now => u32::try_from(
                 (until.with_timezone(&chrono::Utc) - now)
                     .num_minutes()
                     .max(1),
             )
-            .unwrap_or(MAX_STATE_MINUTES),
+            .unwrap_or(temporary_states::max_minutes()),
             Some(_) => continue,
         };
         let decision = AccessDecision {
@@ -342,15 +354,32 @@ fn states_from_old_grants(
             window_check_rule: String::new(),
         };
         let purpose = grant["purpose"].as_str().unwrap_or_default();
-        let new = purpose_state(&target, purpose, &decision, minutes);
-        if let Err(error) =
-            state_book.update(|book| book.add(&new, AiCall::AccessReview, minutes, now))
-        {
-            warn!("could not keep an old grant as a temporary state: {error}");
+        let new_state = purpose_state(&target, purpose, &decision, minutes);
+        match state_book.update(|book| book.add(&new_state, AiCall::AccessReview, minutes, now)) {
+            // Logged like an approved request, so the state is tied to its app (an approved
+            // app is not closed as another program's helper, `AiWindowCheck::keeps`).
+            Ok(Some(state)) => migrated.push(GrantLogEntry {
+                at: now,
+                target,
+                purpose: purpose.to_string(),
+                event: GrantEvent::Requested {
+                    duration: GrantDuration::AiDecides,
+                    approved: true,
+                    granted_minutes: Some(minutes),
+                },
+                message: "rc.131까지의 접근 허용을 임시 상태로 옮겼습니다.".to_string(),
+                state_id: state.id,
+            }),
+            Ok(None) => {}
+            Err(error) => warn!("could not keep an old grant as a temporary state: {error}"),
         }
     }
     // Written again without the old list (it is no longer read).
-    match access_log.update(|_| ()) {
+    match access_log.update(|access_requests| {
+        for entry in migrated {
+            access_requests.push_log(entry);
+        }
+    }) {
         Ok(()) => info!(
             "{} old access grants became temporary states",
             old_grants.len()
@@ -417,6 +446,7 @@ fn reload_loop(
                 Ok(()) => {
                     info!("reloaded {}", ai_focus_path.display());
                     seen.1 = now.1;
+                    follow_state_limit(&ai_store);
                 }
                 Err(error) => warn!("reload {}: {error}; retrying", ai_focus_path.display()),
             }
@@ -449,4 +479,47 @@ fn modified(path: &Path) -> Option<SystemTime> {
     path.metadata()
         .and_then(|metadata| metadata.modified())
         .ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_grants_in_force_become_states_tied_to_their_app() {
+        let folder = std::env::temp_dir().join(format!("dw-migrate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let now = chrono::Utc::now();
+        let grants_path = folder.join("grants.json");
+        std::fs::write(
+            &grants_path,
+            serde_json::json!({
+                "grants": [
+                    { "id": "g1", "target": { "kind": "app", "process": "spotify.exe" },
+                      "purpose": "집중용 음악", "until": (now + chrono::Duration::minutes(30)).to_rfc3339(),
+                      "granted_at": now.to_rfc3339(), "task": "thesis" },
+                    { "id": "g2", "target": { "kind": "site", "keyword": "youtube" },
+                      "purpose": "지난 강의", "until": (now - chrono::Duration::minutes(5)).to_rfc3339(),
+                      "granted_at": now.to_rfc3339(), "task": "thesis" }
+                ],
+                "log": []
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let access_log = JsonStore::<GrantState>::open(grants_path.clone(), true).unwrap();
+        let state_book = JsonStore::<StateBook>::open(folder.join("states.json"), true).unwrap();
+        states_from_old_grants(&access_log, &state_book, now);
+        let states = state_book.get().states;
+        assert_eq!(states.len(), 1, "the expired grant is not kept");
+        assert!(states[0].until <= now + chrono::Duration::minutes(30));
+        let log = access_log.get().log;
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].state_id, states[0].id);
+        // The old list is gone from the file, so the next start migrates nothing.
+        let rewritten = std::fs::read_to_string(&grants_path).unwrap();
+        assert!(!rewritten.contains("\"grants\""));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
 }

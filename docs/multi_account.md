@@ -489,6 +489,7 @@ agent가 뜨지 않으면, 관리자는 관리자 계정에서 `C:\ProgramData\D
 | `ai_focus.json` | 항상 막을 웹사이트(`always_blocked_sites`) | 항목을 넣기 | 항목을 빼기 |
 | `ai_focus.json` | 앱을 끄기까지의 off_task 판정 수(`strikes_to_block`) | 줄이기 | 늘리기 |
 | `ai_focus.json` | 승인된 요청이 이어지는 최대 길이(`max_grant_minutes`) | 줄이기 | 늘리기 |
+| `ai_focus.json` | 임시 상태의 최대 길이(`max_state_minutes`) | 줄이기 | 늘리기 |
 | `ai_focus.json` | unsure 창을 다시 검사하기까지의 초(`check_interval_secs`) | 줄이기 | 늘리기 |
 | `ai_focus.json` | on_task 창을 다시 검사하기까지의 분(`recheck_minutes`) | 줄이기. 0은 "unsure 창만큼 자주"라는 뜻이므로 가장 엄격합니다. | 늘리기 |
 | `ai_focus.json` | 화면 캡처 보내기(`send_screenshot`) | 켜기 | 끄기 |

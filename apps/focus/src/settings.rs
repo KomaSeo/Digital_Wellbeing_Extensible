@@ -244,6 +244,12 @@ const END_STATES: Block = Block {
     paths: &[&["ended_states"]],
     has_default: false,
 };
+const STATE_LIMIT: Block = Block {
+    id: "state_limit",
+    file: "ai_focus",
+    paths: &[&["max_state_minutes"]],
+    has_default: true,
+};
 const ACCESS: Block = Block {
     id: "access",
     file: "ai_focus",
@@ -303,7 +309,7 @@ const TIME_ZONE: Block = Block {
     has_default: false,
 };
 /// Every group; an edit outside them (such as a timestamp) is not the user's.
-const BLOCKS: [&Block; 31] = [
+const BLOCKS: [&Block; 32] = [
     &API_KEY,
     &MODEL,
     &BUDGET,
@@ -327,6 +333,7 @@ const BLOCKS: [&Block; 31] = [
     &BLOCKED_SITES,
     &UNBLOCK,
     &END_STATES,
+    &STATE_LIMIT,
     &ACCESS,
     &CHECKS,
     &ALWAYS_ALLOW,
@@ -2104,7 +2111,7 @@ impl SettingsTab {
 
         crate::style::section(ui, "AI가 정한 임시 상태");
         ui.small(
-            "잠시만 이어지는 상황입니다(길어야 하루). 승인된 접근 요청의 목적도 여기에 들어갑니다. \
+            "잠시만 이어지는 상황입니다(길어야 아래의 최대 길이). 승인된 접근 요청의 목적도 여기에 들어갑니다. \
              끝내기는 바로 적용됩니다.",
         );
         if let Some(drafts) = &mut self.drafts {
@@ -2135,13 +2142,32 @@ impl SettingsTab {
             }
         }
         self.block_bar(ui, &END_STATES, snapshot, protected);
+        if let Some(drafts) = &mut self.drafts {
+            let config = &mut drafts.ai_focus;
+            ui.horizontal(|ui| {
+                ui.label("임시 상태가 이어질 수 있는 최대 길이(분)");
+                ui.add(
+                    egui::DragValue::new(&mut config.max_state_minutes)
+                        .range(5..=ai_client::states::LONGEST_STATE_MINUTES),
+                );
+                ui.small(minutes_as_words(config.max_state_minutes));
+            });
+            ui.small(
+                "AI가 만드는 모든 임시 상태가 이 길이를 넘지 못합니다(기본 1440분 = 하루, 길게는 \
+                 일주일). 줄이면 지금 이어지는 임시 상태도 만들어진 때부터 이 길이로 줄어듭니다.",
+            );
+        }
+        self.block_bar(ui, &STATE_LIMIT, snapshot, protected);
 
         crate::style::section(ui, "접근 요청");
         if let Some(drafts) = &mut self.drafts {
             let config = &mut drafts.ai_focus;
             ui.horizontal(|ui| {
-                ui.label("승인된 요청이 이어지는 최대 길이(분, 하루까지)");
-                ui.add(egui::DragValue::new(&mut config.max_grant_minutes).range(5..=1440));
+                ui.label("승인된 요청이 이어지는 최대 길이(분, 임시 상태의 최대 길이까지)");
+                ui.add(
+                    egui::DragValue::new(&mut config.max_grant_minutes)
+                        .range(5..=ai_client::states::LONGEST_STATE_MINUTES),
+                );
             });
         }
         self.block_bar(ui, &ACCESS, snapshot, protected);
@@ -3350,6 +3376,22 @@ fn usage_rules_ui(ui: &mut egui::Ui, rules: &mut Vec<task_planner::UsageRule>) {
             ..Default::default()
         });
     }
+}
+
+/// `minutes` in days, hours and minutes, for a length setting ("1일", "2시간 30분").
+fn minutes_as_words(minutes: u32) -> String {
+    let (days, hours, rest) = (minutes / 1440, minutes % 1440 / 60, minutes % 60);
+    let mut parts = Vec::new();
+    if days > 0 {
+        parts.push(format!("{days}일"));
+    }
+    if hours > 0 {
+        parts.push(format!("{hours}시간"));
+    }
+    if rest > 0 || parts.is_empty() {
+        parts.push(format!("{rest}분"));
+    }
+    format!("= {}", parts.join(" "))
 }
 
 #[cfg(test)]

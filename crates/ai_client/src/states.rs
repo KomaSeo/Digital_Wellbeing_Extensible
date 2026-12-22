@@ -20,8 +20,28 @@ use std::hash::{Hash, Hasher};
 use std::sync::RwLock;
 use tracing::{info, warn};
 
-/// The longest a state may hold (the owner chose "최대 하루").
-pub const MAX_STATE_MINUTES: u32 = 24 * 60;
+/// The longest a state may hold unless the settings say otherwise (the owner chose "최대
+/// 하루"; then "state의 최대 기간을 설정에서 설정할 수 있도록 바꾸게").
+pub const DEFAULT_MAX_STATE_MINUTES: u32 = 24 * 60;
+
+/// The longest the settings may allow (a week).
+pub const LONGEST_STATE_MINUTES: u32 = 7 * 24 * 60;
+
+/// The settings' limit in force in this process ([`set_max_minutes`]).
+static MAX_MINUTES: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(DEFAULT_MAX_STATE_MINUTES);
+
+/// Take the settings' limit on how long a state may hold (kept within 5 minutes and a week).
+/// `true` when it changed.
+pub fn set_max_minutes(minutes: u32) -> bool {
+    let minutes = minutes.clamp(5, LONGEST_STATE_MINUTES);
+    MAX_MINUTES.swap(minutes, std::sync::atomic::Ordering::Relaxed) != minutes
+}
+
+/// The longest a state may hold now (the settings' limit).
+pub fn max_minutes() -> u32 {
+    MAX_MINUTES.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 /// Events kept in a book's log.
 const LOG_LENGTH: usize = 50;
@@ -238,7 +258,7 @@ impl StateBook {
         {
             return None;
         }
-        let cap = cap_minutes.clamp(1, MAX_STATE_MINUTES);
+        let cap = cap_minutes.clamp(1, LONGEST_STATE_MINUTES);
         let minutes = new.minutes.clamp(1, cap);
         let mut id = format!("s{}", now.timestamp_millis());
         let mut suffix = 1;
@@ -298,15 +318,36 @@ impl StateBook {
         !expired.is_empty()
     }
 
-    /// Apply the changes an answer of `by` asks for: ends first, then additions.
-    pub fn apply(&mut self, changes: &StateChanges, by: AiCall, now: DateTime<Utc>) {
+    /// Cut every state in force to at most `max_minutes` from when it was made (the settings'
+    /// limit was lowered); `true` when one was cut.
+    pub fn cap_lengths(&mut self, max_minutes: u32) -> bool {
+        let mut cut = false;
+        for state in &mut self.states {
+            let longest = state.created_at + Duration::minutes(i64::from(max_minutes));
+            if state.until > longest {
+                state.until = longest;
+                cut = true;
+            }
+        }
+        cut
+    }
+
+    /// Apply the changes an answer of `by` asks for: ends first, then additions, each lasting
+    /// at most `cap_minutes`.
+    pub fn apply(
+        &mut self,
+        changes: &StateChanges,
+        by: AiCall,
+        cap_minutes: u32,
+        now: DateTime<Utc>,
+    ) {
         for ending in &changes.end {
             if self.end(&ending.id, Some(by), &ending.reason, now) {
                 info!("{} ended state {}: {}", by.key(), ending.id, ending.reason);
             }
         }
         for new in &changes.add {
-            if let Some(state) = self.add(new, by, MAX_STATE_MINUTES, now) {
+            if let Some(state) = self.add(new, by, cap_minutes, now) {
                 info!(
                     "{} added state {} until {}: {}",
                     by.key(),
@@ -322,7 +363,8 @@ impl StateBook {
 /// The system prompt's part about states, added to every call's own instructions.
 pub const INSTRUCTIONS: &str = "\
 Temporary states. This app keeps short-lived states: facts about the user's \
-situation that hold for a while (at most a day) and that the app's later AI \
+situation that hold for a while (at most the limit the question gives) and that \
+the app's later AI \
 decisions should take into account, such as a purpose the user was allowed apps or \
 websites for, an errand they must do this afternoon, or a deadline that moved. The \
 question lists the states in force, each with what it asks of this kind of \
@@ -346,9 +388,10 @@ the user misuses it (for example uses what a purpose allowed for something else)
 Leave both lists empty in most decisions.";
 
 /// The question's part about states: those in force with what each asks of `call`.
-pub fn section_for(call: AiCall, states: &[TemporaryState]) -> String {
+pub fn section_for(call: AiCall, states: &[TemporaryState], max_minutes: u32) -> String {
+    let limit = format!("A state may last at most {max_minutes} minutes.");
     if states.is_empty() {
-        return "Temporary states in force: none.".to_string();
+        return format!("Temporary states in force: none. {limit}");
     }
     let lines: Vec<String> = states
         .iter()
@@ -368,7 +411,7 @@ pub fn section_for(call: AiCall, states: &[TemporaryState]) -> String {
         .collect();
     format!(
         "Temporary states in force (end one by its id in `state_changes.end` when it no \
-         longer holds):\n{}",
+         longer holds; {limit}):\n{}",
         lines.join("\n")
     )
 }
@@ -391,7 +434,7 @@ pub fn changes_schema() -> Value {
                         },
                         "minutes": {
                             "type": "integer",
-                            "description": "How long it holds, 1 to 1440."
+                            "description": "How long it holds, in minutes, at most the limit the question gives."
                         },
                         "prompts": {
                             "type": "array",
@@ -566,22 +609,22 @@ mod tests {
             Some("Sites for the Excel lecture are on_task.")
         );
         assert!(state.prompt_for(AiCall::TodoReview).is_none());
-        let section = section_for(AiCall::WindowCheck, std::slice::from_ref(&state));
+        let section = section_for(AiCall::WindowCheck, std::slice::from_ref(&state), 1440);
         assert!(section.contains(&state.id));
         assert!(section.contains("For this decision: Sites for the Excel lecture"));
-        let other = section_for(AiCall::TodoReview, &[state]);
+        let other = section_for(AiCall::TodoReview, &[state], 1440);
         assert!(!other.contains("For this decision"));
     }
 
     #[test]
-    fn a_state_lasts_at_most_a_day_and_at_most_the_cap() {
+    fn a_state_lasts_at_most_the_settings_limit() {
         let mut book = StateBook::default();
         let now = Utc::now();
         let long = book
             .add(
                 &new_state("이사 준비", 5000),
                 AiCall::TaskChangeReview,
-                MAX_STATE_MINUTES,
+                DEFAULT_MAX_STATE_MINUTES,
                 now,
             )
             .unwrap();
@@ -590,6 +633,27 @@ mod tests {
             .add(&new_state("강의", 500), AiCall::AccessReview, 120, now)
             .unwrap();
         assert_eq!(capped.until, now + Duration::minutes(120));
+        // Never past a week, whatever the cap.
+        let week = book
+            .add(&new_state("여행", 50_000), AiCall::TaskPick, u32::MAX, now)
+            .unwrap();
+        assert_eq!(
+            week.until,
+            now + Duration::minutes(i64::from(LONGEST_STATE_MINUTES))
+        );
+        // A lower limit later cuts the states in force from when they were made.
+        assert!(book.cap_lengths(60));
+        assert!(book
+            .states
+            .iter()
+            .all(|state| state.until <= state.created_at + Duration::minutes(60)));
+        assert!(!book.cap_lengths(60));
+    }
+
+    #[test]
+    fn the_limit_is_shown_to_the_ai() {
+        let section = section_for(AiCall::TaskPick, &[], 90);
+        assert!(section.contains("at most 90 minutes"));
     }
 
     #[test]
@@ -628,6 +692,7 @@ mod tests {
                 }],
             },
             AiCall::WindowCheck,
+            1440,
             now,
         );
         assert!(book.end(&second.id, None, "", now));

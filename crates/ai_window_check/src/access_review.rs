@@ -5,7 +5,7 @@ use crate::claude::{text_block, ClaudeClient};
 use crate::config::AiFocusConfig;
 use crate::grants::{GrantDuration, GrantLogEntry, GrantTarget};
 use crate::judge::JudgeError;
-use ai_client::states::{AiCall, NewState, StatePrompt, MAX_STATE_MINUTES};
+use ai_client::states::{self, AiCall, NewState, StatePrompt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -179,7 +179,7 @@ fn request_text(request: &AccessRequest) -> String {
 /// Turn a decision into the minutes the purpose's state holds; `None` when rejected.
 ///
 /// The AI may shorten a request but never lengthen it, and never beyond the settings' limit
-/// or a day ([`MAX_STATE_MINUTES`]).
+/// or the settings' limit on a temporary state ([`states::max_minutes`]).
 pub fn granted_length(
     requested: GrantDuration,
     decision: &AccessDecision,
@@ -188,7 +188,7 @@ pub fn granted_length(
     if !decision.approved {
         return None;
     }
-    let cap = config.max_grant_minutes.clamp(1, MAX_STATE_MINUTES);
+    let cap = config.max_grant_minutes.clamp(1, states::max_minutes());
     Some(match requested {
         GrantDuration::Minutes { minutes } => {
             let asked = minutes.clamp(1, cap);
@@ -332,7 +332,7 @@ mod tests {
         };
         assert_eq!(
             granted_length(left_to_ai, &decision(true, 0), &generous),
-            Some(MAX_STATE_MINUTES)
+            Some(states::DEFAULT_MAX_STATE_MINUTES)
         );
         assert_eq!(
             serde_json::to_value(left_to_ai).unwrap(),

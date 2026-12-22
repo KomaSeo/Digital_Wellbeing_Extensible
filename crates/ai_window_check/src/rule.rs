@@ -1,7 +1,10 @@
 //! Responsibility: Connect the window check's monitor to the enforcer (BlockRule).
 
+use crate::grants::GrantTarget;
 use crate::monitor::FocusMonitor;
+use chrono::Utc;
 use enforcer::{normalize_process_name, BlockEvent, BlockRule, ProcessSnapshot};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 /// Responsibility: Report the monitor's blocked processes to the enforcer.
@@ -52,11 +55,27 @@ impl BlockRule for AiWindowCheck {
             .collect()
     }
 
-    /// Always-allowed programs and browsers (their tabs are judged instead) are never closed
-    /// as another program's helper.
+    /// Always-allowed programs, browsers (their tabs are judged instead) and an app whose
+    /// access request was approved, while its temporary state holds, are never closed as
+    /// another program's helper (one in the same folder, such as Excel beside a blocked
+    /// Outlook).
     fn keeps(&self, process: &ProcessSnapshot) -> bool {
         let config = self.monitor.store().get();
-        config.is_always_allowed(&process.name) || config.is_browser(&process.name)
+        if config.is_always_allowed(&process.name) || config.is_browser(&process.name) {
+            return true;
+        }
+        let in_force: HashSet<String> = ai_client::states::active(Utc::now())
+            .into_iter()
+            .map(|state| state.id)
+            .collect();
+        if in_force.is_empty() {
+            return false;
+        }
+        self.monitor.access_log().get().log.iter().any(|entry| {
+            in_force.contains(&entry.state_id)
+                && matches!(entry.target, GrantTarget::App { .. })
+                && entry.target.matches(&config, &process.name, "")
+        })
     }
 }
 

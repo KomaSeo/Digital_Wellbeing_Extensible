@@ -1267,7 +1267,7 @@ impl FocusMonitor {
             purpose,
             history: &history,
             recent: &recent,
-            max_minutes: config.max_grant_minutes.clamp(1, states::MAX_STATE_MINUTES),
+            max_minutes: config.max_grant_minutes.clamp(1, states::max_minutes()),
         })?;
 
         let length = granted_length(duration, &decision, &config);
@@ -2291,6 +2291,46 @@ mod tests {
     }
 
     #[test]
+    fn an_approved_app_is_not_closed_as_another_programs_helper_while_its_state_holds() {
+        use enforcer::BlockRule;
+        // The owner: "허용받은 앱이 다른 차단된 앱과 같은 폴더에 있으면, 그 앱의 도우미로 꺼질 수
+        // 있습니다. --> 이 문제는 고쳐줘".
+        let fixture = harness(
+            Verdict::OnTask,
+            foreground("code.exe", "main.rs"),
+            session("thesis"),
+        );
+        let (fixture, _) = with_reviewer(fixture, true, 0);
+        let monitor = Arc::new(fixture.monitor);
+        let rule = crate::rule::AiWindowCheck::new(Arc::clone(&monitor));
+        let excel = enforcer::ProcessSnapshot {
+            pid: 7,
+            name: "EXCEL.EXE".into(),
+            exe: Some(r"C:\Program Files\Microsoft Office\root\Office16\EXCEL.EXE".into()),
+        };
+        assert!(!rule.keeps(&excel));
+        let start_time = Utc::now();
+        let entry = monitor
+            .request_access(
+                start_time,
+                GrantTarget::App {
+                    process: "excel".into(),
+                },
+                minutes(30),
+                "보고서 표 정리",
+            )
+            .unwrap();
+        assert!(rule.keeps(&excel));
+        let other = enforcer::ProcessSnapshot {
+            name: "POWERPNT.EXE".into(),
+            ..excel.clone()
+        };
+        assert!(!rule.keeps(&other));
+        ai_client::states::update(|book| book.end(&entry.state_id, None, "", Utc::now()));
+        assert!(!rule.keeps(&excel));
+    }
+
+    #[test]
     fn a_change_of_states_has_every_window_judged_again() {
         let fixture = harness(
             Verdict::OnTask,
@@ -2313,7 +2353,7 @@ mod tests {
                     prompts: vec![],
                 },
                 AiCall::TaskChangeReview,
-                ai_client::states::MAX_STATE_MINUTES,
+                ai_client::states::DEFAULT_MAX_STATE_MINUTES,
                 start_time,
             )
         });

@@ -2323,7 +2323,7 @@ mod direction_tests {
         use Direction::{Looser, Neutral, Stricter};
         let ai_focus = json!({
             "always_allow": ["a.exe"], "private_apps": ["p.exe"], "strikes_to_block": 2,
-            "max_grant_minutes": 120, "check_interval_secs": 60, "recheck_minutes": 15,
+            "max_grant_minutes": 120, "max_state_minutes": 1440, "check_interval_secs": 60, "recheck_minutes": 15,
             "send_screenshot": false, "daily_budget_usd": 1.0,
             "comparison_percent": 1, "updatable_programs": ["Kakao.KakaoTalk"],
             "ended_states": ["s1"], "always_blocked_sites": ["reddit"], "unblocked": ["b1"],
@@ -2354,6 +2354,8 @@ mod direction_tests {
             ("ai_focus", "strikes_to_block", json!(3), Looser),
             ("ai_focus", "max_grant_minutes", json!(60), Stricter),
             ("ai_focus", "max_grant_minutes", json!(180), Looser),
+            ("ai_focus", "max_state_minutes", json!(600), Stricter),
+            ("ai_focus", "max_state_minutes", json!(2880), Looser),
             ("ai_focus", "check_interval_secs", json!(30), Stricter),
             ("ai_focus", "check_interval_secs", json!(120), Looser),
             ("ai_focus", "recheck_minutes", json!(10), Stricter),

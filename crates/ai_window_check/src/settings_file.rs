@@ -19,9 +19,10 @@ pub const SETTINGS_FILE: SettingsFile = SettingsFile {
 fn direction(path: &[&str], edit: &Edit, in_force: &Value) -> Direction {
     use Direction::{Looser, Neutral, Stricter};
     match path {
-        ["strikes_to_block"] | ["max_grant_minutes"] | ["check_interval_secs"] => {
-            smaller_is_stricter(edit, in_force)
-        }
+        ["strikes_to_block"]
+        | ["max_grant_minutes"]
+        | ["max_state_minutes"]
+        | ["check_interval_secs"] => smaller_is_stricter(edit, in_force),
         ["recheck_minutes"] => {
             // 0 means "as often as unsure windows" (seconds): the strictest choice.
             let seconds = |minutes: Option<f64>| {
