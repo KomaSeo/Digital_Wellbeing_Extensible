@@ -257,7 +257,14 @@ fn end_to_end(real_key: Option<String>) {
     );
     assert_eq!(answered.states.len(), 1, "{:?}", answered.states);
     assert_eq!(answered.states[0].id, access.state_id);
-    assert!(answered.states[0].description.contains(purpose));
+    // The stand-in writes no description, so the code's own one (with the purpose) is used;
+    // the real AI writes its own sentence (the owner: "AI가 작성하게 하면 되는 거 아닌가?").
+    let description = &answered.states[0].description;
+    println!("state description: {description}");
+    assert!(!description.trim().is_empty() && !description.contains('\n'));
+    if !real {
+        assert!(description.contains(purpose));
+    }
     for prompt in &answered.states[0].prompts {
         println!("state prompt for {:?}: {}", prompt.call, prompt.text);
     }

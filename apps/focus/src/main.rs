@@ -470,7 +470,7 @@ impl FocusApp {
         }
         crate::style::section(ui, "지금의 임시 상태");
         ui.small(
-            "AI가 정한, 잠시만 이어지는 상황입니다(길어야 하루). 모든 AI 판단(창 검사, 할 일 고르기, \
+            "AI가 정한, 잠시만 이어지는 상황입니다(길어야 설정의 최대 길이, 기본 하루). 모든 AI 판단(창 검사, 할 일 고르기, \
              심사)이 이것을 함께 봅니다. 끝내면 그 상황이 허용하던 것도 바로 끝납니다.",
         );
         if let Some((entry, call, reason)) = ended_by_ai {

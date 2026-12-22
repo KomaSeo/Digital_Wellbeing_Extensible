@@ -233,13 +233,36 @@ impl ClaudeClient {
         call: crate::states::AiCall,
         purpose: &str,
         system: &str,
-        mut content: Vec<Value>,
+        content: Vec<Value>,
         schema: Value,
         effort: &str,
     ) -> Result<T, JudgeError> {
+        let (answer, changes) =
+            self.structured_with_states(call, purpose, system, content, schema, effort)?;
+        if !changes.is_empty() {
+            let cap = crate::states::max_minutes();
+            crate::states::update(|book| book.apply(&changes, call, cap, chrono::Utc::now()));
+        }
+        Ok(answer)
+    }
+
+    /// [`Self::structured_for`] without making the changes: the answer and the state changes it
+    /// asks for, for a caller that decides later whether this answer counts (the window check
+    /// asks up to three models and only the deciding answer's changes are made).
+    pub fn structured_with_states<T: DeserializeOwned>(
+        &self,
+        call: crate::states::AiCall,
+        purpose: &str,
+        system: &str,
+        mut content: Vec<Value>,
+        schema: Value,
+        effort: &str,
+    ) -> Result<(T, crate::states::StateChanges), JudgeError> {
         use crate::states;
         if states::installed().is_none() {
-            return self.structured(purpose, system, content, schema, effort);
+            return self
+                .structured(purpose, system, content, schema, effort)
+                .map(|answer| (answer, states::StateChanges::default()));
         }
         let now = chrono::Utc::now();
         let in_force = states::active(now);
@@ -258,11 +281,9 @@ impl ClaudeClient {
         let response = self.send(purpose, &body)?;
         let mut answer: Value = parse_structured(&response)?;
         let changes = states::take_changes(&mut answer);
-        if !changes.is_empty() {
-            let cap = states::max_minutes();
-            states::update(|book| book.apply(&changes, call, cap, chrono::Utc::now()));
-        }
-        serde_json::from_value(answer).map_err(|error| JudgeError::BadResponse(error.to_string()))
+        let answer = serde_json::from_value(answer)
+            .map_err(|error| JudgeError::BadResponse(error.to_string()))?;
+        Ok((answer, changes))
     }
 
     /// The model every request of this client uses.

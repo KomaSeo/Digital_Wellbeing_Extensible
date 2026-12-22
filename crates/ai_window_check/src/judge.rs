@@ -2,7 +2,7 @@
 //! with Claude.
 
 use crate::claude::{jpeg_block, text_block, ClaudeClient};
-use ai_client::states::AiCall;
+use ai_client::states::{AiCall, StateChanges};
 pub use ai_client::JudgeError;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -112,6 +112,11 @@ pub struct Judgement {
     /// `search.rs`).
     #[serde(default)]
     pub search_pattern: String,
+    /// The temporary states this answer asks to add or end. Not made by the call: the window
+    /// check makes those of the answer that decides (`FocusMonitor::run_judge` asks up to three
+    /// models; the owner: "이거 삭제를 왜 Haiku만 보는 거지?").
+    #[serde(skip)]
+    pub state_changes: StateChanges,
 }
 
 /// Responsibility: Carry everything the judge sees for one check.
@@ -182,18 +187,21 @@ impl Judge for ClaudeJudge {
     fn judge(&self, request: &JudgeRequest) -> Result<Judgement, JudgeError> {
         // Effort `low`: a single classification needs little reasoning, and
         // this runs every check interval.
-        self.client.structured_for(
-            AiCall::WindowCheck,
-            if request.escalated {
-                escalation_purpose(self.client.model())
-            } else {
-                "focus check"
-            },
-            SYSTEM_PROMPT,
-            Self::content(request),
-            verdict_schema(),
-            &self.effort,
-        )
+        let (mut judgement, changes): (Judgement, StateChanges) =
+            self.client.structured_with_states(
+                AiCall::WindowCheck,
+                if request.escalated {
+                    escalation_purpose(self.client.model())
+                } else {
+                    "focus check"
+                },
+                SYSTEM_PROMPT,
+                Self::content(request),
+                verdict_schema(),
+                &self.effort,
+            )?;
+        judgement.state_changes = changes;
+        Ok(judgement)
     }
 }
 

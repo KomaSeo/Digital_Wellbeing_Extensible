@@ -352,6 +352,7 @@ fn states_from_old_grants(
             minutes,
             reply: String::new(),
             window_check_rule: String::new(),
+            state_description: String::new(),
         };
         let purpose = grant["purpose"].as_str().unwrap_or_default();
         let new_state = purpose_state(&target, purpose, &decision, minutes);

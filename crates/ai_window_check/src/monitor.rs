@@ -1065,9 +1065,10 @@ impl FocusMonitor {
                 title: truncate(&other.title, MAX_TITLE_CHARS),
             })
             .collect();
-        let result = self.run_judge(&config, &foreground, &listed, judge_front);
-        // The judge call can take a while (and may itself add or end states); a verdict made
-        // under states that changed meanwhile is judged again under the new ones.
+        let mut result = self.run_judge(&config, &foreground, &listed, judge_front);
+        // The judge call can take a while; a verdict made under states that changed meanwhile
+        // (elsewhere: the judges' own changes are not made yet) is judged again under the new
+        // ones.
         if result.is_ok() && states::version(Utc::now()) != states_version {
             info!(
                 "judging {} again: the temporary states changed during the check",
@@ -1075,6 +1076,16 @@ impl FocusMonitor {
             );
             self.state.lock().note_call(now, &config, true);
             return;
+        }
+        // Only the deciding answer's state changes are made: a cheaper model's end of a state
+        // does not stand when a larger model found the window on task (the owner: "이거 삭제를
+        // 왜 Haiku만 보는 거지?").
+        if let Ok(judgement) = &mut result {
+            let changes = std::mem::take(&mut judgement.state_changes);
+            if !changes.is_empty() {
+                let cap = states::max_minutes();
+                states::update(|book| book.apply(&changes, AiCall::WindowCheck, cap, now));
+            }
         }
         let mut state = self.state.lock();
         state.note_call(now, &config, result.is_ok());
@@ -1596,6 +1607,7 @@ mod tests {
                         reason: "bg".into(),
                     })
                     .collect(),
+                state_changes: Default::default(),
             }
         }
     }
@@ -2096,6 +2108,7 @@ mod tests {
                 minutes: self.minutes,
                 reply: if self.approve { "ok" } else { "no" }.into(),
                 window_check_rule: String::new(),
+                state_description: String::new(),
             })
         }
     }
@@ -2256,7 +2269,7 @@ mod tests {
             .step(start_time + ChronoDuration::seconds(61));
         assert_eq!(
             *fixture.saw_states.lock(),
-            vec!["\"youtube\" 사이트 허용(목적: Rust async 강의 시청)".to_string()]
+            vec!["\"youtube\" 사이트 허용(목적: 'Rust async 강의 시청')".to_string()]
         );
         assert_eq!(fixture.tabs_closed.load(Ordering::SeqCst), closed_before);
         let log = fixture.monitor.access_log().get().log;
@@ -2670,6 +2683,8 @@ mod tests {
     struct ModelJudges {
         verdicts: Mutex<HashMap<String, Verdict>>,
         calls: Mutex<Vec<(String, bool)>>,
+        /// The temporary states each model's answer asks to change (none when missing).
+        state_changes: Mutex<HashMap<String, ai_client::states::StateChanges>>,
     }
 
     struct ModelJudge {
@@ -2689,8 +2704,98 @@ mod tests {
                 channel: String::new(),
                 search_pattern: String::new(),
                 others: Vec::new(),
+                state_changes: self
+                    .shared
+                    .state_changes
+                    .lock()
+                    .get(&self.model)
+                    .cloned()
+                    .unwrap_or_default(),
             })
         }
+    }
+
+    #[test]
+    fn only_the_deciding_models_state_changes_are_made() {
+        // The owner: "이거 삭제를 왜 Haiku만 보는 거지?" A cheaper model's end of a state must
+        // not stand when a larger model finds the window on task.
+        ai_client::states::install_for_this_thread(JsonStore::in_memory(
+            ai_client::states::StateBook::default(),
+        ));
+        let start_time = Utc::now();
+        let allowance = ai_client::states::update(|book| {
+            book.add(
+                &ai_client::states::NewState {
+                    description: "\"youtube\" 사이트 허용(목적: Rust 강의)".into(),
+                    minutes: 60,
+                    prompts: vec![],
+                },
+                AiCall::AccessReview,
+                60,
+                start_time,
+            )
+        })
+        .flatten()
+        .unwrap();
+        let [haiku, sonnet, opus] = CHECK_TIERS.map(str::to_string);
+        let end_allowance = ai_client::states::StateChanges {
+            add: vec![],
+            end: vec![ai_client::states::EndState {
+                id: allowance.id.clone(),
+                reason: "강의가 아닌 영상".into(),
+            }],
+        };
+        let shared = Arc::new(ModelJudges {
+            verdicts: Mutex::new(HashMap::from([
+                (haiku.clone(), Verdict::OffTask),
+                (sonnet.clone(), Verdict::OnTask),
+                (opus.clone(), Verdict::OnTask),
+            ])),
+            calls: Mutex::new(Vec::new()),
+            state_changes: Mutex::new(HashMap::from([(haiku.clone(), end_allowance.clone())])),
+        });
+        let provided = Arc::clone(&shared);
+        let mut config = session("thesis");
+        config.strikes_to_block = 1;
+        let current = Arc::new(Mutex::new(Some(foreground(
+            "chrome.exe",
+            "Rust async lecture - YouTube",
+        ))));
+        let tabs_closed = Arc::new(AtomicUsize::new(0));
+        let monitor = FocusMonitor::new(
+            AiFocusStore::in_memory(config),
+            Box::new(FakeDesktop {
+                foreground: Arc::clone(&current),
+                tabs_closed: Arc::clone(&tabs_closed),
+                visible: Arc::new(Mutex::new(Vec::new())),
+                open: Arc::new(Mutex::new(Vec::new())),
+                minimized: Arc::new(Mutex::new(Vec::new())),
+            }),
+            Arc::new(move |config: &AiFocusConfig| {
+                Ok(Arc::new(ModelJudge {
+                    model: config.model.clone(),
+                    shared: Arc::clone(&provided),
+                }) as Arc<dyn Judge>)
+            }),
+        );
+        // Haiku: off task, end the allowance. Sonnet: on task. Sonnet decides; the allowance
+        // stays and the tab stays open.
+        monitor.step(start_time);
+        assert_eq!(ai_client::states::active(start_time).len(), 1);
+        assert_eq!(tabs_closed.load(Ordering::SeqCst), 0);
+        // The larger models agree it is off task: the deciding answer (Opus's) ends it.
+        shared.verdicts.lock().extend([
+            (sonnet.clone(), Verdict::OffTask),
+            (opus.clone(), Verdict::OffTask),
+        ]);
+        shared
+            .state_changes
+            .lock()
+            .insert(opus.clone(), end_allowance);
+        *current.lock() = Some(foreground("chrome.exe", "Funny cats - YouTube"));
+        monitor.step(start_time + ChronoDuration::seconds(3));
+        assert!(ai_client::states::active(start_time).is_empty());
+        assert_eq!(tabs_closed.load(Ordering::SeqCst), 1);
     }
 
     #[test]
@@ -2703,6 +2808,7 @@ mod tests {
                 (opus.clone(), Verdict::OnTask),
             ])),
             calls: Mutex::new(Vec::new()),
+            state_changes: Mutex::new(HashMap::new()),
         });
         let provided = Arc::clone(&shared);
         let mut config = session("thesis");
@@ -2806,6 +2912,7 @@ mod tests {
             reason: "earlier front".into(),
             channel: String::new(),
             search_pattern: String::new(),
+            state_changes: Default::default(),
             others: vec![
                 other(0, Verdict::OnTask),
                 other(1, Verdict::OffTask),
@@ -2817,6 +2924,7 @@ mod tests {
             reason: "later front".into(),
             channel: String::new(),
             search_pattern: String::new(),
+            state_changes: Default::default(),
             others: vec![
                 OtherVerdict {
                     id: 0,
