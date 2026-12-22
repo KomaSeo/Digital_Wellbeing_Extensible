@@ -144,6 +144,9 @@ impl Phone {
                     "device": config.as_ref().map(|config| config.device_id.clone()),
                     "account": config.as_ref().and_then(|config| config.account.as_ref().map(|account| account.name.clone())),
                     "agent_running": self.agent.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_some(),
+                    // Strict mode is on (shared by every device): the phone app protects itself
+                    // while it is (device owner: no uninstalling, no safe mode, …).
+                    "strict": machine::settings::is_protected(&self.data_directory),
                     // Another device runs a newer version: the server refuses this phone until
                     // its app is updated (it cannot update itself).
                     "behind": last_sync.error.as_deref().is_some_and(sync::protocol::refused_as_outdated),

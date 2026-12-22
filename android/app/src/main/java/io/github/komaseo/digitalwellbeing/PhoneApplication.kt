@@ -21,6 +21,8 @@ class PhoneApplication : Application() {
             error.toString()
         }
         if (startProblem.isNotEmpty()) Log.e("DigitalWellbeing", "the phone library did not start: $startProblem")
+        // Keeps the protection in step with strict mode, and the process (agent, sync) alive.
+        else Guard.start(this)
     }
 
     companion object {

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The app as device owner (set once with adb, docs/sync.md 11장): it needs no admin policy of
+     its own; the owner's powers (user restrictions, uninstall blocking, lock task) come with it. -->
+<device-admin>
+    <uses-policies />
+</device-admin>

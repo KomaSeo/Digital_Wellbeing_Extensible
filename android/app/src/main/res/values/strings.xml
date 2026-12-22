@@ -2,4 +2,6 @@
 <resources>
     <string name="app_name">Digital Wellbeing</string>
     <string name="screen_reader_description">Digital Wellbeing의 앱 검사입니다. 지금 앞에 있는 앱과 화면의 제목, 브라우저의 주소를 읽고, AI가 볼 때 화면을 캡처합니다. 지금 할 일과 상관없는 앱이면 홈 화면으로 보냅니다. 읽은 것은 이 휴대폰의 AI 검사에만 쓰입니다.</string>
+    <string name="guard_channel">보호</string>
+    <string name="guard_text">이 휴대폰에서 할 일과 엄격 모드를 지키고 있습니다</string>
 </resources>

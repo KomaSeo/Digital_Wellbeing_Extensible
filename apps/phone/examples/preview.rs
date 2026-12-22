@@ -16,6 +16,7 @@ use std::sync::Arc;
 
 /// Stands in for `MainActivity.Bridge`: calls go to `/call`, stored values to localStorage.
 const BRIDGE: &str = r#"<script>
+const startQuery = new URLSearchParams(location.search);
 window.DigitalWellbeing = {
   call(callId, method, params) {
     fetch("/call", { method: "POST", body: JSON.stringify({ method, params }) })
@@ -28,7 +29,14 @@ window.DigitalWellbeing = {
   openDownload() { window.open("about:blank"); },
   screenReaderOn() { return localStorage.getItem("dw_screen_reader") === "on"; },
   openScreenReaderSettings() { localStorage.setItem("dw_screen_reader", "on"); },
-  takeScreen() { const screen = new URLSearchParams(location.search).get("screen") || ""; history.replaceState(null, "", "/"); return screen; },
+  // The protection as the preview pretends it: ?owner=1&lock=1 in the address.
+  protection() {
+    return JSON.stringify({ owner: startQuery.get("owner") === "1", lockToApp: startQuery.get("lock") === "1", updating: false,
+      setup: "adb shell dpm set-device-owner io.github.komaseo.digitalwellbeing/.OwnerReceiver" });
+  },
+  releaseOwner() { return true; },
+  updateNow() {},
+  takeScreen() { const screen = startQuery.get("screen") || ""; startQuery.delete("screen"); return screen; },
 };
 </script>
 "#;

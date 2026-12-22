@@ -335,7 +335,7 @@ async function load() {
       ui.block = { entry: status.last_block, step: "ask", target: "", site: false, purpose: "", task: "", reason: "" };
       ui.tab = "work"; ui.form = null; ui.split = null;
       lastShown = "";
-    } else if (screen === "lock") {
+    } else if (screen === "lock" || screen === "relock") {
       ui.tab = "work"; lastShown = "";
     }
   } catch (error) {
@@ -405,17 +405,58 @@ function renderHeader() {
   if (status.settings_questions_due > 0) {
     main.append(notice("예약된 업데이트가 답을 기다립니다. PC의 Focus 앱 설정 탭에서 답하세요.", "warning"));
   }
+  const protection = protectionState();
+  // Strict mode and the app check turned off: the phone is locked to this app until it is on.
+  if (protection.lockToApp) {
+    main.append(el("div", { class: "notice error" }, [
+      "엄격 모드에서 앱 검사가 꺼져, 다시 켤 때까지 이 앱(과 설정, 전화)만 쓸 수 있습니다. 접근성 설정에서 Digital Wellbeing을 다시 켜세요.",
+      el("div", { class: "buttons" }, el("button", { class: "primary", text: "접근성 설정 열기", onclick: () => app.openScreenReaderSettings() })),
+    ]));
+  }
   if (phone.behind) {
     main.append(el("div", { class: "notice error" }, [
-      "다른 기기가 새 버전이라 이 휴대폰은 동기화를 멈췄습니다. 새 앱을 내려받아 설치하면 다시 동기화합니다(지우지 않고 그 위에 설치합니다).",
-      el("div", { class: "buttons" }, el("button", { class: "primary", text: "새 버전 내려받기", onclick: () => app.openDownload() })),
+      protection.updating
+        ? "다른 기기가 새 버전이라 이 휴대폰은 동기화를 멈췄습니다. 새 버전을 설치하는 중입니다."
+        : "다른 기기가 새 버전이라 이 휴대폰은 동기화를 멈췄습니다. 새 앱을 설치하면 다시 동기화합니다(지우지 않고 그 위에 설치합니다)." +
+          (protection.owner ? " 기기 소유자라서 묻지 않고 저절로 설치합니다." : ""),
+      protection.updating ? null : el("div", { class: "buttons" }, el("button", { class: "primary", text: "새 버전 설치", onclick: () => {
+        if (app.updateNow) app.updateNow(); else app.openDownload();
+      } })),
     ]));
   } else if (phone.last_sync && phone.last_sync.error) {
     main.append(notice("동기화하지 못했습니다: " + phone.last_sync.error, "warning"));
   }
 }
 
+// The phone's protection as the app reports it (device owner, locked to the app, updating).
+function protectionState() {
+  try { return app.protection ? JSON.parse(app.protection()) : {}; } catch (error) { return {}; }
+}
+
+// "이 휴대폰의 보호": the device owner keeps the app from being removed or escaped in strict mode.
+function renderProtection() {
+  const protection = protectionState();
+  const strict = !!phone.strict;
+  const box = el("details", { class: "card", style: "padding: 8px 12px; margin-top: 18px" }, [el("summary", { text: "이 휴대폰의 보호" })]);
+  if (!protection.owner) {
+    box.append(el("p", { text: "이 앱은 아직 기기 소유자가 아닙니다. 기기 소유자가 되면 엄격 모드 동안 이 앱 지우기, 안전 모드, 설정의 공장 초기화, 개발자 옵션, 앱 강제 종료가 막히고, 앱 검사를 끄면 다시 켤 때까지 이 앱만 쓸 수 있습니다. 엄격 모드가 끝나면 모두 풀립니다." }));
+    box.append(el("p", { class: "hint", text: "한 번만 하면 됩니다. 1) 휴대폰의 설정 → 계정에서 구글 계정과 다른 계정을 잠시 모두 지우고, 보안 폴더나 두 번째 사용자가 있으면 지웁니다. 2) 개발자 옵션의 USB 디버깅을 켜고 PC에 연결합니다. 3) PC에서 아래 명령을 실행합니다. 4) 계정에 다시 로그인합니다. 자세한 것은 docs/sync.md 11장에 있습니다." }));
+    box.append(el("pre", { style: "white-space: pre-wrap; word-break: break-all; font-size: 13px; background: var(--background); padding: 8px; border-radius: 8px", text: protection.setup || "" }));
+  } else if (strict) {
+    box.append(el("p", { text: "보호 중입니다. 엄격 모드 동안 이 앱 지우기, 안전 모드, 설정의 공장 초기화, 개발자 옵션과 USB 디버깅, 앱 강제 종료와 데이터 지우기, 새 사용자, 날짜와 시간 바꾸기가 막혀 있습니다. 엄격 모드가 끝나면 모두 풀립니다." }));
+  } else {
+    box.append(el("p", { text: "기기 소유자입니다. 엄격 모드를 켜면 보호가 시작됩니다(지금은 아무것도 막지 않습니다)." }));
+    box.append(el("div", { class: "buttons" }, el("button", { class: "danger", text: "기기 소유자 해제", onclick: () => {
+      if (!confirm("기기 소유자를 해제할까요? 다시 하려면 계정을 지우고 PC에서 명령을 실행해야 합니다.")) return;
+      message = app.releaseOwner() ? { tone: "", text: "기기 소유자를 해제했습니다." } : { tone: "error", text: "해제하지 못했습니다." };
+      render();
+    } })));
+  }
+  main.append(box);
+}
+
 function renderFooter() {
+  if (app.protection) renderProtection();
   const sync = phone.last_sync || {};
   main.append(el("div", { class: "footer" }, [
     el("p", { class: "weak", text:
@@ -480,6 +521,8 @@ const REASON_START = {
 // The app check (Settings → Accessibility): on or off, and how to turn it on.
 function renderScreenReader() {
   if (!app.screenReaderOn) return;
+  // Locked to the app: the notice at the top already says how to turn it on.
+  if (protectionState().lockToApp) return;
   const on = app.screenReaderOn();
   if (on) {
     main.append(el("p", { class: "weak" }, [el("span", { class: "tone-green", text: "● " }), "앱 검사 켜짐: AI가 지금 할 일에 비추어 이 휴대폰의 앱을 봅니다."]));

@@ -27,8 +27,30 @@ class MainActivity : Activity() {
     private val requests = Executors.newCachedThreadPool()
 
     companion object {
-        /** The extra that says which screen [ScreenReader] opened the app for. */
+        /** The extra that says which screen [ScreenReader] or [Guard] opened the app for. */
         const val SCREEN = "screen"
+
+        /** This app is on the screen (the guard brings it back when it must). */
+        @Volatile
+        var inFront = false
+    }
+
+    private val lockHandler = android.os.Handler(android.os.Looper.getMainLooper())
+
+    /** Enter or leave lock task as the guard says ([ProtectionPlan.lockToApp]), every second. */
+    private val lockCheck = object : Runnable {
+        override fun run() {
+            val activities = getSystemService(android.app.ActivityManager::class.java)
+            val locked = activities.lockTaskModeState != android.app.ActivityManager.LOCK_TASK_MODE_NONE
+            val policies = Protection.policies(this@MainActivity)
+            try {
+                if (Guard.lockToApp && !locked && policies.isLockTaskPermitted(packageName)) startLockTask()
+                if (!Guard.lockToApp && locked) stopLockTask()
+            } catch (error: Exception) {
+                android.util.Log.e("DigitalWellbeing", "lock task: $error")
+            }
+            lockHandler.postDelayed(this, 1000)
+        }
     }
 
     /** The screen the app was opened for by [ScreenReader] ("block", "lock"), until the page takes it. */
@@ -96,12 +118,16 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        inFront = true
+        lockHandler.post(lockCheck)
         webView.onResume()
         webView.resumeTimers()
         webView.evaluateJavascript("window.phoneResume && window.phoneResume()", null)
     }
 
     override fun onPause() {
+        inFront = false
+        lockHandler.removeCallbacks(lockCheck)
         // No polling while the app is not on the screen.
         webView.onPause()
         webView.pauseTimers()
@@ -141,7 +167,29 @@ class MainActivity : Activity() {
             runOnUiThread { startActivity(ScreenReader.settingsIntent()) }
         }
 
-        /** The screen the app was opened for ("block", "lock" or ""), once. */
+        /**
+         * The phone's protection: `owner` (device owner), `lockToApp`, `updating`, and the adb
+         * command that makes the app the device owner.
+         */
+        @JavascriptInterface
+        fun protection(): String = JSONObject()
+            .put("owner", Protection.isOwner(this@MainActivity))
+            .put("lockToApp", Guard.lockToApp)
+            .put("updating", Updater.running)
+            .put("setup", Protection.setupCommand(this@MainActivity))
+            .toString()
+
+        /** Stop being the device owner (the page offers it only outside strict mode). */
+        @JavascriptInterface
+        fun releaseOwner(): Boolean = Protection.release(this@MainActivity)
+
+        /** Install the newest app: silently as device owner, else through Android's question. */
+        @JavascriptInterface
+        fun updateNow() {
+            Updater.install(this@MainActivity)
+        }
+
+        /** The screen the app was opened for ("block", "lock", "relock" or ""), once. */
         @JavascriptInterface
         fun takeScreen(): String = pendingScreen.also { pendingScreen = "" }
 
