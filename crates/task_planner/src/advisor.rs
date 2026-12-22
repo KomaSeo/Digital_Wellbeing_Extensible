@@ -15,6 +15,7 @@ use crate::model::{
 };
 use crate::outline::Outline;
 use ai_client::claude::{text_block, ClaudeClient};
+use ai_client::states::AiCall;
 use ai_client::{AiSettings, JudgeError};
 use chrono::{DateTime, Local, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
@@ -702,14 +703,38 @@ impl ClaudeAdvisor {
     fn purpose(&self, purpose: &str) -> String {
         format!("{}{purpose}", self.label)
     }
+
+    /// Ask `client` for a `call` of the planner: with the temporary states for the planner
+    /// itself, without them in a simulation (whose calls are labeled), which must not read
+    /// or change the real states.
+    #[allow(clippy::too_many_arguments)]
+    fn ask<T: serde::de::DeserializeOwned>(
+        &self,
+        client: &ClaudeClient,
+        call: AiCall,
+        purpose: &str,
+        system: &str,
+        content: Vec<Value>,
+        schema: Value,
+        effort: &str,
+    ) -> Result<T, JudgeError> {
+        let purpose = self.purpose(purpose);
+        if self.label.is_empty() {
+            client.structured_for(call, &purpose, system, content, schema, effort)
+        } else {
+            client.structured(&purpose, system, content, schema, effort)
+        }
+    }
 }
 
 impl Advisor for ClaudeAdvisor {
     fn pick(&self, request: &PickRequest) -> Result<Pick, JudgeError> {
         // `medium`: rare call, and weighing deadlines against priorities
         // benefits from some reasoning.
-        self.client.structured(
-            &self.purpose("planner pick"),
+        self.ask(
+            &self.client,
+            AiCall::TaskPick,
+            "planner pick",
             request.instructions,
             question(request.life_rules, request.open, pick_text(request)),
             pick_schema(),
@@ -719,8 +744,10 @@ impl Advisor for ClaudeAdvisor {
 
     fn review(&self, request: &ReviewRequest) -> Result<Review, JudgeError> {
         let content = question(request.life_rules, request.open, review_text(request));
-        self.client.structured(
-            &self.purpose("planner review"),
+        self.ask(
+            &self.client,
+            AiCall::TaskChangeReview,
+            "planner review",
             request.instructions,
             content,
             change_review_schema(),
@@ -729,8 +756,10 @@ impl Advisor for ClaudeAdvisor {
     }
 
     fn plan_week(&self, request: &WeekPlanRequest) -> Result<WeekPlanAnswer, JudgeError> {
-        self.client.structured(
-            &self.purpose("week plan"),
+        self.ask(
+            &self.client,
+            AiCall::WeekPlan,
+            "week plan",
             request.instructions,
             vec![text_block(week_plan_text(request))],
             week_plan_schema(),
@@ -739,8 +768,10 @@ impl Advisor for ClaudeAdvisor {
     }
 
     fn review_todo_change(&self, request: &TodoChangeRequest) -> Result<TodoReview, JudgeError> {
-        self.client.structured(
-            &self.purpose("to-do change review"),
+        self.ask(
+            &self.client,
+            AiCall::TodoReview,
+            "to-do change review",
             request.instructions,
             uncached(question(
                 request.life_rules,
@@ -753,8 +784,10 @@ impl Advisor for ClaudeAdvisor {
     }
 
     fn choose_usage_rules(&self, request: &UsageRulesRequest) -> Result<Vec<String>, JudgeError> {
-        let answer: UsageRulesAnswer = self.small.structured(
-            &self.purpose("usage rules"),
+        let answer: UsageRulesAnswer = self.ask(
+            &self.small,
+            AiCall::UsageRules,
+            "usage rules",
             USAGE_RULES_PROMPT,
             vec![text_block(usage_rules_text(request))],
             usage_rules_schema(request.usage_rules),
@@ -767,8 +800,10 @@ impl Advisor for ClaudeAdvisor {
         &self,
         request: &AppointmentRequest,
     ) -> Result<AppointmentReview, JudgeError> {
-        self.client.structured(
-            &self.purpose("appointment review"),
+        self.ask(
+            &self.client,
+            AiCall::AppointmentReview,
+            "appointment review",
             request.instructions,
             question(request.life_rules, request.open, appointment_text(request)),
             appointment_review_schema(),

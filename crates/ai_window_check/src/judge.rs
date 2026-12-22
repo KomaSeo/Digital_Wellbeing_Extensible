@@ -2,6 +2,7 @@
 //! with Claude.
 
 use crate::claude::{jpeg_block, text_block, ClaudeClient};
+use ai_client::states::AiCall;
 pub use ai_client::JudgeError;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -37,11 +38,11 @@ distracting (a search page whose topic is unclear, a chat app with mixed \
 conversations); the user would rather keep a borderline app than lose work to a \
 wrong block.
 
-Sometimes the user was explicitly granted this app or website for a stated \
-purpose. Then judge the current use against that purpose as well: on_task when \
-it serves the purpose or the task, off_task when it is used for something \
-else (for example a video site granted for one tutorial, now showing \
-unrelated entertainment).
+Temporary states (listed at the end of the question) widen or narrow what fits \
+for a while, for example a purpose the user was allowed apps or websites for \
+after an access request. What a state says \"for this decision\" is binding like \
+the usage rules: a window it calls on_task is on_task (not unsure), on whatever \
+app or site; a window it calls off_task is off_task.
 
 You may also get a list of the user's other open windows, by title only (no \
 screenshot): browser windows with the title of the tab each shows, and other \
@@ -126,8 +127,6 @@ pub struct JudgeRequest<'a> {
     pub search_query: Option<&'a str>,
     /// JPEG bytes.
     pub screenshot: Option<&'a [u8]>,
-    /// Purpose of an access grant covering this window, if any.
-    pub grant_purpose: Option<&'a str>,
     /// The other open windows to judge as well (title only).
     pub others: &'a [OtherWindow],
     /// Asked of a larger model after a smaller one did not find every window on task
@@ -183,7 +182,8 @@ impl Judge for ClaudeJudge {
     fn judge(&self, request: &JudgeRequest) -> Result<Judgement, JudgeError> {
         // Effort `low`: a single classification needs little reasoning, and
         // this runs every check interval.
-        self.client.structured(
+        self.client.structured_for(
+            AiCall::WindowCheck,
             if request.escalated {
                 escalation_purpose(self.client.model())
             } else {
@@ -238,7 +238,7 @@ fn user_text(request: &JudgeRequest) -> String {
     format!(
         "Declared task:\n{task}\n\n\
          Recent foreground activity (oldest first):\n{history}\n\n\
-         In front right now: {process} — \"{title}\"\n{grant}{youtube}{search}{shot}{others}",
+         In front right now: {process} — \"{title}\"\n{youtube}{search}{shot}{others}",
         task = request.task.trim(),
         history = if request.history.is_empty() {
             "(none yet)"
@@ -247,13 +247,6 @@ fn user_text(request: &JudgeRequest) -> String {
         },
         process = request.process_name,
         title = request.title,
-        grant = match request.grant_purpose {
-            Some(purpose) => format!(
-                "The user was granted this app/site for this purpose: \"{}\"\n",
-                purpose.trim()
-            ),
-            None => String::new(),
-        },
         youtube = if request.youtube {
             "This is YouTube. Blocks on YouTube apply to one channel, not the \
              whole site, so judge the channel's video or page in front, and \
@@ -357,7 +350,6 @@ mod tests {
             youtube: true,
             search_query: None,
             screenshot: Some(&[1, 2, 3]),
-            grant_purpose: None,
             others: &[],
         };
         let body = client.body(
@@ -389,29 +381,5 @@ mod tests {
         let judgement: Judgement =
             serde_json::from_str(r#"{"verdict":"on_task","reason":"docs"}"#).unwrap();
         assert!(judgement.channel.is_empty());
-    }
-
-    #[test]
-    fn grant_purpose_is_part_of_the_question() {
-        let request = JudgeRequest {
-            escalated: false,
-            task: "write thesis",
-            history: "",
-            process_name: "chrome.exe",
-            title: "Rust 강의 - YouTube",
-            youtube: false,
-            search_query: None,
-            screenshot: None,
-            grant_purpose: Some("Rust 비동기 강의 시청"),
-            others: &[],
-        };
-        assert!(user_text(&request)
-            .contains("granted this app/site for this purpose: \"Rust 비동기 강의 시청\""));
-        let plain = JudgeRequest {
-            escalated: false,
-            grant_purpose: None,
-            ..request
-        };
-        assert!(!user_text(&plain).contains("granted"));
     }
 }

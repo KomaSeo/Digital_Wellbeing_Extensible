@@ -341,6 +341,7 @@ impl FocusApp {
             Some(planner) => self.now_ui(ui, status, &planner),
             None => self.empty_list_ui(ui, status),
         }
+        self.states_ui(ui, status);
         if !status.blocked.is_empty() {
             ui.horizontal(|ui| {
                 ui.label(format!(

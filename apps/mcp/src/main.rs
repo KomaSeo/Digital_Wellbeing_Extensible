@@ -113,8 +113,8 @@ mod tests {
             "blocked": [],
             "planner": null,
             "last_decision": null,
-            "grants": [],
-            "grant_log": [],
+            "states": [],
+            "access_log": [],
             "last_access": null
         }))
         .unwrap()

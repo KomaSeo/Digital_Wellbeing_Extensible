@@ -1,7 +1,6 @@
 //! Responsibility: Connect the window check's monitor to the enforcer (BlockRule).
 
 use crate::monitor::FocusMonitor;
-use chrono::Utc;
 use enforcer::{normalize_process_name, BlockEvent, BlockRule, ProcessSnapshot};
 use std::sync::Arc;
 
@@ -53,18 +52,11 @@ impl BlockRule for AiWindowCheck {
             .collect()
     }
 
-    /// Always-allowed programs, browsers (their tabs are judged instead) and programs with
-    /// an access grant are never closed as another program's helper.
+    /// Always-allowed programs and browsers (their tabs are judged instead) are never closed
+    /// as another program's helper.
     fn keeps(&self, process: &ProcessSnapshot) -> bool {
         let config = self.monitor.store().get();
-        config.is_always_allowed(&process.name)
-            || config.is_browser(&process.name)
-            || self
-                .monitor
-                .grants()
-                .get()
-                .covering(Utc::now(), &config, &process.name, "")
-                .is_some()
+        config.is_always_allowed(&process.name) || config.is_browser(&process.name)
     }
 }
 

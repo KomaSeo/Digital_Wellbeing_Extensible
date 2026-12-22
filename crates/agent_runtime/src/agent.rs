@@ -1,5 +1,6 @@
 //! Responsibility: Start the rule engine (list rule, AI focus monitor, task planner, access
-//! grants) for one user session, and reload the admin's settings when they change.
+//! requests, temporary states) for one user session, and reload the admin's settings when they
+//! change.
 //!
 //! On a PC the service starts the agent *inside* a user's session but with the service's
 //! SYSTEM token (`digital-wellbeing-service agent`). Consequences:
@@ -13,8 +14,9 @@
 //! during setup; once protected, after three confirmations, see
 //! `machine::settings`); every agent reloads changed files within a few seconds. The files it
 //! writes are `planner_state.json` (task assignment, change requests),
-//! `grants\<user>.json` (this user's access grants) and `blocks\<user>.json`
-//! (blocks in force, so logging out and back in does not lift them).
+//! `grants\<user>.json` (this user's access requests), `states\<user>.json` (this user's
+//! temporary states, `ai_client::states`) and `blocks\<user>.json` (blocks in force, so logging
+//! out and back in does not lift them).
 //!
 //! On a phone the app's native library starts the same agent in its own process
 //! ([`AgentSetup`]): the phone's screen reader stands in for the desktop, no process is closed
@@ -24,9 +26,11 @@
 use agent_api::user_api::AgentApi;
 use ai_client::claude::ClaudeClient;
 use ai_client::connection::{self, Connection, KeyProblem};
+use ai_client::states::{self as temporary_states, AiCall, StateBook, MAX_STATE_MINUTES};
 use ai_client::usage::UsageRecorder;
 use ai_client::JudgeError;
-use ai_window_check::grants::GrantState;
+use ai_window_check::access_review::{purpose_state, AccessDecision};
+use ai_window_check::grants::{GrantState, GrantTarget};
 use ai_window_check::platform::Desktop;
 use ai_window_check::{
     claude_judge_provider, AiFocusStore, AiWindowCheckHandle, FocusMonitor, SavedBlocks,
@@ -96,7 +100,11 @@ pub fn start(setup: AgentSetup) -> anyhow::Result<RunningAgent> {
     machine::login::set_session_user(&user);
     machine::login::on_change(on_login_change);
     let profile = machine::login::profile_for(&machine::data_dir(), &user);
-    let grants = JsonStore::<GrantState>::open(machine::grants_path_for(&profile), true)?;
+    let access_log = JsonStore::<GrantState>::open(machine::grants_path_for(&profile), true)?;
+    // Every AI call of this agent reads the person's temporary states and may change them.
+    let state_book = JsonStore::<StateBook>::open(machine::states_path_for(&profile), true)?;
+    states_from_old_grants(&access_log, &state_book, chrono::Utc::now());
+    temporary_states::install(state_book);
     let blocks = JsonStore::<SavedBlocks>::open(machine::blocks_path_for(&profile), true)?;
     // Every Claude call of this agent (focus checks, planner, access reviews) is counted;
     // the daily budget adds up every user's file.
@@ -117,7 +125,7 @@ pub fn start(setup: AgentSetup) -> anyhow::Result<RunningAgent> {
         });
     let monitor = Arc::new(
         FocusMonitor::new(ai_store.clone(), desktop, claude_judge_provider())
-            .with_grants(grants)
+            .with_access_log(access_log)
             .with_block_store(blocks)
             .with_usage(Arc::clone(&usage))
             .with_lockdown({
@@ -184,7 +192,7 @@ pub fn start(setup: AgentSetup) -> anyhow::Result<RunningAgent> {
         });
     }
 
-    let grants = monitor.grants().clone();
+    let access_log = monitor.access_log().clone();
     let reload_monitor = Arc::clone(&monitor);
     let login = (user.clone(), profile.clone());
     thread::spawn(move || {
@@ -192,7 +200,7 @@ pub fn start(setup: AgentSetup) -> anyhow::Result<RunningAgent> {
             list_store,
             ai_store,
             planner_config,
-            grants,
+            access_log,
             reload_monitor,
             login,
         )
@@ -287,12 +295,76 @@ fn connection_probe_loop(ai_store: AiFocusStore) {
     }
 }
 
+/// Before rc.132 an approved access request was a grant on the app or site, kept in the
+/// access-request file; the grants still in force become temporary states once (at most a
+/// day), and the file is written again without them.
+fn states_from_old_grants(
+    access_log: &JsonStore<GrantState>,
+    state_book: &JsonStore<StateBook>,
+    now: chrono::DateTime<chrono::Utc>,
+) {
+    let Some(path) = access_log.path() else {
+        return;
+    };
+    let Some(old_grants) = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .and_then(|file| {
+            file.get("grants")
+                .and_then(|grants| grants.as_array().cloned())
+        })
+        .filter(|grants| !grants.is_empty())
+    else {
+        return;
+    };
+    for grant in &old_grants {
+        let Ok(target) = serde_json::from_value::<GrantTarget>(grant["target"].clone()) else {
+            continue;
+        };
+        let until = grant["until"]
+            .as_str()
+            .and_then(|until| chrono::DateTime::parse_from_rfc3339(until).ok());
+        let minutes = match until {
+            // Once "until revoked": now a day at most.
+            None => MAX_STATE_MINUTES,
+            Some(until) if until > now => u32::try_from(
+                (until.with_timezone(&chrono::Utc) - now)
+                    .num_minutes()
+                    .max(1),
+            )
+            .unwrap_or(MAX_STATE_MINUTES),
+            Some(_) => continue,
+        };
+        let decision = AccessDecision {
+            approved: true,
+            minutes,
+            reply: String::new(),
+            window_check_rule: String::new(),
+        };
+        let purpose = grant["purpose"].as_str().unwrap_or_default();
+        let new = purpose_state(&target, purpose, &decision, minutes);
+        if let Err(error) =
+            state_book.update(|book| book.add(&new, AiCall::AccessReview, minutes, now))
+        {
+            warn!("could not keep an old grant as a temporary state: {error}");
+        }
+    }
+    // Written again without the old list (it is no longer read).
+    match access_log.update(|_| ()) {
+        Ok(()) => info!(
+            "{} old access grants became temporary states",
+            old_grants.len()
+        ),
+        Err(error) => warn!("could not rewrite the access-request file: {error}"),
+    }
+}
+
 /// Pick up edits to the config files (made through any agent's `settings_put`).
 fn reload_loop(
     list_store: ListStore,
     ai_store: AiFocusStore,
     planner_config: JsonStore<PlannerConfig>,
-    grants: JsonStore<GrantState>,
+    access_log: JsonStore<GrantState>,
     monitor: Arc<FocusMonitor>,
     (windows_user, profile): (String, String),
 ) {
@@ -349,13 +421,17 @@ fn reload_loop(
                 Err(error) => warn!("reload {}: {error}; retrying", ai_focus_path.display()),
             }
         }
-        // Grants another device gave (taken in by sync); the planner state and the blocks
-        // take theirs in on their own (`TaskPlanner::resume`, `FocusMonitor::save_blocks`).
-        if grants.changed_on_disk() {
-            match grants.reload() {
-                Ok(()) => info!("took in changed grants"),
-                Err(error) => warn!("reload grants: {error}; retrying"),
+        // Access requests and temporary states another device made (taken in by sync); the
+        // planner state and the blocks take theirs in on their own (`TaskPlanner::resume`,
+        // `FocusMonitor::save_blocks`).
+        if access_log.changed_on_disk() {
+            match access_log.reload() {
+                Ok(()) => info!("took in changed access requests"),
+                Err(error) => warn!("reload access requests: {error}; retrying"),
             }
+        }
+        if temporary_states::reload_if_changed() {
+            info!("took in changed temporary states");
         }
         if now.2 != seen.2 {
             match planner_config.reload() {

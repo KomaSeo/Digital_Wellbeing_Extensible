@@ -381,9 +381,12 @@ pub struct SettingsSnapshot {
     /// Setup is over: edits are scheduled and need three confirmations.
     pub protected: bool,
     pub reservations: Reservations,
-    /// Read-only views: `planner_state.json` and every user's grants and blocks files.
+    /// Read-only views: `planner_state.json` and every user's access requests, temporary
+    /// states and blocks files.
     pub planner_state: Value,
     pub grants: BTreeMap<String, Value>,
+    #[serde(default)]
+    pub states: BTreeMap<String, Value>,
     pub blocks: BTreeMap<String, Value>,
     /// Every user's token usage file (see `ai_client::usage`).
     pub usage: BTreeMap<String, Value>,
@@ -764,6 +767,7 @@ pub fn snapshot(data_directory: &Path) -> Result<SettingsSnapshot, String> {
         reservations: read_reservations(data_directory),
         planner_state: read_json(&data_directory.join("planner_state.json")),
         grants: read_folder(&data_directory.join("grants")),
+        states: read_folder(&data_directory.join("states")),
         blocks: read_folder(&data_directory.join("blocks")),
         usage: read_folder(&data_directory.join("usage")),
         models: crate::model_catalog::load(data_directory),
@@ -2320,9 +2324,9 @@ mod direction_tests {
         let ai_focus = json!({
             "always_allow": ["a.exe"], "private_apps": ["p.exe"], "strikes_to_block": 2,
             "max_grant_minutes": 120, "check_interval_secs": 60, "recheck_minutes": 15,
-            "send_screenshot": false, "allow_permanent_grants": true, "daily_budget_usd": 1.0,
+            "send_screenshot": false, "daily_budget_usd": 1.0,
             "comparison_percent": 1, "updatable_programs": ["Kakao.KakaoTalk"],
-            "revoked_grants": ["g1"], "always_blocked_sites": ["reddit"], "unblocked": ["b1"],
+            "ended_states": ["s1"], "always_blocked_sites": ["reddit"], "unblocked": ["b1"],
             "model": "m", "api_key": "k", "browsers": ["chrome.exe"], "updated_at": "t",
             "visible_runs": ["창을 보여 주고 설치: a.exe [v1]"],
         });
@@ -2356,7 +2360,6 @@ mod direction_tests {
             ("ai_focus", "recheck_minutes", json!(20), Looser),
             ("ai_focus", "recheck_minutes", json!(0), Stricter),
             ("ai_focus", "send_screenshot", json!(true), Stricter),
-            ("ai_focus", "allow_permanent_grants", json!(false), Stricter),
             ("ai_focus", "daily_budget_usd", json!(2.0), Stricter),
             ("ai_focus", "daily_budget_usd", json!(0.0), Stricter),
             ("ai_focus", "daily_budget_usd", json!(0.5), Looser),
@@ -2377,8 +2380,8 @@ mod direction_tests {
                 json!("-Kakao.KakaoTalk"),
                 Neutral,
             ),
-            ("ai_focus", "revoked_grants", json!("+g2"), Stricter),
-            ("ai_focus", "revoked_grants", json!("-g1"), Looser),
+            ("ai_focus", "ended_states", json!("+s2"), Stricter),
+            ("ai_focus", "ended_states", json!("-s1"), Looser),
             (
                 "ai_focus",
                 "always_blocked_sites",
@@ -2480,7 +2483,7 @@ mod direction_tests {
         let in_force = json!({
             "always_allow": ["a.exe"], "strikes_to_block": 2, "send_screenshot": false,
             "daily_budget_usd": 1.0, "recheck_minutes": 15, "check_interval_secs": 60,
-            "revoked_grants": [], "unblocked": [], "model": "m",
+            "ended_states": [], "unblocked": [], "model": "m",
             "updatable_programs": ["Kakao.KakaoTalk"],
         });
         let direction_of = |after: Value| {
@@ -2516,10 +2519,7 @@ mod direction_tests {
         assert_eq!(direction_of(with("daily_budget_usd", json!(0.5))), Looser);
         assert_eq!(direction_of(with("recheck_minutes", json!(0))), Stricter);
         assert_eq!(direction_of(with("recheck_minutes", json!(30))), Looser);
-        assert_eq!(
-            direction_of(with("revoked_grants", json!(["g1"]))),
-            Stricter
-        );
+        assert_eq!(direction_of(with("ended_states", json!(["s1"]))), Stricter);
         assert_eq!(direction_of(with("unblocked", json!(["b1"]))), Looser);
         assert_eq!(direction_of(with("model", json!("other"))), Looser);
 

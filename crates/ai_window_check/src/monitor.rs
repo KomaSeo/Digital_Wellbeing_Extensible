@@ -1,17 +1,18 @@
 //! Responsibility: Run the AI focus check: sample the foreground window, ask the judge on
-//! schedule, keep strikes, blocks and grants, and handle access requests.
+//! schedule, keep strikes and blocks, follow the temporary states, and handle access requests.
 
 use crate::access_review::{
-    claude_reviewer_provider, granted_length, AccessRequest, ReviewerProvider,
+    claude_reviewer_provider, granted_length, purpose_state, AccessRequest, ReviewerProvider,
 };
 use crate::config::{AiFocusConfig, AiFocusStore};
-use crate::grants::{Grant, GrantDuration, GrantEvent, GrantLogEntry, GrantState, GrantTarget};
+use crate::grants::{GrantDuration, GrantEvent, GrantLogEntry, GrantState, GrantTarget};
 use crate::judge::{
     ClaudeJudge, Judge, JudgeError, JudgeRequest, Judgement, OtherVerdict, OtherWindow, Verdict,
 };
 use crate::platform::{Desktop, Foreground, OpenWindow, Screenshot};
 use crate::store::JsonStore;
 use crate::usage::UsageRecorder;
+use ai_client::states::{self, AiCall};
 use browser_pages::{search, strip_browser_noise, youtube};
 use chrono::{DateTime, Duration as ChronoDuration, Local, Utc};
 use enforcer::{is_never_terminate, normalize_process_name};
@@ -219,7 +220,7 @@ pub struct MonitorState {
     pub task: String,
     pub history: VecDeque<ActivityEntry>,
     pub verdicts: VecDeque<VerdictLogEntry>,
-    /// Off-task verdicts in a row per app (or per grant of an app); see
+    /// Off-task verdicts in a row per app; see
     /// [`Self::apply_judgement`]. Browser tabs are blocked at the first one.
     strikes: HashMap<String, u32>,
     /// The task the blocks below belong to, as the check read it (see [`SavedBlocks`]).
@@ -248,6 +249,9 @@ pub struct MonitorState {
     pub last_error: Option<String>,
     /// The block made last (cleared when the task changes).
     pub last_block: Option<NewBlock>,
+    /// [`states::version`] when the verdicts were made: a state added, ended or expired makes
+    /// every window be judged again under it.
+    states_version: u64,
 }
 
 impl MonitorState {
@@ -256,6 +260,7 @@ impl MonitorState {
     /// session keeps them.
     pub fn reset(&mut self, task: &str) {
         *self = Self {
+            states_version: self.states_version,
             task: task.to_string(),
             history: std::mem::take(&mut self.history),
             verdicts: std::mem::take(&mut self.verdicts),
@@ -266,6 +271,18 @@ impl MonitorState {
             blocked_tabs: std::mem::take(&mut self.blocked_tabs),
             ..Default::default()
         };
+    }
+
+    /// Forget every verdict and strike when the temporary states in force changed (`version`):
+    /// the windows are judged again under the new states. `true` when they changed.
+    pub fn follow_states(&mut self, version: u64) -> bool {
+        if self.states_version == version {
+            return false;
+        }
+        self.states_version = version;
+        self.last_verdicts.clear();
+        self.strikes.clear();
+        true
     }
 
     /// Lift the blocks made for the task before (they are not kept for it) and take up those
@@ -585,7 +602,6 @@ impl MonitorState {
         config: &AiFocusConfig,
         foreground: &Foreground,
         judgement: Judgement,
-        grant: Option<&Grant>,
     ) -> Action {
         let is_browser = config.is_browser(&foreground.process_name);
         if is_browser {
@@ -596,7 +612,7 @@ impl MonitorState {
 
         let mut action = Action::None;
         let mut action_label = String::new();
-        if grant.is_none() && is_browser && self.tab_blocked(config, foreground) {
+        if is_browser && self.tab_blocked(config, foreground) {
             // Only now known to be a blocked channel (its first screenshot).
             action = Action::CloseTab;
             action_label = "tab closed (already blocked)".into();
@@ -628,12 +644,8 @@ impl MonitorState {
             }
         } else {
             // Closing an app can lose unsaved work, so an app needs
-            // `strikes_to_block` off-task verdicts in a row. Strikes on a
-            // granted app count per grant.
-            let key = match grant {
-                Some(active_grant) => format!("grant:{}", active_grant.id),
-                None => target.clone(),
-            };
+            // `strikes_to_block` off-task verdicts in a row.
+            let key = target.clone();
             match judgement.verdict {
                 Verdict::OnTask | Verdict::NotRelated => {
                     self.strikes.remove(&key);
@@ -661,10 +673,6 @@ impl MonitorState {
                 }
             }
         }
-        if grant.is_some() && action != Action::None {
-            action_label = format!("access revoked, {action_label}");
-        }
-
         if self.verdicts.len() >= VERDICT_LOG_CAPACITY {
             self.verdicts.pop_front();
         }
@@ -679,7 +687,7 @@ impl MonitorState {
         action
     }
 
-    /// Lift every block and strike a new grant covers.
+    /// Lift every block and strike an approved access request covers.
     pub fn unblock_matching(&mut self, target: &GrantTarget) {
         let covered = |key: &str, entry: &BlockedEntry| {
             target.matches_block_key(key) || target.matches_block_key(&format!("x|{}", entry.title))
@@ -768,7 +776,7 @@ pub fn claude_judge_provider() -> JudgeProvider {
 }
 
 /// Responsibility: Drive the check loop and access requests by combining MonitorState with the
-/// desktop, the judge, the reviewer and the grant store.
+/// desktop, the judge, the reviewer and the access-request log.
 ///
 /// Background worker: samples the foreground window, asks the judge on schedule,
 /// and keeps the block lists the [`crate::AiWindowCheck`] reports to the enforcer.
@@ -777,8 +785,8 @@ pub struct FocusMonitor {
     desktop: Box<dyn Desktop>,
     judge: JudgeProvider,
     state: Mutex<MonitorState>,
-    /// Access grants (`grants.json`); see `grants.rs`.
-    grants: JsonStore<GrantState>,
+    /// The access requests and the AI's decisions (`grants.json`); see `grants.rs`.
+    access_log: JsonStore<GrantState>,
     reviewer: ReviewerProvider,
     /// Held for a whole access request, so two clicks cannot race.
     access_busy: Mutex<()>,
@@ -794,14 +802,15 @@ pub struct FocusMonitor {
 }
 
 impl FocusMonitor {
-    /// Grants start in memory; use [`Self::with_grants`] to keep them in a file.
+    /// The access-request log starts in memory; use [`Self::with_access_log`] to keep it in a
+    /// file.
     pub fn new(store: AiFocusStore, desktop: Box<dyn Desktop>, judge: JudgeProvider) -> Self {
         Self {
             store,
             desktop,
             judge,
             state: Mutex::new(MonitorState::default()),
-            grants: JsonStore::in_memory(GrantState::default()),
+            access_log: JsonStore::in_memory(GrantState::default()),
             reviewer: claude_reviewer_provider(),
             access_busy: Mutex::new(()),
             blocks: JsonStore::in_memory(SavedBlocks::default()),
@@ -901,8 +910,8 @@ impl FocusMonitor {
         }
     }
 
-    pub fn with_grants(mut self, grants: JsonStore<GrantState>) -> Self {
-        self.grants = grants;
+    pub fn with_access_log(mut self, access_log: JsonStore<GrantState>) -> Self {
+        self.access_log = access_log;
         self
     }
 
@@ -928,8 +937,8 @@ impl FocusMonitor {
         self
     }
 
-    pub fn grants(&self) -> &JsonStore<GrantState> {
-        &self.grants
+    pub fn access_log(&self) -> &JsonStore<GrantState> {
+        &self.access_log
     }
 
     pub fn store(&self) -> &AiFocusStore {
@@ -1000,16 +1009,11 @@ impl FocusMonitor {
             self.save_blocks();
         }
 
-        self.tidy_grants(now, &config);
+        let states_version = self.tidy_states(now, &config);
 
         let Some(foreground) = self.desktop.foreground() else {
             return;
         };
-        let grant = self
-            .grants
-            .get()
-            .covering(now, &config, &foreground.process_name, &foreground.title)
-            .cloned();
         let exempt = self.exempt(&config, &foreground);
         let open = self.desktop.open_windows();
 
@@ -1017,7 +1021,6 @@ impl FocusMonitor {
             let mut state = self.state.lock();
             state.record(now, &foreground);
             if !exempt
-                && grant.is_none()
                 && config.is_browser(&foreground.process_name)
                 && state.tab_blocked(&config, &foreground)
             {
@@ -1034,7 +1037,6 @@ impl FocusMonitor {
                 })
                 .filter(|open_window| config.is_browser(&open_window.process_name))
                 .filter(|open_window| state.tab_blocked(&config, &open_window.as_foreground()))
-                .filter(|open_window| self.covering_grant(now, &config, open_window).is_none())
                 .map(|open_window| open_window.window)
                 .collect();
             let others = self.others_to_judge(now, &config, &state, &foreground, &open);
@@ -1063,29 +1065,15 @@ impl FocusMonitor {
                 title: truncate(&other.title, MAX_TITLE_CHARS),
             })
             .collect();
-        let result = self.run_judge(&config, &foreground, grant.as_ref(), &listed, judge_front);
-        // The judge call can take a while; if access to this window was granted
-        // (or revoked) meanwhile, the verdict was made under the old terms.
-        let grant_now = self
-            .grants
-            .get()
-            .covering(
-                now,
-                &self.store.get(),
-                &foreground.process_name,
-                &foreground.title,
-            )
-            .map(|current_grant| current_grant.id.clone());
-        if result.is_ok()
-            && grant_now
-                != grant
-                    .as_ref()
-                    .map(|original_grant| original_grant.id.clone())
-        {
+        let result = self.run_judge(&config, &foreground, &listed, judge_front);
+        // The judge call can take a while (and may itself add or end states); a verdict made
+        // under states that changed meanwhile is judged again under the new ones.
+        if result.is_ok() && states::version(Utc::now()) != states_version {
             info!(
-                "discarding verdict for {}: access changed during the check",
+                "judging {} again: the temporary states changed during the check",
                 foreground.process_name
             );
+            self.state.lock().note_call(now, &config, true);
             return;
         }
         let mut state = self.state.lock();
@@ -1112,17 +1100,10 @@ impl FocusMonitor {
                     "{} \"{}\": {:?} ({})",
                     foreground.process_name, foreground.title, judgement.verdict, judgement.reason
                 );
-                let reason = judgement.reason.clone();
-                let action =
-                    state.apply_judgement(now, &config, &foreground, judgement, grant.as_ref());
+                let action = state.apply_judgement(now, &config, &foreground, judgement);
                 drop(state);
                 for window in minimize {
                     self.desktop.minimize(window);
-                }
-                if action != Action::None {
-                    if let Some(grant) = &grant {
-                        self.revoke_for_misuse(now, grant, &reason);
-                    }
                 }
                 if action == Action::CloseTab && !self.close_tab_if_unchanged(&foreground) {
                     warn!(
@@ -1207,19 +1188,7 @@ impl FocusMonitor {
             || config.is_always_allowed(&window.process_name)
     }
 
-    fn covering_grant(
-        &self,
-        now: DateTime<Utc>,
-        config: &AiFocusConfig,
-        window: &OpenWindow,
-    ) -> Option<Grant> {
-        self.grants
-            .get()
-            .covering(now, config, &window.process_name, &window.title)
-            .cloned()
-    }
-
-    /// Open windows other than `foreground` that need a verdict: not exempt, not granted, not
+    /// Open windows other than `foreground` that need a verdict: not exempt, not
     /// already blocked, without a verdict that still stands; one per verdict key
     /// (the same app's other windows, the same page in two windows), at most
     /// [`MAX_OTHER_WINDOWS`].
@@ -1247,7 +1216,6 @@ impl FocusMonitor {
                 !self.exempt(config, &window_as_foreground)
                     && !blocked
                     && state.needs_judging(now, config, &window_as_foreground)
-                    && self.covering_grant(now, config, window).is_none()
                     && seen.insert(state.verdict_key(config, &window_as_foreground))
             })
             .take(MAX_OTHER_WINDOWS)
@@ -1289,11 +1257,7 @@ impl FocusMonitor {
         if purpose.chars().count() < MIN_PURPOSE_CHARS {
             return Err(AccessError::PurposeTooShort);
         }
-        if duration == GrantDuration::Permanent && !config.allow_permanent_grants {
-            return Err(AccessError::PermanentNotAllowed);
-        }
-
-        let recent: Vec<GrantLogEntry> = self.grants.get().log.iter().rev().cloned().collect();
+        let recent: Vec<GrantLogEntry> = self.access_log.get().log.iter().rev().cloned().collect();
         let history = self.state.lock().history_text();
         let reviewer = (self.reviewer)(&config)?;
         let decision = reviewer.review(&AccessRequest {
@@ -1303,11 +1267,17 @@ impl FocusMonitor {
             purpose,
             history: &history,
             recent: &recent,
-            max_minutes: config.max_grant_minutes.max(1),
-            permanent_allowed: config.allow_permanent_grants,
+            max_minutes: config.max_grant_minutes.clamp(1, states::MAX_STATE_MINUTES),
         })?;
 
         let length = granted_length(duration, &decision, &config);
+        // The purpose becomes a temporary state for the minutes granted: every window check
+        // reads it, so the purpose is allowed on any app or site (the owner: "허용을 State로
+        // 대체").
+        let state = length.and_then(|minutes| {
+            let new = purpose_state(&target, purpose, &decision, minutes);
+            states::update(|book| book.add(&new, AiCall::AccessReview, minutes, now)).flatten()
+        });
         let entry = GrantLogEntry {
             at: now,
             target: target.clone(),
@@ -1315,80 +1285,50 @@ impl FocusMonitor {
             event: GrantEvent::Requested {
                 duration,
                 approved: length.is_some(),
-                granted_minutes: length.flatten(),
+                granted_minutes: length,
             },
             message: decision.reply.clone(),
+            state_id: state
+                .as_ref()
+                .map(|made| made.id.clone())
+                .unwrap_or_default(),
         };
-        let grant = length.map(|minutes| Grant {
-            id: format!("g{}", now.timestamp_millis()),
-            target: target.clone(),
-            purpose: purpose.to_string(),
-            until: minutes.map(|minute_count| now + ChronoDuration::minutes(minute_count as i64)),
-            granted_at: now,
-            task: config.task.clone(),
-        });
-        self.grants.update(|grant_state| {
-            if let Some(grant) = grant.clone() {
-                grant_state.grants.push(grant);
-            }
-            grant_state.push_log(entry.clone());
-        })?;
-        if grant.is_some() {
+        self.access_log
+            .update(|access_log| access_log.push_log(entry.clone()))?;
+        if length.is_some() {
             info!("access granted: {} ({purpose})", target.label());
-            self.state.lock().unblock_matching(&target);
+            let mut monitor_state = self.state.lock();
+            monitor_state.unblock_matching(&target);
+            monitor_state.follow_states(states::version(now));
         }
         Ok(entry)
     }
 
-    /// Drop expired grants and those the admin revoked (logged).
-    fn tidy_grants(&self, now: DateTime<Utc>, config: &AiFocusConfig) {
-        let state = self.grants.get();
-        if state
-            .grants
-            .iter()
-            .all(|grant| grant.is_active(now, config))
-        {
-            return;
-        }
-        let result = self.grants.update(|grant_state| {
-            let (keep, ended): (Vec<_>, Vec<_>) = std::mem::take(&mut grant_state.grants)
-                .into_iter()
-                .partition(|grant| grant.is_active(now, config));
-            grant_state.grants = keep;
-            for grant in ended {
-                if config.revoked_grants.contains(&grant.id) {
-                    grant_state.push_log(GrantLogEntry {
-                        at: now,
-                        target: grant.target,
-                        purpose: grant.purpose,
-                        event: GrantEvent::RevokedByAdmin,
-                        message: String::new(),
-                    });
-                }
+    /// Keep the temporary states in step: read them again when another device changed them,
+    /// move the expired ones to the log, end those ended in the Settings tab, and forget the
+    /// verdicts when the set in force changed. Returns the version in force.
+    fn tidy_states(&self, now: DateTime<Utc>, config: &AiFocusConfig) -> u64 {
+        states::reload_if_changed();
+        let in_book = states::installed().map(|book| book.get());
+        if let Some(book) = in_book {
+            let expired = book.states.iter().any(|state| !state.is_active(now));
+            let ended = book
+                .active(now)
+                .any(|state| config.ended_states.contains(&state.id));
+            if expired || ended {
+                states::update(|book| {
+                    for id in &config.ended_states {
+                        book.end(id, None, "", now);
+                    }
+                    book.tidy(now);
+                });
             }
-        });
-        if let Err(error) = result {
-            warn!("could not save grants: {error}");
         }
-    }
-
-    fn revoke_for_misuse(&self, now: DateTime<Utc>, grant: &Grant, reason: &str) {
-        info!("access to {} revoked: {reason}", grant.target.label());
-        let result = self.grants.update(|grant_state| {
-            grant_state
-                .grants
-                .retain(|existing| existing.id != grant.id);
-            grant_state.push_log(GrantLogEntry {
-                at: now,
-                target: grant.target.clone(),
-                purpose: grant.purpose.clone(),
-                event: GrantEvent::RevokedForMisuse,
-                message: reason.to_string(),
-            });
-        });
-        if let Err(error) = result {
-            warn!("could not save grants: {error}");
+        let version = states::version(now);
+        if self.state.lock().follow_states(version) {
+            info!("the temporary states changed: windows are judged again");
         }
+        version
     }
 
     /// Ask the judge about the front window (when `judge_front`) and `others`, the models of
@@ -1402,7 +1342,6 @@ impl FocusMonitor {
         &self,
         config: &AiFocusConfig,
         foreground: &Foreground,
-        grant: Option<&Grant>,
         others: &[OtherWindow],
         judge_front: bool,
     ) -> Result<Judgement, JudgeError> {
@@ -1440,7 +1379,6 @@ impl FocusMonitor {
                 && youtube::is_youtube(&foreground.title),
             search_query: search_query.as_deref(),
             screenshot: screenshot.as_deref(),
-            grant_purpose: grant.map(|active_grant| active_grant.purpose.as_str()),
             others,
             escalated: false,
         };
@@ -1605,7 +1543,7 @@ mod tests {
         saw_others: Arc<Mutex<Vec<OtherWindow>>>,
         /// Runs once inside the next judge call (simulates something happening meanwhile).
         during_call: Hook,
-        saw_grant: Arc<Mutex<Option<String>>>,
+        saw_states: Arc<Mutex<Vec<String>>>,
         /// Foreground of the fake desktop, and what to switch it to mid-call.
         foreground: Arc<Mutex<Option<Foreground>>>,
         switch_to: Arc<Mutex<Option<Foreground>>>,
@@ -1629,7 +1567,12 @@ mod tests {
             }
             self.saw_screenshot
                 .store(request.screenshot.is_some(), Ordering::SeqCst);
-            *self.saw_grant.lock() = request.grant_purpose.map(str::to_string);
+            // The states reach the real judge through `structured_for`; this records what it
+            // would get.
+            *self.saw_states.lock() = ai_client::states::active(Utc::now())
+                .into_iter()
+                .map(|state| state.description)
+                .collect();
             *self.saw_others.lock() = request.others.to_vec();
             Ok(self.answer(request))
         }
@@ -1671,7 +1614,7 @@ mod tests {
         saw_others: Arc<Mutex<Vec<OtherWindow>>>,
         open: Arc<Mutex<Vec<OpenWindow>>>,
         minimized: Arc<Mutex<Vec<isize>>>,
-        saw_grant: Arc<Mutex<Option<String>>>,
+        saw_states: Arc<Mutex<Vec<String>>>,
         current: Arc<Mutex<Option<Foreground>>>,
         during_call: Hook,
         visible: Arc<Mutex<Vec<String>>>,
@@ -1699,7 +1642,11 @@ mod tests {
         let saw_others = Arc::new(Mutex::new(Vec::new()));
         let open = Arc::new(Mutex::new(Vec::new()));
         let minimized = Arc::new(Mutex::new(Vec::new()));
-        let saw_grant = Arc::new(Mutex::new(None));
+        let saw_states = Arc::new(Mutex::new(Vec::new()));
+        // Each test keeps its own temporary states.
+        ai_client::states::install_for_this_thread(JsonStore::in_memory(
+            ai_client::states::StateBook::default(),
+        ));
         let during_call: Hook = Arc::new(Mutex::new(None));
         let visible = Arc::new(Mutex::new(Vec::new()));
         let judge: Arc<dyn Judge> = Arc::new(FixedJudge {
@@ -1709,7 +1656,7 @@ mod tests {
             search_pattern: Arc::clone(&search_pattern),
             others_verdict: Arc::clone(&others_verdict),
             saw_others: Arc::clone(&saw_others),
-            saw_grant: Arc::clone(&saw_grant),
+            saw_states: Arc::clone(&saw_states),
             foreground: Arc::clone(&current),
             switch_to: Arc::clone(&switch_to),
             calls: Arc::clone(&calls),
@@ -1739,7 +1686,7 @@ mod tests {
             saw_others,
             open,
             minimized,
-            saw_grant,
+            saw_states,
             current,
             during_call,
             visible,
@@ -2148,6 +2095,7 @@ mod tests {
                 approved: self.approve,
                 minutes: self.minutes,
                 reply: if self.approve { "ok" } else { "no" }.into(),
+                window_check_rule: String::new(),
             })
         }
     }
@@ -2172,7 +2120,7 @@ mod tests {
             saw_others,
             open,
             minimized,
-            saw_grant,
+            saw_states,
             current,
             during_call,
             visible,
@@ -2192,7 +2140,7 @@ mod tests {
                 saw_others,
                 open,
                 minimized,
-                saw_grant,
+                saw_states,
                 current,
                 during_call,
                 visible,
@@ -2271,7 +2219,7 @@ mod tests {
                 ..
             }
         ));
-        assert!(fixture.monitor.grants().get().grants.is_empty());
+        assert!(ai_client::states::active(start_time).is_empty());
         assert_eq!(fixture.monitor.state().blocked_tabs.len(), 1);
     }
 
@@ -2300,22 +2248,24 @@ mod tests {
             .unwrap();
         assert!(fixture.monitor.state().blocked_tabs.is_empty());
 
-        // Still observed: the next check sees the grant's purpose.
+        // Still observed: the next check sees the purpose as a temporary state.
         *fixture.verdict.lock() = Verdict::OnTask;
         let closed_before = fixture.tabs_closed.load(Ordering::SeqCst);
         fixture
             .monitor
             .step(start_time + ChronoDuration::seconds(61));
         assert_eq!(
-            fixture.saw_grant.lock().as_deref(),
-            Some("Rust async 강의 시청")
+            *fixture.saw_states.lock(),
+            vec!["\"youtube\" 사이트 허용(목적: Rust async 강의 시청)".to_string()]
         );
         assert_eq!(fixture.tabs_closed.load(Ordering::SeqCst), closed_before);
-        assert_eq!(fixture.monitor.grants().get().grants.len(), 1);
+        let log = fixture.monitor.access_log().get().log;
+        assert!(log.back().is_some_and(|entry| !entry.state_id.is_empty()));
     }
 
     #[test]
-    fn off_purpose_use_of_a_granted_site_revokes_the_grant_at_once() {
+    fn the_same_purpose_on_another_site_is_judged_with_the_state() {
+        // The owner's question: "만약 용도가 똑같지만 다른 웹사이트에 접속하면 어떻게 되지?"
         let fixture = harness(
             Verdict::OnTask,
             foreground("chrome.exe", "Rust async - YouTube"),
@@ -2332,26 +2282,49 @@ mod tests {
                 "Rust async 강의 시청",
             )
             .unwrap();
-
-        *fixture.verdict.lock() = Verdict::OffTask;
-        *fixture.current.lock() = Some(foreground("chrome.exe", "Funny cats - YouTube"));
+        *fixture.current.lock() = Some(foreground("chrome.exe", "Rust async - Inflearn"));
         fixture
             .monitor
             .step(start_time + ChronoDuration::seconds(1));
-
-        let grants = fixture.monitor.grants().get();
-        assert!(grants.grants.is_empty());
-        assert_eq!(
-            grants.log.back().map(|log_entry| log_entry.event.clone()),
-            Some(GrantEvent::RevokedForMisuse)
-        );
-        assert_eq!(fixture.tabs_closed.load(Ordering::SeqCst), 1);
-        let last = fixture.monitor.state().verdicts.back().cloned().unwrap();
-        assert_eq!(last.action, "access revoked, tab closed");
+        assert_eq!(fixture.saw_states.lock().len(), 1);
+        assert_eq!(fixture.tabs_closed.load(Ordering::SeqCst), 0);
     }
 
     #[test]
-    fn grants_expire_and_admin_can_revoke() {
+    fn a_change_of_states_has_every_window_judged_again() {
+        let fixture = harness(
+            Verdict::OnTask,
+            foreground("code.exe", "main.rs"),
+            session("thesis"),
+        );
+        let start_time = Utc::now();
+        fixture.monitor.step(start_time);
+        let calls_before = fixture.calls.load(Ordering::SeqCst);
+        // An on-task verdict normally stands for `recheck_minutes`.
+        fixture
+            .monitor
+            .step(start_time + ChronoDuration::seconds(61));
+        assert_eq!(fixture.calls.load(Ordering::SeqCst), calls_before);
+        ai_client::states::update(|book| {
+            book.add(
+                &ai_client::states::NewState {
+                    description: "오늘 오후는 이사 준비".into(),
+                    minutes: 120,
+                    prompts: vec![],
+                },
+                AiCall::TaskChangeReview,
+                ai_client::states::MAX_STATE_MINUTES,
+                start_time,
+            )
+        });
+        fixture
+            .monitor
+            .step(start_time + ChronoDuration::seconds(122));
+        assert_eq!(fixture.calls.load(Ordering::SeqCst), calls_before + 1);
+    }
+
+    #[test]
+    fn states_expire_and_the_settings_can_end_them() {
         let fixture = harness(
             Verdict::OnTask,
             foreground("code.exe", "main.rs"),
@@ -2366,59 +2339,40 @@ mod tests {
             .monitor
             .request_access(start_time, app.clone(), minutes(10), "집중용 음악 재생")
             .unwrap();
-        fixture
-            .monitor
-            .request_access(
-                start_time,
-                app,
-                GrantDuration::Permanent,
-                "업무용 음악 재생",
-            )
-            .unwrap();
-        assert_eq!(fixture.monitor.grants().get().grants.len(), 2);
-
-        // Timed one runs out.
+        assert_eq!(ai_client::states::active(start_time).len(), 1);
         fixture
             .monitor
             .step(start_time + ChronoDuration::minutes(11));
-        let grants = fixture.monitor.grants().get().grants;
-        assert_eq!(grants.len(), 1);
-        assert!(grants[0].until.is_none());
+        let book = ai_client::states::installed().unwrap().get();
+        assert!(book.states.is_empty());
+        assert_eq!(
+            book.log.last().map(|entry| entry.event.clone()),
+            Some(ai_client::states::StateEvent::Expired)
+        );
 
-        // Admin revokes the permanent one through the config.
-        let id = grants[0].id.clone();
+        // An old "until revoked" request is decided like one left to the AI.
+        let later = start_time + ChronoDuration::minutes(12);
+        let entry = fixture
+            .monitor
+            .request_access(later, app, GrantDuration::Permanent, "업무용 음악 재생")
+            .unwrap();
+        let state = ai_client::states::active(later).pop().unwrap();
+        assert_eq!(entry.state_id, state.id);
+        assert_eq!(state.until, later + ChronoDuration::minutes(120));
         fixture
             .monitor
             .store()
             .update(|stored_config| {
-                stored_config.revoked_grants.insert(id);
+                stored_config.ended_states.insert(state.id.clone());
             })
             .unwrap();
-        fixture
-            .monitor
-            .step(start_time + ChronoDuration::minutes(12));
-        let state = fixture.monitor.grants().get();
-        assert!(state.grants.is_empty());
-        assert_eq!(
-            state.log.back().map(|log_entry| log_entry.event.clone()),
-            Some(GrantEvent::RevokedByAdmin)
-        );
-    }
-
-    #[test]
-    fn permanent_requests_are_refused_when_the_admin_disallows_them() {
-        let mut config = session("thesis");
-        config.allow_permanent_grants = false;
-        let fixture = harness(Verdict::OnTask, foreground("code.exe", "x"), config);
-        let (fixture, calls) = with_reviewer(fixture, true, 0);
-        let result = fixture.monitor.request_access(
-            Utc::now(),
-            site("docs.rs"),
-            GrantDuration::Permanent,
-            "Rust 문서 참고",
-        );
-        assert!(matches!(result, Err(AccessError::PermanentNotAllowed)));
-        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        fixture.monitor.step(later + ChronoDuration::minutes(1));
+        let book = ai_client::states::installed().unwrap().get();
+        assert!(book.states.is_empty());
+        assert!(matches!(
+            book.log.last().map(|entry| entry.event.clone()),
+            Some(ai_client::states::StateEvent::Ended { by: None, .. })
+        ));
     }
 
     // --- review fixes ----------------------------------------------------------
@@ -2629,7 +2583,7 @@ mod tests {
         }));
         monitor.step(start_time);
         assert!(monitor.state().blocked_processes.is_empty());
-        assert_eq!(monitor.grants().get().grants.len(), 1);
+        assert_eq!(ai_client::states::active(start_time).len(), 1);
     }
 
     #[test]

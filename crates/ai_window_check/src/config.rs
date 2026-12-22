@@ -80,9 +80,8 @@ pub struct AiFocusConfig {
     pub private_apps: BTreeSet<String>,
     /// Off-task tabs are closed (Ctrl+W) instead of killing the whole browser.
     pub browsers: BTreeSet<String>,
-    /// Users may ask for access that lasts until revoked (not only for minutes).
-    pub allow_permanent_grants: bool,
-    /// Upper limit for temporary access, in minutes.
+    /// Upper limit for the temporary state an approved access request makes, in minutes
+    /// (never over a day: `ai_client::states::MAX_STATE_MINUTES`).
     pub max_grant_minutes: u32,
     /// Estimated US dollars per day after which focus checks stop until the next day
     /// (`0` = no limit). Planner and access-request calls are still allowed: refusing
@@ -91,9 +90,9 @@ pub struct AiFocusConfig {
     /// Percent of the questions of the compared features also asked of the other model
     /// sizes, to see whether a cheaper one decides the same (`crate::comparison`; 0 = off).
     pub comparison_percent: u8,
-    /// Grant ids revoked in the Settings tab. Kept here (the settings file) so the
-    /// settings panels never write an agent's grants file; the monitor drops these.
-    pub revoked_grants: BTreeSet<String>,
+    /// Temporary states ended in the Settings tab, by id. Kept here (the settings file) so the
+    /// settings panels never write an agent's states file; the monitor ends these.
+    pub ended_states: BTreeSet<String>,
     /// Block ids lifted in the Settings tab, for the same reason: the panel names
     /// them here and each agent drops them from its own blocks file. The panel
     /// forgets an id once no blocks file holds it any more.
@@ -140,11 +139,10 @@ impl Default for AiFocusConfig {
             always_allow: BTreeSet::new(),
             private_apps: set(&["keepass.exe", "1password.exe", "bitwarden.exe"]),
             browsers: set(&browser_pages::DEFAULT_BROWSER_PROCESSES),
-            allow_permanent_grants: true,
             max_grant_minutes: 120,
             daily_budget_usd: 0.0,
             comparison_percent: 1,
-            revoked_grants: BTreeSet::new(),
+            ended_states: BTreeSet::new(),
             unblocked: BTreeSet::new(),
             always_blocked_sites: BTreeSet::new(),
             updatable_programs: BTreeSet::new(),

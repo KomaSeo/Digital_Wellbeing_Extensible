@@ -10,7 +10,8 @@ Digital Wellbeing is a Windows program that helps one person stay on the to-dos 
 - **Current task (지금 할 일)**: the one to-do the AI picked from the list as what to do now. The AI picks it when the user presses "Get a task" (할 일 받기).
 - **AI check (AI 검사)**: the AI (Claude) looks at the open windows and the screen and judges whether each window is needed for the current task.
 - **Block (차단)**: closing an app or a browser tab that the AI judged to be unrelated to the current task. A block does not expire with time.
-- **Access request (접근 요청)**: telling the AI what a blocked app or website is needed for. If the AI allows it, the user can use it for the time the AI sets.
+- **Access request (접근 요청)**: telling the AI what a blocked app or website is needed for. If the AI allows it, the purpose becomes a temporary state: for the time the AI sets, the user can use any app or website for that purpose.
+- **Temporary state (임시 상태)**: a situation of the user's that lasts at most a day and that an AI sets, such as "YouTube allowed (purpose: an Excel lecture)". Every AI decision (the window check, picking the task, the reviews) reads the temporary states, and any of them may add or end one. The user can end one on the Work tab.
 - **Strict mode (엄격 모드)**: the state in which the settings are locked. Older versions called it **settings protection** (설정 보호). Before strict mode is on (the **setup stage**, 설정 단계), every settings change applies at once. After it is on, only changes that make the rules stricter apply at once; a change that loosens them applies only after it is confirmed three times, two days apart. When turning strict mode on, the user chooses how it can be turned off: after a set period, never, with administrator rights or with a password. Turning strict mode off also lifts every block.
 - **Service and agent**: the service is a Windows service that runs with administrator rights (SYSTEM). It starts one agent for each signed-in account, and the agent watches and blocks that account's apps.
 - **Focus app**: the window the user sees. From left to right it has the Work (일하기), To-dos (할 일), Blocks (차단), Settings (설정), Statistics (통계) and Help (도움말) tabs, and it opens on the Work tab. The Work tab shows the current task the AI picked and the change requests; the To-dos tab shows the to-do list and the appointments.
@@ -43,7 +44,8 @@ The detailed steps for installing and for preventing bypasses are in the Focus a
 | [`docs/multi_account.md`](docs/multi_account.md) | How the service and the agent are built, installing, the data folder, strict mode, preventing bypasses |
 | [`docs/ai_window_check.md`](docs/ai_window_check.md) | The AI window check, blocks, the block window, helper programs, locking all apps |
 | [`docs/task_planner.md`](docs/task_planner.md) | To-dos, picking the current task, change requests, appointments |
-| [`docs/access_grants.md`](docs/access_grants.md) | Access requests and grants |
+| [`docs/access_grants.md`](docs/access_grants.md) | Access requests |
+| [`docs/temporary_states.md`](docs/temporary_states.md) | Temporary states the AI sets, and how they are added to every AI call |
 | [`docs/claude_desktop.md`](docs/claude_desktop.md) | Using this program through Claude Desktop |
 | [`docs/cost_reduction_options.md`](docs/cost_reduction_options.md) | Ways to cut AI costs and the owner's decisions |
 | [`docs/linux_and_tests.md`](docs/linux_and_tests.md) | Developing and testing on Linux |
@@ -62,12 +64,12 @@ This repository is a Rust workspace.
 | `apps/phone` | The phone app's native library (`libdigital_wellbeing_phone.so`): the phone's own agent and sync, called by the Android app in `android/` |
 | `crates/enforcer` | Watches the processes and closes the programs the rules say to block, together with their helpers |
 | `crates/list_based_rule` | Always-blocked programs (blacklist and whitelist) |
-| `crates/ai_window_check` | The AI window check, blocks, access grants |
+| `crates/ai_window_check` | The AI window check, blocks, access requests |
 | `crates/task_planner` | The to-do list and the current task, change requests and their AI review. It is connected to the AI check only through the `FocusLink` trait |
 | `crates/machine` | The data folder and paths, settings and strict mode (`settings`), locking all apps (`lockdown`), signing in, sessions |
 | `crates/system_care` | Work that needs administrator rights: updating winget programs, keeping the time zone, updating this program (`self_update`) |
 | `crates/agent_api` | The agent's user API (`user_api`), the tools for Claude Desktop (`assistant_tools`), and `MonitorLink` (`focus_link`), which connects the planner and the AI check |
-| `crates/ai_client` | Calling the Claude API, the AI connection status, token usage and cost, comparing models. It knows none of the rules |
+| `crates/ai_client` | Calling the Claude API, the AI connection status, token usage and cost, comparing models, the temporary states (`states`). It knows none of the rules |
 | `crates/json_store` | A store that keeps one JSON file in memory and writes it atomically (`JsonStore`) |
 | `crates/app_identity` | The names of this app's executables |
 | `crates/setting_edits` | Code that splits a change to a settings file into single settings and applies them, and the frame a rule uses to describe its own settings file (`SettingsFile`) |

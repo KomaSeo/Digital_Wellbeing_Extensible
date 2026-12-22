@@ -7,6 +7,7 @@
 pub mod claude;
 pub mod comparison;
 pub mod connection;
+pub mod states;
 pub mod usage;
 
 use thiserror::Error;

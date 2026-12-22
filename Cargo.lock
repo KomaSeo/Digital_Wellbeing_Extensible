@@ -157,6 +157,7 @@ dependencies = [
  "enforcer",
  "list_based_rule",
  "machine",
+ "serde_json",
  "sync",
  "task_planner",
  "tracing",

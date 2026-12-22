@@ -535,6 +535,40 @@ function renderScreenReader() {
 }
 
 function renderWork() {
+  renderWorkMain();
+  renderStates();
+}
+
+// The names of the AI calls that make temporary states (`ai_client::states::AiCall::label`).
+const AI_CALL_LABELS = {
+  window_check: "창 검사", access_review: "접근 요청 심사", task_pick: "할 일 고르기",
+  task_change_review: "할 일 바꾸기 심사", todo_review: "할 일 목록 심사", week_plan: "주간 계획",
+  appointment_review: "약속 심사", usage_rules: "프로그램 사용 규칙 고르기",
+};
+
+// The temporary states in force (the PC's `states_ui`): each with who made it, until when, and
+// ending it now; and a state an AI ended in the last half hour.
+function renderStates() {
+  const now = Date.now();
+  const ended = (status.state_log || []).find((entry) => entry.event.kind === "ended" && entry.event.by && now - new Date(entry.at).getTime() < 30 * 60000);
+  const states = status.states || [];
+  if (!states.length && !ended) return;
+  main.append(el("h2", { text: "지금의 임시 상태" }));
+  main.append(el("p", { class: "weak", text: "AI가 정한, 잠시만 이어지는 상황입니다(길어야 하루). 모든 AI 판단이 이것을 함께 봅니다. 끝내면 그 상황이 허용하던 것도 바로 끝납니다." }));
+  if (ended) {
+    main.append(el("p", { class: "tone-red", text: clock(ended.at) + "에 " + (AI_CALL_LABELS[ended.event.by] || "AI") + "가 임시 상태를 끝냈습니다" + (ended.event.reason ? ": " + ended.event.reason : ".") + " 끝난 상태: " + ended.description }));
+  }
+  if (!states.length) { main.append(el("p", { text: "지금 이어지는 임시 상태는 없습니다." })); return; }
+  for (const state of states) {
+    main.append(el("div", { class: "card", style: "padding: 10px 12px; margin-bottom: 8px" }, [
+      el("div", { text: state.description }),
+      el("div", { class: "weak", text: clock(state.until) + "까지 · " + (AI_CALL_LABELS[state.created_by] || state.created_by) + "가 정함" }),
+      el("div", { class: "buttons" }, el("button", { text: "끝내기", disabled: !idle(), onclick: () => act("end_state", { id: state.id }, "끝내는 중…") })),
+    ]));
+  }
+}
+
+function renderWorkMain() {
   renderScreenReader();
   const plan = planner();
   if (plan) renderCheat(plan);

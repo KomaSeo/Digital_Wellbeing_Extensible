@@ -231,6 +231,65 @@ fn end_to_end(real_key: Option<String>) {
         assert!(calls.load(Ordering::SeqCst) >= 1);
     }
 
+    // 3b. An approved access request makes its purpose a temporary state, which the window
+    // check reads for every window: the same purpose on another site stays open (the owner:
+    // "만약 용도가 똑같지만 다른 웹사이트에 접속하면 어떻게 되지?", then "허용을 State로 대체").
+    let purpose = "팀장님이 보낸 Rust 팀 워크숍 공지 영상을 5분 동안 확인";
+    let answered = call(
+        session,
+        "request_access",
+        json!({
+            "target": { "kind": "site", "keyword": "youtube" },
+            "duration": { "kind": "ai_decides" },
+            "purpose": purpose,
+        }),
+    )
+    .unwrap();
+    let access = answered.last_access.clone().unwrap();
+    println!("access review: {:?} {}", access.event, access.message);
+    assert!(
+        matches!(
+            access.event,
+            ai_window_check::grants::GrantEvent::Requested { approved: true, .. }
+        ),
+        "{}",
+        access.message
+    );
+    assert_eq!(answered.states.len(), 1, "{:?}", answered.states);
+    assert_eq!(answered.states[0].id, access.state_id);
+    assert!(answered.states[0].description.contains(purpose));
+    for prompt in &answered.states[0].prompts {
+        println!("state prompt for {:?}: {}", prompt.call, prompt.text);
+    }
+    if real {
+        let workshop = window(&connection, root, "Rust team workshop announcement - Vimeo");
+        connection
+            .set_input_focus(InputFocus::PARENT, workshop, 0u32)
+            .unwrap();
+        connection.sync().unwrap();
+        let judged = wait_for(Duration::from_secs(20 * patience), || {
+            let current_status: Status = call(session, "status", json!({})).ok()?;
+            current_status
+                .verdicts
+                .iter()
+                .find(|verdict_record| verdict_record.title.starts_with("Rust team workshop"))
+                .cloned()
+        })
+        .expect("the window of the same purpose was judged");
+        println!(
+            "same purpose on another site: {:?} ({})",
+            judged.verdict, judged.reason
+        );
+        assert!(judged.verdict.passes(), "{}", judged.reason);
+        assert!(!judged.action.contains("closed"), "{}", judged.action);
+    }
+    let ended = call(session, "end_state", json!({ "id": access.state_id })).unwrap();
+    assert!(ended.states.is_empty(), "{:?}", ended.states);
+    assert!(ended.state_log.first().is_some_and(|entry| matches!(
+        entry.event,
+        ai_client::states::StateEvent::Ended { by: None, .. }
+    )));
+
     // 4. Settings during setup, then (stand-in) a proposal or (real AI) what to do now.
     let settings = call_value(session, "settings_get", json!({})).unwrap();
     assert_eq!(settings["files"]["ai_focus"]["api_key"], api_key.as_str());

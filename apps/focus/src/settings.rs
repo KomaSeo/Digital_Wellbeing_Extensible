@@ -15,8 +15,8 @@
 //! Rules: `machine::settings`, `machine::setting_edits`; guide: `docs/multi_account.md` 6.4.
 
 use agent_api::user_api::call_value;
+use ai_client::states::StateBook;
 use ai_client::usage::{Totals, UsageLog};
-use ai_window_check::grants::GrantState;
 use ai_window_check::{AiFocusConfig, SavedBlocks};
 use chrono::{DateTime, Datelike, Local, Utc};
 use list_based_rule::ListConfig;
@@ -238,16 +238,16 @@ const UNBLOCK: Block = Block {
     paths: &[&["unblocked"]],
     has_default: false,
 };
-const REVOKE: Block = Block {
-    id: "revoke",
+const END_STATES: Block = Block {
+    id: "end_states",
     file: "ai_focus",
-    paths: &[&["revoked_grants"]],
+    paths: &[&["ended_states"]],
     has_default: false,
 };
 const ACCESS: Block = Block {
     id: "access",
     file: "ai_focus",
-    paths: &[&["max_grant_minutes"], &["allow_permanent_grants"]],
+    paths: &[&["max_grant_minutes"]],
     has_default: true,
 };
 const CHECKS: Block = Block {
@@ -326,7 +326,7 @@ const BLOCKS: [&Block; 31] = [
     &BLACKLIST,
     &BLOCKED_SITES,
     &UNBLOCK,
-    &REVOKE,
+    &END_STATES,
     &ACCESS,
     &CHECKS,
     &ALWAYS_ALLOW,
@@ -2102,33 +2102,30 @@ impl SettingsTab {
         }
         self.block_bar(ui, &UNBLOCK, snapshot, protected);
 
-        crate::style::section(ui, "AI가 준 접근 허용");
-        ui.small("허용 취소는 바로 적용됩니다.");
+        crate::style::section(ui, "AI가 정한 임시 상태");
+        ui.small(
+            "잠시만 이어지는 상황입니다(길어야 하루). 승인된 접근 요청의 목적도 여기에 들어갑니다. \
+             끝내기는 바로 적용됩니다.",
+        );
         if let Some(drafts) = &mut self.drafts {
             let now = Utc::now();
             let mut any = false;
-            for (user, value) in &snapshot.grants {
-                let grants: GrantState = from_value(value);
-                for grant in grants
-                    .grants
-                    .iter()
-                    .filter(|grant| grant.until.is_none_or(|until| now < until))
-                {
+            for (user, value) in &snapshot.states {
+                let book: StateBook = from_value(value);
+                for state in book.active(now) {
                     any = true;
-                    let revoked = drafts.ai_focus.revoked_grants.contains(&grant.id);
+                    let ended = drafts.ai_focus.ended_states.contains(&state.id);
                     ui.horizontal_wrapped(|ui| {
-                        let until = grant.until.map_or("취소할 때까지".to_string(), |until| {
-                            format!("{}까지", local(until))
-                        });
                         ui.label(format!(
-                            "{user}: {} ({until}) — {}",
-                            grant.target.label(),
-                            grant.purpose
+                            "{user}: {} ({}까지, {}가 정함)",
+                            state.description,
+                            local(state.until),
+                            state.created_by.label()
                         ));
-                        if revoked {
-                            ui.colored_label(RED, "취소됨");
-                        } else if ui.small_button("허용 취소").clicked() {
-                            drafts.ai_focus.revoked_grants.insert(grant.id.clone());
+                        if ended {
+                            ui.colored_label(RED, "끝냄");
+                        } else if ui.small_button("끝내기").clicked() {
+                            drafts.ai_focus.ended_states.insert(state.id.clone());
                         }
                     });
                 }
@@ -2137,19 +2134,15 @@ impl SettingsTab {
                 ui.label("없습니다.");
             }
         }
-        self.block_bar(ui, &REVOKE, snapshot, protected);
+        self.block_bar(ui, &END_STATES, snapshot, protected);
 
         crate::style::section(ui, "접근 요청");
         if let Some(drafts) = &mut self.drafts {
             let config = &mut drafts.ai_focus;
             ui.horizontal(|ui| {
-                ui.label("시간을 정한 허용의 최대 길이(분)");
+                ui.label("승인된 요청이 이어지는 최대 길이(분, 하루까지)");
                 ui.add(egui::DragValue::new(&mut config.max_grant_minutes).range(5..=1440));
             });
-            ui.checkbox(
-                &mut config.allow_permanent_grants,
-                "AI가 취소할 때까지 가는 허용을 줄 수 있다",
-            );
         }
         self.block_bar(ui, &ACCESS, snapshot, protected);
     }

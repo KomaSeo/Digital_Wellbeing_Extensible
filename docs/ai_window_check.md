@@ -271,7 +271,7 @@ fn close_active_tab(&self, foreground: &Foreground) -> bool;         // 그 창�
 그다음 `apply_judgement()`는 창의 종류에 따라 다르게 동작합니다.
 
 **브라우저 탭** (경고 없음):
-- 차단 대상이 **이미 차단되어 있고** 그 탭을 덮는 허용이 없으면, `apply_judgement()`는 판정과 상관없이 "탭을 닫으라"(`Action::CloseTab`)는 결과를 돌려줍니다. 판정 기록의 `action` 칸에는 "tab closed (already blocked)"가 들어갑니다.
+- 차단 대상이 **이미 차단되어 있으면**, `apply_judgement()`는 판정과 상관없이 "탭을 닫으라"(`Action::CloseTab`)는 결과를 돌려줍니다. 판정 기록의 `action` 칸에는 "tab closed (already blocked)"가 들어갑니다.
   이런 일은 YouTube에서 생깁니다. 차단된 채널의 새 영상은 제목이 처음 보는 것이므로, 모니터는 AI가 채널 이름을 읽어 준 뒤에야 그 영상이 차단된 채널의 것임을 압니다.
 - 판정이 `off_task`이면, `apply_judgement()`는 차단 대상을 바로 `blocked_tabs`에 넣고 "탭을 닫으라"는 결과를 돌려줍니다. 그 뒤로 그 대상의 탭은 앞에 올 때마다 닫힙니다.
 - 판정이 `on_task`, `not_related`, `unsure`이면, 아무것도 하지 않습니다. `on_task`와 `not_related`는 쌓인 경고도 지웁니다.
@@ -280,14 +280,13 @@ fn close_active_tab(&self, foreground: &Foreground) -> bool;         // 그 창�
 또 경고를 사이트나 채널마다 세면, 사용자가 경고를 받을 때마다 다른 영상이나 채널로 옮겨서 차단을 피할 수 있습니다. 첫 판정에서 막으면 이런 회피가 통하지 않습니다.
 
 **일반 앱** (경고 있음): 앱이 강제로 꺼지면 저장하지 않은 작업을 잃을 수 있습니다. 그래서 앱은 경고 횟수를 채운 뒤에만 차단됩니다.
-경고를 세는 키는 프로그램 이름입니다. 허용(grant)을 받은 앱이면, 키는 그 허용 하나(`grant:<허용 ID>`)입니다([`access_grants.md`](access_grants.md)).
+경고를 세는 키는 프로그램 이름입니다. 임시 상태가 바뀌면 모든 경고를 잊습니다([`temporary_states.md`](temporary_states.md) 2장).
 - 판정이 `on_task`이면, 그 키의 경고 횟수를 지웁니다. 연속 기록이 끊긴 것입니다.
 - 판정이 `unsure`이면, 아무것도 하지 않습니다. 경고 횟수를 늘리지도 지우지도 않습니다.
 - 판정이 `off_task`이면, 그 키의 경고 횟수를 1 늘립니다.
   - 경고 횟수가 정해진 횟수(`strikes_to_block`)에 이르면, 경고 횟수를 지우고 그 앱을 `blocked_processes`에 넣습니다. 그리고 "앱을 차단했다"(`Action::BlockProcess`)는 결과를 돌려줍니다.
   - 경고 횟수가 아직 모자라면, "strike 1/2" 같은 표시만 기록합니다.
 
-허용을 받은 창이 차단되면, 판정 기록의 `action` 칸 앞에 "access revoked, "가 붙습니다. `step()`은 이 결과를 보고 그 허용을 취소합니다.
 `apply_judgement()`는 어떤 판정이든 `verdicts`에 한 줄을 남깁니다. 그 줄의 `action` 칸에는 빈칸, "strike 1/2", "blocked", "tab closed" 같은 글이 들어갑니다.
 
 **"연속"의 정확한 뜻:** 모니터는 판정할 때 맨 앞에 있던 앱만 셉니다. 그 사이에 모니터가 다른 앱을 판정해도, 이 앱의 경고 횟수는 지워지지 않습니다.
@@ -305,7 +304,7 @@ fn close_active_tab(&self, foreground: &Foreground) -> bool;         // 그 창�
 3. `step()`은 맨 앞 창을 알아냅니다. 맨 앞 창이 없으면(예: 잠금 화면), `step()`은 여기서 끝납니다.
 4. `step()`은 그 창이 **검사 제외 대상**인지 정합니다. 이 프로그램 자신, Windows 핵심 프로그램(explorer.exe 등), `always_allow` 목록의 앱이 검사 제외 대상입니다.
 5. [잠금] `step()`은 맨 앞 창을 활동 기록에 넣습니다. 검사 제외 대상도 기록에는 넣습니다. Claude가 그 기록을 맥락으로 볼 수 있게 하려는 것입니다.
-   맨 앞 창이 브라우저이고 그 사이트가 이미 차단되어 있고, 그 창을 덮는 허용이 없다면, `step()`은 잠금을 놓고 그 탭을 닫은 뒤 끝납니다. 이때 `step()`은 Claude를 부르지 않습니다.
+   맨 앞 창이 브라우저이고 그 사이트가 이미 차단되어 있다면, `step()`은 잠금을 놓고 그 탭을 닫은 뒤 끝납니다. 이때 `step()`은 Claude를 부르지 않습니다.
    차단된 탭을 보여 주는 뒤쪽 창이 화면에 보이면, `step()`은 그 창을 최소화합니다(5.11절).
 6. [잠금] `step()`은 판정할 창을 고릅니다.
    - 맨 앞 창: 검사 제외 대상이 아니고, `needs_judging()`이 "판정이 필요하다"고 답하면 판정합니다. 판정 기록이 없거나, 마지막 판정의 다시 검사할 시각이 지났으면 판정이 필요합니다(5.8절).
@@ -313,7 +312,7 @@ fn close_active_tab(&self, foreground: &Foreground) -> bool;         // 그 창�
    판정할 창이 하나도 없거나, 직전 호출이 실패해서 `retry_at`이 아직 지나지 않았으면, `step()`은 여기서 끝납니다.
 7. [잠금] `step()`은 `last_check`를 지금으로 적습니다.
 8. `step()`은 잠금 없이 `run_judge`를 부릅니다. `run_judge`는 맨 앞 창의 화면을 캡처하고, 다른 창의 제목 목록과 함께 Claude를 부릅니다.
-9. Claude가 답한 뒤, `step()`은 맨 앞 창을 덮는 허용을 다시 찾습니다. 판정하는 동안 허용이 새로 생기거나 사라졌다면, 그 판정은 예전 조건에서 내려진 것이므로 `step()`은 판정을 버립니다.
+9. Claude가 답한 뒤, `step()`은 임시 상태가 판정 시작 때와 같은지 확인합니다. 판정하는 동안 임시 상태가 더해지거나 끝났다면(접근 요청의 승인, AI의 변경, 다른 기기), 그 판정은 예전 조건에서 내려진 것이므로 `step()`은 판정을 버리고 다음 검사에서 다시 판정합니다.
    그렇지 않으면 [잠금] `step()`은 뒤쪽 창의 판정을 `apply_background`로, 맨 앞 창의 판정을 `apply_judgement`로 반영합니다. 맨 앞 창을 판정할 필요가 없었으면, 맨 앞 창의 판정은 버립니다.
    결과가 "탭을 닫으라"이면, `step()`은 잠금을 놓고 `close_tab_if_unchanged`를 부릅니다.
    Claude 호출이 실패하면, `step()`은 실패 이유를 `last_error`에 적고 `retry_at`을 `check_interval_secs` 뒤로 정합니다.
@@ -444,7 +443,7 @@ YouTube는 강의를 볼 때도 쓰고 딴짓을 할 때도 씁니다. 그래서
 5. 예전 설정 탭(`admin_blocks_ui`, rc.79에서 지운 예전 화면 부품)은 어떤 차단 파일에도 없는 ID를 `unblocked` 목록에서 지웠습니다. 지금의 설정 탭은 이 정리를 하지 않으므로, 이미 지워진 차단의 ID는 `unblocked`에 남습니다.
    차단 ID는 다시 쓰이지 않으므로, 남은 ID는 아무 차단도 풀지 않습니다.
 
-이 방식은 허용 취소(`revoked_grants`)와 같습니다. 각 차단 파일을 쓰는 프로그램이 그 사용자의 agent 하나뿐이므로, 두 프로그램이 같은 파일을 동시에 고쳐서 내용이 사라지는 일이 생기지 않습니다.
+이 방식은 임시 상태 끝내기(`ended_states`)와 같습니다. 각 차단 파일을 쓰는 프로그램이 그 사용자의 agent 하나뿐이므로, 두 프로그램이 같은 파일을 동시에 고쳐서 내용이 사라지는 일이 생기지 않습니다.
 예전 버전이 저장한 차단에는 ID가 없습니다. agent는 그 파일을 읽을 때 각 차단에 ID를 붙이고 파일을 다시 저장합니다. 그 전까지 설정 탭은 그 차단에 **차단 풀기** 버튼을 보여 주지 않습니다.
 
 ### 5.10 토큰 사용량과 하루 예산 (`ai_client::usage`)
@@ -496,7 +495,7 @@ Claude API는 응답마다 그 호출에 쓴 토큰 수(`usage`)를 돌려줍니
 1. Windows의 최상위 창을 모두 훑습니다. 보이는 창(최소화된 창 포함)이면서 제목이 있는 창만 남깁니다.
    도구 창(`WS_EX_TOOLWINDOW`), 다른 창에 딸린 대화 상자, 숨겨진 Store 앱 창(cloaked)은 뺍니다.
 2. Store 앱 창은 맨 앞 창과 같은 방법으로, 틀(ApplicationFrameHost) 안의 실제 앱 이름을 씁니다.
-3. 모니터(`others_to_judge`)는 이 목록에서 다음 창을 뺍니다. 맨 앞 창, 검사 제외 대상(이 프로그램, Windows 핵심 프로그램, `always_allow`), 허용(grant)을 받은 창, 이미 차단된 탭이나 앱,
+3. 모니터(`others_to_judge`)는 이 목록에서 다음 창을 뺍니다. 맨 앞 창, 검사 제외 대상(이 프로그램, Windows 핵심 프로그램, `always_allow`), 이미 차단된 탭이나 앱,
    `recheck_minutes` 안에 `on_task`를 받은 창입니다. 같은 앱의 창이 여러 개이거나 같은 페이지가 두 창에 열려 있으면 하나만 남깁니다. 한 번에 최대 30개까지 보냅니다.
 
 **AI에게 보내는 글:** 질문 끝에 다음과 같은 목록이 붙습니다. 지시문은 AI에게 "각 창을 같은 기준으로 판정해서 `others`에 id별로 하나씩 답하라"고 시킵니다.
@@ -539,7 +538,7 @@ Other open windows (title only; judge each in `others`):
 
 알아 둘 점:
 - **데일리 웰빙이 꺼져 있어도 닫습니다.** AI 검사가 멈춰 있거나, 할 일이 없거나, 하루 예산을 다 썼어도 닫습니다.
-- **접근 요청으로 풀리지 않습니다.** 모니터는 이 목록을 볼 때 허용(grant)을 보지 않습니다. 이 목록에서 항목을 빼는 것만이 이 차단을 푸는 방법입니다.
+- **접근 요청으로 풀리지 않습니다.** 모니터는 이 목록을 볼 때 임시 상태를 보지 않습니다. 이 목록에서 항목을 빼는 것만이 이 차단을 푸는 방법입니다.
 - 브라우저가 아닌 프로그램의 창은 제목이 맞아도 닫지 않습니다. 예를 들어 VS Code의 "youtube.rs - Visual Studio Code"는 닫히지 않습니다.
 - 모니터는 이 목록을 볼 때 검사하지 않는 앱 목록(`always_allow`)을 보지 않습니다. 그래서 브라우저가 그 목록에 있어도 맞는 탭은 닫힙니다.
 - 이 목록으로 닫은 탭은 AI 창 검사의 차단 목록(`blocked_tabs`)에 들어가지 않습니다. 차단 목록에 넣지 않아도 다음 확인에서 다시 닫히기 때문입니다.
@@ -622,7 +621,7 @@ Other open windows (title only; judge each in `others`):
 - AI 검사가 멈춰 있으면(할 일이 없거나 일시 정지) 범위를 바꾸지 않습니다. 그래서 마지막 할 일의 차단이 계속 적용됩니다.
 - `other_scopes`는 이제 동기화로 들어온 다른 기기의 차단만 담습니다. 예전 파일(`by_task_text`가 없는 파일)의 `other_scopes`는 할 일마다 보관한 차단이므로 읽을 때 버립니다. 예전 파일의 지금 차단은 범위가 할 일 ID라서, 업데이트 뒤 첫 검사에서 문장과 달라 풀립니다.
 - 설정 탭의 "걸린 차단"은 지금 차단과 다른 기기의 차단을 할 일 문장의 첫 줄(40글자까지)과 함께 보여 줍니다. 설정 탭에서 푼 차단(`unblocked`)은 다른 기기의 차단에서도 지워집니다.
-- 접근 요청으로 받은 허용([`access_grants.md`](access_grants.md))은 할 일과 상관없이 적용됩니다.
+- 접근 요청이 승인되어 생긴 목적의 임시 상태([`access_grants.md`](access_grants.md))는 할 일과 상관없이 이어집니다.
 - 단계 고치기는 엄격 모드에서도 심사 없이 바로 적용되므로, 일과 관계없는 일을 단계에 적으면 그것도 허용될 수 있습니다. 소유자가 이것을 알고 정했습니다.
 - 할 일 플래너가 없는 단독 실행 모드에서는 사용자가 적은 할 일 문장이 범위입니다.
 
@@ -869,8 +868,8 @@ Anthropic은 공식 Rust SDK를 제공하지 않으므로, 코드는 REST API를
 | `blocks_survive_a_stopped_session_and_go_on_with_the_same_task` | AI 검사가 멈췄다가 같은 할 일로 다시 켜져도 차단은 이어지고, 차단 파일에 그 할 일 문장과 함께 저장된다. |
 | `blocks_of_other_to_dos_from_an_older_file_are_dropped` | 예전 차단 파일에 할 일마다 보관된 차단은 읽을 때 버린다. |
 | `new_steps_lift_the_blocks_and_nothing_is_kept_for_a_task_that_comes_back` | 같은 할 일이라도 남은 단계가 바뀌면 차단이 풀리고 새 단계로 다시 판정한다. 예전 문장으로 돌아와도 예전 차단은 되살아나지 않는다. |
-| `verdict_is_discarded_when_access_is_granted_during_the_check` | 판정하는 동안 허용이 승인되면, 모니터가 그 판정을 버린다(다시 차단하지 않는다). |
-| `grant_lifts_a_long_title_block_and_its_tab_stays_open` | 긴 제목의 탭도 허용이 차단을 풀고, 허용된 탭은 닫히지 않는다. |
+| `verdict_is_discarded_when_access_is_granted_during_the_check` | 판정하는 동안 접근 요청이 승인되어 임시 상태가 바뀌면, 모니터가 그 판정을 버린다(다시 차단하지 않는다). |
+| `grant_lifts_a_long_title_block_and_its_tab_stays_open` | 긴 제목의 탭도 승인된 요청이 차단을 풀고, 그 탭은 닫히지 않는다. |
 | `a_window_without_a_verdict_is_judged_at_once` | 판정 기록이 없는 창은 처음 보인 확인에서 바로 판정된다. 판정이 유효한 창으로 돌아가면 Claude를 부르지 않는다. |
 | `a_window_goes_to_a_larger_model_only_while_each_finds_it_off_task` | 창 검사는 Haiku에게 먼저 묻고, 딴짓일 때만 Sonnet, 그다음 Opus에게 넘긴다. 애매함은 그 모델에서 멈추고 차단하지 않으며, 검사 간격 뒤에 다시 Haiku부터 검사한다. 셋 다 `off_task`면 차단한다. 설정의 기본 모델과 다시 검사 모델은 쓰지 않는다. |
 | `a_later_model_decides_only_the_windows_the_earlier_found_off_task` | 앞 모델이 할 일과 관계있다고 본 창은 그 판정을 그대로 쓰고, 나머지 창만 뒤 모델의 판정을 쓴다. |
@@ -937,15 +936,14 @@ YouTube 탭의 질문에 채널 안내가 들어가고 응답 형식에 `channel
 
 ---
 
-## 9.6 접근 요청(허용)과의 관계
+## 9.6 접근 요청과 임시 상태와의 관계
 
 사용자는 차단된 앱이나 사이트를 목적을 밝혀 요청할 수 있고, AI가 승인하면 차단이 풀립니다. 이 기능은 이 모듈의 `grants.rs`, `access_review.rs`,
-`monitor.rs`에 있습니다. 이 문서와 관련된 변경은 다음과 같습니다. 자세한 내용은 [`access_grants.md`](access_grants.md)에 있습니다.
-- `JudgeRequest`에 `grant_purpose`가 생겼습니다. 허용된 창을 판정할 때, 모니터는 허용의 목적을 AI에게 함께 보냅니다.
-- `apply_judgement`는 허용된 앱의 경고를 "허용 하나 단위"로 셉니다. 경고가 차단 횟수에 이르면, 모니터는 차단과 함께 허용을 취소합니다.
-  허용된 사이트(브라우저 탭)는 첫 `off_task` 판정에서 바로 탭이 닫히고 허용이 취소됩니다.
-- `step()`은 3초마다 기간이 지난 허용과 설정 탭에서 취소한 허용(`revoked_grants`)을 지웁니다.
-- 허용은 항상 막을 웹사이트를 풀지 못합니다(5.12절).
+`monitor.rs`에 있습니다. 자세한 내용은 [`access_grants.md`](access_grants.md)와 [`temporary_states.md`](temporary_states.md)에 있습니다.
+- rc.132부터 승인된 요청은 목적을 담은 **임시 상태**가 됩니다. 창 검사는 모든 창을 판정할 때 임시 상태를 함께 받으므로(`ClaudeClient::structured_for`), 같은 목적이면 다른 앱이나 사이트도 `on_task`입니다. 예전의 `JudgeRequest.grant_purpose`와 허용 하나 단위의 경고는 없어졌습니다.
+- 창 검사 AI는 목적과 다르게 쓰는 것을 보면, 그 창을 막고 답의 `state_changes.end`로 임시 상태를 끝냅니다.
+- `step()`은 3초마다 임시 상태를 다시 읽고(다른 기기의 변경), 기간이 지난 것과 설정 탭에서 끝낸 것(`ended_states`)을 정리합니다. 임시 상태가 바뀌면 모든 판정과 경고를 잊고 창을 다시 판정합니다.
+- 임시 상태는 항상 막을 웹사이트를 풀지 못합니다(5.12절).
 - 접근 요청 심사 지시문(`ACCESS_PROMPT`)도 할 일 문장 끝의 프로그램 사용 규칙을 반드시 따르라고 합니다(rc.114부터, 6.3절).
 
 ---

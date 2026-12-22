@@ -14,7 +14,8 @@
 //!     machine.json     which Windows accounts are managed
 //!     planner.json     to-do list for the task planner (admin)
 //!     planner_state.json  assignment + change-request log (written by agents)
-//!     grants\<user>.json  access grants + their log (written by that user's agent)
+//!     grants\<user>.json  access requests and the AI's decisions (written by that user's agent)
+//!     states\<user>.json  temporary states + their log (`ai_client::states`; that user's agent)
 //!     blocks\<user>.json  blocks in force (written by that user's agent)
 //!     usage\<user>.json   Claude token usage and estimated cost (that user's agent)
 //!     settings_lock.json  until when standard users may not edit settings (see `settings`)
@@ -71,7 +72,8 @@ pub fn planner_state_path() -> PathBuf {
     data_dir().join("planner_state.json")
 }
 
-/// One grants file per user (`grants\<user>.json`), written by that user's agent.
+/// One access-request file per user (`grants\<user>.json`, the name kept from when approved
+/// requests were grants), written by that user's agent.
 pub fn grants_dir() -> PathBuf {
     data_dir().join("grants")
 }
@@ -91,6 +93,17 @@ pub fn grants_path_for(user: &str) -> PathBuf {
         })
         .collect();
     grants_dir().join(format!("{safe}.json"))
+}
+
+/// One temporary-states file per user (`states\<user>.json`), written by that user's agent.
+pub fn states_dir() -> PathBuf {
+    data_dir().join("states")
+}
+
+/// Temporary states of `user` (see `ai_client::states`); they follow the person like grants.
+pub fn states_path_for(user: &str) -> PathBuf {
+    let file = grants_path_for(user);
+    states_dir().join(file.file_name().unwrap_or_default())
 }
 
 /// One blocks file per user (`blocks\<user>.json`), written by that user's agent.

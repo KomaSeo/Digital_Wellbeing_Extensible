@@ -4,8 +4,8 @@
 use crate::AiFocusConfig;
 use serde_json::Value;
 use setting_edits::{
-    adding_is_stricter, false_is_stricter, lookup, new_number, old_number, removing_is_stricter,
-    round_trip, smaller_is_stricter, true_is_stricter, Direction, Edit, SettingsFile,
+    adding_is_stricter, lookup, new_number, old_number, removing_is_stricter, round_trip,
+    smaller_is_stricter, true_is_stricter, Direction, Edit, SettingsFile,
 };
 
 /// The AI focus check's settings file.
@@ -44,7 +44,6 @@ fn direction(path: &[&str], edit: &Edit, in_force: &Value) -> Direction {
             }
         }
         ["send_screenshot"] => true_is_stricter(edit),
-        ["allow_permanent_grants"] => false_is_stricter(edit),
         ["daily_budget_usd"] => {
             // 0 means no limit: the strictest, since focus checks never stop.
             let limit = |value: Option<f64>| match value {
@@ -70,7 +69,8 @@ fn direction(path: &[&str], edit: &Edit, in_force: &Value) -> Direction {
         // does not work locks everything anyway (`machine::lockdown`), so a new key frees
         // nothing.
         ["api_key"] => Neutral,
-        ["revoked_grants"] | ["always_blocked_sites"] => adding_is_stricter(edit),
+        // Ending a temporary state takes back what it allowed.
+        ["ended_states"] | ["always_blocked_sites"] => adding_is_stricter(edit),
         // A program shown with administrator rights can open other programs with them (the
         // owner: "나는 장기적으로 엄격모드를 쓸 수 있도록 만들고 싶은데"): allowing one is
         // scheduled; the service takes it out once used.

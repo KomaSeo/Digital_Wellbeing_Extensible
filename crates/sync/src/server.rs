@@ -68,7 +68,7 @@ const MAX_PHONE_CODE_FAILURES: usize = 10;
 /// (the service gives the server one that knows the planner's rules).
 pub type PhoneView = std::sync::Arc<dyn Fn(&Value, &Value) -> Value + Send + Sync>;
 /// Folders whose files every device shares (one file per login or Windows user).
-pub const SHARED_FOLDERS: [&str; 2] = ["grants", "blocks"];
+pub const SHARED_FOLDERS: [&str; 3] = ["grants", "blocks", "states"];
 /// The folder of per-device files (`usage/<device>/<user>.json`), summed for the statistics.
 pub const DEVICE_FOLDER: &str = "usage";
 /// The largest request the server reads.

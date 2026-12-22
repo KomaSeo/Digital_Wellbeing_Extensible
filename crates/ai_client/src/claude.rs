@@ -224,6 +224,42 @@ impl ClaudeClient {
         parse_structured(&response)
     }
 
+    /// [`Self::structured`] for one kind of AI call, with the temporary states: the states in
+    /// force go into the question (each with what it asks of `call`), the answer may add or
+    /// end states, and those changes are made before the answer is returned. Without an
+    /// installed state book this is [`Self::structured`].
+    pub fn structured_for<T: DeserializeOwned>(
+        &self,
+        call: crate::states::AiCall,
+        purpose: &str,
+        system: &str,
+        mut content: Vec<Value>,
+        schema: Value,
+        effort: &str,
+    ) -> Result<T, JudgeError> {
+        use crate::states;
+        if states::installed().is_none() {
+            return self.structured(purpose, system, content, schema, effort);
+        }
+        let now = chrono::Utc::now();
+        let in_force = states::active(now);
+        content.push(text_block(states::section_for(call, &in_force)));
+        let system = format!("{system}\n\n{}", states::INSTRUCTIONS);
+        let body = self.body(
+            &system,
+            content,
+            states::schema_with_changes(schema),
+            effort,
+        );
+        let response = self.send(purpose, &body)?;
+        let mut answer: Value = parse_structured(&response)?;
+        let changes = states::take_changes(&mut answer);
+        if !changes.is_empty() {
+            states::update(|book| book.apply(&changes, call, chrono::Utc::now()));
+        }
+        serde_json::from_value(answer).map_err(|error| JudgeError::BadResponse(error.to_string()))
+    }
+
     /// The model every request of this client uses.
     pub fn model(&self) -> &str {
         &self.model

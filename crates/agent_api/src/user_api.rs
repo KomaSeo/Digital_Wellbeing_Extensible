@@ -25,7 +25,8 @@
 //! | `waiting_add` | `{ title, notes?, check_on: "YYYY-MM-DD" }` | [`Status`] |
 //! | `waiting_end` | `{ id, arrived }` (arrived: dealing with it becomes a to-do) | [`Status`] |
 //! | `request_change` | `{ "request": ChangeKind, "reason": "…" }` | [`Status`], `last_decision` set |
-//! | `request_access` | `{ "target": GrantTarget, "duration": GrantDuration, "purpose": "…" }` | [`Status`], `last_access` set |
+//! | `request_access` | `{ "target": GrantTarget, "duration": GrantDuration, "purpose": "…" }` (an approval lifts the target's blocks and makes the purpose a temporary state) | [`Status`], `last_access` set |
+//! | `end_state` | `{ "id": "…" }` (ends a temporary state now; `ai_client::states`) | [`Status`] |
 //! | `propose_todo`   | `{ "todo": ProposalInput, "via": "…" }` (= `todo_change` add) | [`Status`], `last_proposal` set |
 //! | `todo_change`    | `{ "change": TodoChange, "reason": "…", "via": "…" }` | [`Status`], `last_todo_change` set; approved = in force |
 //! | `todo_change_schedule` | `{ "id": "…" }` (a change the AI did not approve) | [`Status`], `last_todo_change` set |
@@ -65,7 +66,8 @@
 //! freely: `start_session` / `stop_session` are refused and the Focus app uses
 //! `assign` and `request_change` (which the AI reviews) instead.
 
-use ai_window_check::grants::{Grant, GrantDuration, GrantLogEntry, GrantTarget};
+use ai_client::states::{StateLogEntry, TemporaryState};
+use ai_window_check::grants::{GrantDuration, GrantLogEntry, GrantTarget};
 use ai_window_check::{FocusMonitor, VerdictLogEntry};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -127,10 +129,15 @@ pub struct Status {
     pub planner: Option<PlannerStatus>,
     /// Set only in the reply to `request_change`.
     pub last_decision: Option<ChangeRecord>,
-    /// Access grants in force (granted apps and sites stay observed).
-    pub grants: Vec<Grant>,
-    /// Recent grant events, newest first.
-    pub grant_log: Vec<GrantLogEntry>,
+    /// Temporary states in force (`ai_client::states`), soonest to end first.
+    #[serde(default)]
+    pub states: Vec<TemporaryState>,
+    /// Recent events of the temporary states, newest first.
+    #[serde(default)]
+    pub state_log: Vec<StateLogEntry>,
+    /// Recent access requests, newest first.
+    #[serde(default)]
+    pub access_log: Vec<GrantLogEntry>,
     /// Set only in the reply to `request_access`.
     pub last_access: Option<GrantLogEntry>,
     /// Set only in the reply to `propose_todo`.
@@ -379,8 +386,14 @@ impl AgentApi {
 
 fn status(api: &AgentApi) -> Status {
     let monitor = &api.monitor;
-    let grants = monitor.grants().get();
+    let access_log = monitor.access_log().get();
     let config = monitor.store().get();
+    let now = Utc::now();
+    let mut states = ai_client::states::active(now);
+    states.sort_by_key(|state| state.until);
+    let state_log = ai_client::states::installed()
+        .map(|book| book.get().log.into_iter().rev().take(10).collect())
+        .unwrap_or_default();
     let state = monitor.state();
     let blocked = state
         .blocked_processes
@@ -401,12 +414,9 @@ fn status(api: &AgentApi) -> Status {
         blocked,
         planner: api.planner.as_ref().map(|planner| planner.status()),
         last_decision: None,
-        grants: grants
-            .grants
-            .into_iter()
-            .filter(|grant| grant.is_active(Utc::now(), &config))
-            .collect(),
-        grant_log: grants.log.into_iter().rev().take(10).collect(),
+        states,
+        state_log,
+        access_log: access_log.log.into_iter().rev().take(10).collect(),
         last_access: None,
         last_proposal: None,
         last_todo_change: None,
@@ -1114,6 +1124,16 @@ pub fn dispatch(api: &AgentApi, method: &str, params: &Value) -> Result<Value, S
                 .map_err(|error| error.to_string())?;
             last_access = Some(entry);
         }
+        "end_state" => {
+            // Ending takes back what the state allowed, so it is allowed at any time, also in
+            // strict mode; the window check judges the windows again without it.
+            let id = params["id"].as_str().unwrap_or_default();
+            let ended = ai_client::states::update(|book| book.end(id, None, "", Utc::now()))
+                .unwrap_or(false);
+            if !ended {
+                return Err(format!("no temporary state {id} in force"));
+            }
+        }
         "propose_todo" | "todo_change" => {
             let planner = api.planner.as_ref().ok_or("no task planner")?;
             let change: TodoChange = if method == "propose_todo" {
@@ -1449,7 +1469,7 @@ mod tests {
         .unwrap_err();
         assert!(error.contains("데일리 웰빙"));
         let status = call(session, "status", json!({})).unwrap();
-        assert!(status.grants.is_empty());
+        assert!(status.states.is_empty());
     }
 
     #[test]

@@ -26,7 +26,7 @@
 - 설정: `policy.json`(항상 막을 프로그램과 웹사이트), `ai_focus.json`(AI 검사 설정. Anthropic API 키는 아래의 `vault.json`으로 따로. 창을 보여 주는 설치·지우기의 허락 목록 `visible_runs`는 그 PC에만 둡니다, [`multi_account.md`](multi_account.md) 6.5절), `planner.json`(할 일 목록, 약속, 생활 규칙, AI 지시문)
 - 엄격 모드: `settings_protection.json`(엄격 모드가 켜졌는지), `settings_reservations.json`(예약된 설정 업데이트와 그 확인 답. API 키를 바꾸는 업데이트와 창을 보여 주는 설치·지우기의 예약은 빼고)
 - 지금 할 일과 기록: `planner_state.json`(지금 할 일과 일시 정지, 끝낸 일, 변경 요청 기록)
-- 로그인(또는 로그인하지 않은 Windows 계정)마다 하나씩 있는 파일: `grants\<로그인>.json`(AI가 준 접근 허용), `blocks\<로그인>.json`(걸린 차단)
+- 로그인(또는 로그인하지 않은 Windows 계정)마다 하나씩 있는 파일: `grants\<로그인>.json`(접근 요청과 AI의 답), `states\<로그인>.json`(AI가 정한 임시 상태), `blocks\<로그인>.json`(걸린 차단)
 - 로그인 목록: `users.json`(이름과 비밀번호의 해시). 서버만 쓰고, 기기는 받기만 합니다.
 - 예전 휴대폰 앱(11장의 "예전 방식"): `phone_access.json`(PC가 만든 휴대폰 코드의 해시와, PC에서 연결을 끊은 휴대폰)은 모든 PC가 함께 씁니다. `phones.json`(연결된 휴대폰과 휴대폰이 보낸 요청)은 서버만 쓰고, PC는 받기만 합니다.
 

@@ -39,6 +39,7 @@ mod tray;
 
 use agent_api::user_api::grants::{GrantEvent, GrantLogEntry};
 use agent_api::user_api::{call, Status};
+use ai_client::states::StateEvent;
 use chrono::{Local, Utc};
 use eframe::egui;
 use machine::session::current_session_id;
@@ -387,8 +388,9 @@ impl FocusApp {
             return;
         }
         ui.label(
-            "접근을 요청하고 무엇에 쓸지 적으세요. AI가 정합니다. 허용된 동안에도 AI는 그 목적으로 \
-             쓰는지 계속 확인하고, 다른 용도로 쓰면 허용이 끝납니다.",
+            "접근을 요청하고 무엇에 쓸지 적으세요. AI가 정합니다. 허용되면 그 목적이 '임시 상태'가 \
+             되어, 허용된 동안 같은 목적이면 다른 앱이나 사이트도 쓸 수 있습니다. AI는 그동안에도 \
+             그 목적으로 쓰는지 계속 확인하고, 다른 용도로 쓰면 임시 상태를 끝냅니다.",
         );
         ui.horizontal(|ui| {
             ui.radio_value(&mut self.access.site, true, "웹사이트");
@@ -433,7 +435,7 @@ impl FocusApp {
                     granted_minutes: Some(minutes),
                     ..
                 } => format!("허용됨({minutes}분)"),
-                GrantEvent::Requested { approved: true, .. } => "허용됨(취소할 때까지)".into(),
+                GrantEvent::Requested { approved: true, .. } => "허용됨".into(),
                 _ => "거절됨".to_string(),
             };
             let (color, label) = if approved {
@@ -446,36 +448,64 @@ impl FocusApp {
                 ui.label(&entry.message);
             });
         }
+    }
 
-        if !status.grants.is_empty() {
-            ui.label("지금 받은 접근 허용(AI가 계속 지켜봅니다):");
-        }
-        for grant in &status.grants {
-            let until = grant
-                .until
-                .map(|expiry| expiry.with_timezone(&Local).format("%H:%M까지").to_string())
-                .unwrap_or_else(|| "취소할 때까지".into());
-            ui.label(format!(
-                "• {} ({until}) — {}",
-                grant.target.label(),
-                grant.purpose
-            ));
-        }
-        if let Some(revoked) = status
-            .grant_log
+    /// The temporary states in force (`ai_client::states`): what each is, which AI made it and
+    /// until when, with a button to end it now; and a state an AI ended in the last half hour.
+    pub(crate) fn states_ui(&mut self, ui: &mut egui::Ui, status: &Status) {
+        let now = Utc::now();
+        let ended_by_ai = status
+            .state_log
             .iter()
-            .find(|entry| entry.event == GrantEvent::RevokedForMisuse)
-            .filter(|entry| Utc::now() - entry.at < chrono::Duration::minutes(30))
-        {
+            .filter(|entry| now - entry.at < chrono::Duration::minutes(30))
+            .find_map(|entry| match &entry.event {
+                StateEvent::Ended {
+                    by: Some(call),
+                    reason,
+                } => Some((entry, *call, reason)),
+                _ => None,
+            });
+        if status.states.is_empty() && ended_by_ai.is_none() {
+            return;
+        }
+        crate::style::section(ui, "지금의 임시 상태");
+        ui.small(
+            "AI가 정한, 잠시만 이어지는 상황입니다(길어야 하루). 모든 AI 판단(창 검사, 할 일 고르기, \
+             심사)이 이것을 함께 봅니다. 끝내면 그 상황이 허용하던 것도 바로 끝납니다.",
+        );
+        if let Some((entry, call, reason)) = ended_by_ai {
             ui.colored_label(
                 RED,
                 format!(
-                    "{}의 접근 허용이 {}에 취소되었습니다: {}",
-                    revoked.target.label(),
-                    revoked.at.with_timezone(&Local).format("%H:%M"),
-                    revoked.message
+                    "{}에 {}가 임시 상태를 끝냈습니다{} 끝난 상태: {}",
+                    entry.at.with_timezone(&Local).format("%H:%M"),
+                    call.label(),
+                    if reason.is_empty() {
+                        ".".to_string()
+                    } else {
+                        format!(": {reason}")
+                    },
+                    entry.description,
                 ),
             );
+        }
+        if status.states.is_empty() {
+            ui.label("지금 이어지는 임시 상태는 없습니다.");
+            return;
+        }
+        let idle = !self.pending.load(Ordering::SeqCst);
+        for state in &status.states {
+            ui.horizontal_wrapped(|ui| {
+                if ui.add_enabled(idle, egui::Button::new("끝내기")).clicked() {
+                    self.send("end_state", json!({ "id": state.id }));
+                }
+                ui.label(format!(
+                    "{} ({}까지, {}가 정함)",
+                    state.description,
+                    state.until.with_timezone(&Local).format("%H:%M"),
+                    state.created_by.label()
+                ));
+            });
         }
     }
 }
@@ -512,6 +542,7 @@ impl FocusApp {
         }
 
         self.access_ui(ui, status);
+        self.states_ui(ui, status);
 
         ui.separator();
         egui::CollapsingHeader::new(format!(
