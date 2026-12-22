@@ -5,3 +5,4 @@ local.properties
 *.keystore
 *.p12
 app/src/main/jniLibs/
+.kotlin/
