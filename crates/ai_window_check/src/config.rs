@@ -90,9 +90,6 @@ pub struct AiFocusConfig {
     /// (`0` = no limit). Planner and access-request calls are still allowed: refusing
     /// them could leave the user stuck on a task. See `usage.rs`.
     pub daily_budget_usd: f64,
-    /// Percent of the questions of the compared features also asked of the other model
-    /// sizes, to see whether a cheaper one decides the same (`crate::comparison`; 0 = off).
-    pub comparison_percent: u8,
     /// Temporary states ended in the Settings tab, by id. Kept here (the settings file) so the
     /// settings panels never write an agent's states file; the monitor ends these.
     pub ended_states: BTreeSet<String>,
@@ -145,7 +142,6 @@ impl Default for AiFocusConfig {
             max_grant_minutes: 120,
             max_state_minutes: ai_client::states::DEFAULT_MAX_STATE_MINUTES,
             daily_budget_usd: 0.0,
-            comparison_percent: 1,
             ended_states: BTreeSet::new(),
             unblocked: BTreeSet::new(),
             always_blocked_sites: BTreeSet::new(),

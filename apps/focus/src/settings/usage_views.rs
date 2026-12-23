@@ -1,5 +1,5 @@
 //! Responsibility: Draw the AI usage views the Statistics tab shows: the cost table by purpose
-//! and day, the window-check escalation, and the model comparison.
+//! and day, and the window-check escalation.
 
 use super::*;
 
@@ -36,7 +36,7 @@ pub(super) fn purpose_label(purpose: &str) -> (&str, &str) {
         "assistant" => ("AI 비서(없앤 기능)", "rc.78까지 있던 AI 비서 탭의 대화"),
         "model comparison" => (
             "모델 비교",
-            "질문 중 일부를 다른 크기의 모델에게도 똑같이 물어 답을 비교할 때(설정 탭의 비율)",
+            "질문 중 일부를 다른 크기의 모델에게도 물어 답을 비교하던 기능(rc.137까지)",
         ),
         "connection check" => (
             "연결 확인",
@@ -50,143 +50,6 @@ pub(super) fn purpose_label(purpose: &str) -> (&str, &str) {
         "simulation: week plan" => ("시뮬레이션: 7일 계획", "시뮬레이션 돌려보기"),
         other => (other, ""),
     }
-}
-
-/// How often Opus, Sonnet and Haiku answered as each other did, per feature, from every
-/// user's sampled questions (`ai_client::comparison`), with the latest questions they
-/// answered differently.
-pub(crate) fn comparison_ui(ui: &mut egui::Ui, snapshot: &SettingsSnapshot) {
-    use ai_client::comparison::{disagrees, summarize, ComparisonRecord, COMPARED_MODELS};
-    let mut records: Vec<ComparisonRecord> = snapshot
-        .usage
-        .values()
-        .flat_map(|value| from_value::<UsageLog>(value).comparisons)
-        .collect();
-    records.sort_by_key(|record| record.at);
-    crate::style::section(ui, "모델 비교");
-    ui.small(
-        "질문 중 일부(설정 탭의 비율)를 Opus, Sonnet, Haiku에게 한 번씩 똑같이 묻고, 세 모델이 서로 \
-         같은 답을 했는지 셉니다. 설정에서 고른 모델과 상관없이 세 모델에게 모두 묻습니다. 표의 칸은 \
-         왼쪽 모델과 위쪽 모델이 같은 답을 한 비율입니다. \"느슨\"은 위쪽 모델이 왼쪽 모델보다 \
-         느슨하게 답한 비율입니다(왼쪽 모델이 딴짓이라고 본 창을 할 일이라고 봄, 왼쪽 모델이 거절한 \
-         요청을 승인함). 할 일 고르기는 답에 방향이 없어 \"느슨\"을 세지 않습니다. 답이 \
-         달라도 둘 다 괜찮을 수 있으니, 아래의 예를 읽고 판단하세요.",
-    );
-    if records.is_empty() {
-        ui.label("아직 비교한 질문이 없습니다.");
-        return;
-    }
-    fn model_name(model: &str) -> &str {
-        match model {
-            "claude-opus-5-5" => "Opus",
-            "claude-sonnet-5-5" => "Sonnet",
-            "claude-haiku-5-5" => "Haiku",
-            other => other,
-        }
-    }
-    let percent = |part: usize, whole: usize| {
-        if whole == 0 {
-            "-".to_string()
-        } else {
-            format!(
-                "{:.0}% ({part}/{whole})",
-                part as f64 / whole as f64 * 100.0
-            )
-        }
-    };
-    for feature in summarize(&records) {
-        ui.add_space(6.0);
-        ui.strong(format!(
-            "{} — 질문 {}개",
-            purpose_label(&feature.purpose).0,
-            feature.samples
-        ));
-        egui::Grid::new(("model_comparison", feature.purpose.as_str()))
-            .striped(true)
-            .num_columns(COMPARED_MODELS.len() + 1)
-            .show(ui, |ui| {
-                ui.label("");
-                for column in COMPARED_MODELS {
-                    ui.strong(model_name(column));
-                }
-                ui.end_row();
-                for row in COMPARED_MODELS {
-                    ui.strong(model_name(row));
-                    for column in COMPARED_MODELS {
-                        if row == column {
-                            ui.weak("-");
-                            continue;
-                        }
-                        let tally = feature
-                            .pairs
-                            .get(&(row.to_string(), column.to_string()))
-                            .cloned()
-                            .unwrap_or_default();
-                        let mut cell = percent(tally.agreed, tally.compared);
-                        if feature.has_direction && tally.compared > 0 {
-                            cell.push_str(&format!(
-                                " · 느슨 {:.0}%",
-                                tally.risky as f64 / tally.compared as f64 * 100.0
-                            ));
-                        }
-                        ui.label(cell);
-                    }
-                    ui.end_row();
-                }
-            });
-        let failed: Vec<String> = COMPARED_MODELS
-            .iter()
-            .filter_map(|model| {
-                feature
-                    .errors
-                    .get(*model)
-                    .map(|count| format!("{} {count}번", model_name(model)))
-            })
-            .collect();
-        if !failed.is_empty() {
-            ui.small(format!("실패한 질문(세지 않음): {}", failed.join(", ")));
-        }
-    }
-    let differing: Vec<&ComparisonRecord> = records
-        .iter()
-        .rev()
-        .filter(|record| disagrees(record))
-        .take(20)
-        .collect();
-    egui::CollapsingHeader::new(format!("답이 다른 질문(최근 {}개)", differing.len()))
-        .id_salt("comparison_differences")
-        .show(ui, |ui| {
-            for record in differing {
-                ui.group(|ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal_wrapped(|ui| {
-                        ui.strong(purpose_label(&record.purpose).0);
-                        ui.weak(local(record.at));
-                    });
-                    if !record.asked.is_empty() {
-                        ui.small(&record.asked);
-                    }
-                    // Opus, Sonnet, Haiku, then any other model.
-                    let mut answers: Vec<(&String, &ai_client::comparison::ComparedAnswer)> =
-                        record.answers.iter().collect();
-                    answers.sort_by_key(|(model, _)| {
-                        ai_client::comparison::COMPARED_MODELS
-                            .iter()
-                            .position(|compared| compared == model)
-                            .unwrap_or(usize::MAX)
-                    });
-                    for (model, answer) in answers {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.strong(format!("{}:", model_name(model)));
-                            ui.label(&answer.key);
-                            if !answer.detail.is_empty() {
-                                ui.weak(&answer.detail);
-                            }
-                        });
-                    }
-                });
-            }
-        });
 }
 
 /// How often a window check was passed on from Haiku to Sonnet and from Sonnet to Opus, of

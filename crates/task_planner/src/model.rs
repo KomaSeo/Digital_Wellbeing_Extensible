@@ -516,8 +516,9 @@ pub struct PlannerInstructions {
     pub change_review: String,
     /// Whether a report about the current to-do (done, already done, changed) is approved.
     pub completion_review: String,
-    /// Before rc.125 one instruction judged adding, editing and removing a to-do; an owner's
-    /// version of it still does while the separate one below is empty.
+    /// Before rc.125 one instruction judged adding, editing and removing a to-do. No longer
+    /// used (the owner: "예전 할 일 변경 심사 프롬은 이제 쓸 필요 없지 않나?"): kept so older
+    /// files still read.
     pub proposal_review: String,
     /// Whether adding a to-do is approved; fills in the new to-do.
     pub todo_add_review: String,
@@ -525,8 +526,6 @@ pub struct PlannerInstructions {
     pub todo_edit_review: String,
     /// Whether removing a to-do is approved.
     pub todo_remove_review: String,
-    /// How much work each of the next seven days needs, and how much free time is left.
-    pub week_plan: String,
     /// Whether an appointment the user adds is accepted.
     pub appointment_review: String,
     /// Whether the current task gets more time ("연장하기").
@@ -555,9 +554,8 @@ impl PlannerInstructions {
         }
     }
 
-    /// The instruction for reviewing `kind` of change: the owner's version for that kind;
-    /// while it is empty, the owner's older shared version (before they were apart it judged
-    /// all three); else the built-in one for that kind.
+    /// The instruction for reviewing `kind` of change: the owner's version for that kind, else
+    /// the built-in one for that kind (the older shared version is no longer used).
     pub fn todo_review_or_default(&self, kind: TodoReviewKind) -> &str {
         let (own, built_in) = match kind {
             TodoReviewKind::Add => (&self.todo_add_review, crate::advisor::TODO_ADD_PROMPT),
@@ -566,15 +564,7 @@ impl PlannerInstructions {
                 (&self.todo_remove_review, crate::advisor::TODO_REMOVE_PROMPT)
             }
         };
-        if !own.trim().is_empty() {
-            own
-        } else {
-            or_default(&self.proposal_review, built_in)
-        }
-    }
-
-    pub fn week_plan_or_default(&self) -> &str {
-        or_default(&self.week_plan, crate::advisor::WEEK_PLAN_PROMPT)
+        or_default(own, built_in)
     }
 
     pub fn appointment_review_or_default(&self) -> &str {
@@ -1071,49 +1061,6 @@ pub struct TaskStep {
     pub minutes: Option<u32>,
 }
 
-/// Responsibility: Hold the AI's overview of the coming week (today and the next six days):
-/// for each day, how much work it
-/// needs so that every to-do is done by its deadline, and how much free time is left. It
-/// sets no clock times; the planner still assigns one to-do at a time.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct WeekPlan {
-    /// When it was made.
-    pub at: Option<DateTime<Utc>>,
-    /// Today first, then the six days after it.
-    pub days: Vec<WeekPlanDay>,
-    /// Sums over `days`.
-    pub work_minutes_total: u32,
-    pub free_minutes_total: u32,
-    /// Two or three sentences: how much work the week needs, how much slack is left.
-    pub summary: String,
-    /// Deadlines at risk, days with more work than fits.
-    pub warnings: Vec<String>,
-}
-
-/// Responsibility: Hold one day of a [`WeekPlan`].
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct WeekPlanDay {
-    pub date: Option<NaiveDate>,
-    /// Work the day needs.
-    pub work_minutes: u32,
-    /// Waking time left after that work, following the life rules.
-    pub free_minutes: u32,
-    /// Which to-dos the work is for.
-    pub todos: Vec<WeekPlanTodo>,
-    /// One short sentence.
-    pub note: String,
-}
-
-/// Responsibility: Name a to-do and the minutes a day of the week plan gives it.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct WeekPlanTodo {
-    pub todo_id: String,
-    pub minutes: u32,
-}
-
 /// Responsibility: Record that a to-do was finished, with its estimate and the time it took.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DoneRecord {
@@ -1203,9 +1150,6 @@ pub struct PlannerState {
     /// notes: two PCs' boxes merge one by one.
     #[serde(default)]
     pub graph_positions: BTreeMap<String, GraphPlace>,
-    /// The last overview of this week the user asked for.
-    #[serde(default)]
-    pub week_plan: Option<WeekPlan>,
     /// Appointments the user ended early ("done"): they do not start again.
     #[serde(default)]
     pub ended_appointments: BTreeSet<String>,
@@ -1289,9 +1233,6 @@ pub struct PlannerStatus {
     /// placed by the Focus app.
     #[serde(default)]
     pub graph_positions: BTreeMap<String, GraphPlace>,
-    /// The last overview of this week.
-    #[serde(default)]
-    pub week_plan: Option<WeekPlan>,
     /// The current assignment's time is up: the user reports whether it is finished.
     #[serde(default)]
     pub report_due: bool,

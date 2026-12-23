@@ -15,7 +15,7 @@
 use super::{TaskPlanner, MAX_NOTES_CHARS};
 use crate::advisor::{
     Advisor, AdvisorProvider, AppointmentRequest, AppointmentReview, Pick, PickRequest, Review,
-    ReviewRequest, TodoChangeRequest, TodoReview, WeekPlanAnswer, WeekPlanRequest,
+    ReviewRequest, TodoChangeRequest, TodoReview,
 };
 use crate::focus_link::{FocusLink, WatchedTask};
 use crate::model::{
@@ -274,11 +274,6 @@ impl Advisor for CountingAdvisor {
     ) -> Result<Vec<String>, JudgeError> {
         self.count();
         self.inner.choose_usage_rules(request)
-    }
-
-    fn plan_week(&self, request: &WeekPlanRequest) -> Result<WeekPlanAnswer, JudgeError> {
-        self.count();
-        self.inner.plan_week(request)
     }
 
     fn review_appointment(

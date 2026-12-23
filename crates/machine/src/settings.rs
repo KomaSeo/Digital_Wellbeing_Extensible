@@ -2436,7 +2436,7 @@ mod direction_tests {
             "always_allow": ["a.exe"], "private_apps": ["p.exe"], "strikes_to_block": 2,
             "max_grant_minutes": 120, "max_state_minutes": 1440, "check_interval_secs": 60, "recheck_minutes": 15,
             "send_screenshot": false, "daily_budget_usd": 1.0,
-            "comparison_percent": 1, "updatable_programs": ["Kakao.KakaoTalk"],
+            "updatable_programs": ["Kakao.KakaoTalk"],
             "ended_states": ["s1"], "always_blocked_sites": ["reddit"], "unblocked": ["b1"],
             "model": "m", "api_key": "k", "browsers": ["chrome.exe"], "updated_at": "t",
             "visible_runs": ["창을 보여 주고 설치: a.exe [v1]"],
@@ -2480,7 +2480,6 @@ mod direction_tests {
             ("ai_focus", "always_allow", json!("-a.exe"), Stricter),
             ("ai_focus", "private_apps", json!("+q.exe"), Looser),
             ("ai_focus", "private_apps", json!("-p.exe"), Stricter),
-            ("ai_focus", "comparison_percent", json!(10), Neutral),
             (
                 "ai_focus",
                 "updatable_programs",

@@ -1808,35 +1808,15 @@ impl FocusApp {
                         .iter()
                         .find(|todo| &todo.id == todo_id)
                         .map_or(todo_id.as_str(), |todo| todo.title.as_str());
-                    if form_without_review {
-                        ui.strong(format!(
-                            "\"{title}\" 고치기 — {}",
-                            if setup_stage {
-                                "설정 단계라서 바로 적용됩니다"
-                            } else {
-                                "할 일 고치기는 AI 심사를 꺼 두어서 바로 적용됩니다"
-                            }
-                        ));
-                    } else if place_only {
-                        ui.strong(format!(
-                            "\"{title}\" 고치기 — 위치와 먼저 끝낼 일만 바꾸면 AI 심사 없이 바로 \
-                             적용됩니다"
-                        ));
-                    } else {
-                        ui.strong(format!("\"{title}\" 고치기 — AI가 심사합니다"));
-                    }
+                    // Only the heading (the owner: "이 문구를 없애줘 … 굳이 이런 말을 붙여서
+                    // 오해하지 않게"): whether the AI reviews it is the user's own setting.
+                    ui.strong(format!("\"{title}\" 고치기"));
                 }
                 None if group => {
-                    ui.strong("묶음 추가 — 빈 묶음은 할 일 고르기에 영향이 없어서 바로 추가됩니다");
+                    ui.strong("묶음 추가");
                 }
                 None => {
-                    ui.strong(if form_without_review && setup_stage {
-                        "할 일 추가 — 엄격 모드가 아니라서 바로 추가됩니다(비워 둔 칸은 기본값)"
-                    } else if form_without_review {
-                        "할 일 추가 — 할 일 추가는 AI 심사를 꺼 두어서 바로 추가됩니다(비워 둔 칸은 기본값)"
-                    } else {
-                        "할 일 추가 — 비워 둔 칸은 AI가 채웁니다"
-                    });
+                    ui.strong("할 일 추가");
                 }
             }
             if std::mem::take(&mut self.todo_ui.scroll_to_form) {

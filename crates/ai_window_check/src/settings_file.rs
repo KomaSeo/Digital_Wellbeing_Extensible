@@ -59,8 +59,6 @@ fn direction(path: &[&str], edit: &Edit, in_force: &Value) -> Direction {
             }
         }
         ["always_allow"] | ["private_apps"] => removing_is_stricter(edit),
-        // Only measures: the extra questions decide nothing.
-        ["comparison_percent"] => Neutral,
         // Takes effect at once both ways (the owner: "프로그램 업데이트 리스트를 추가는 엄격모드에서
         // 금지 하지 않도록 해줄래? 어차피 사용은 AI가 감시하니까"): an installed program is
         // still judged by the window checks.

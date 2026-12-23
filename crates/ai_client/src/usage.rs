@@ -30,8 +30,6 @@ pub fn start_of_hour(time: DateTime<Utc>) -> DateTime<Utc> {
     time.duration_trunc(chrono::Duration::hours(1))
         .unwrap_or(time)
 }
-/// Model comparisons kept in the file, newest last ([`crate::comparison`]).
-const COMPARISONS_KEPT: usize = 400;
 
 /// (input, output, cache read) in US dollars per million tokens. Cache writes cost 1.25×
 /// input (kept five minutes) or 2× (kept an hour). Prices as of November 2026; check the Claude pricing page when they change.
@@ -224,9 +222,6 @@ pub struct UsageLog {
     /// The start of each hour (UTC) -> usage in that hour, for the last [`HOURS_KEPT`] hours
     /// (the statistics' last 24 hours, the owner: "최근 24시간 AI 사용량도 같은 포멧으로").
     pub hours: BTreeMap<DateTime<Utc>, DayUsage>,
-    /// Sampled questions asked of every compared model, oldest first; the file goes to the
-    /// sync server with the usage, so every PC's samples add up.
-    pub comparisons: Vec<crate::comparison::ComparisonRecord>,
 }
 
 impl UsageLog {
@@ -303,16 +298,6 @@ impl UsageRecorder {
             .update(|log| log.add(today, hour, purpose, usage, cost))
         {
             warn!("could not save token usage: {error}");
-        }
-    }
-
-    pub fn record_comparison(&self, record: crate::comparison::ComparisonRecord) {
-        if let Err(error) = self.store.update(|log| {
-            log.comparisons.push(record);
-            let extra = log.comparisons.len().saturating_sub(COMPARISONS_KEPT);
-            log.comparisons.drain(..extra);
-        }) {
-            warn!("could not save a model comparison: {error}");
         }
     }
 
@@ -402,13 +387,6 @@ pub fn installed_over_budget(limit: f64) -> Option<(f64, f64)> {
         .ok()
         .and_then(|slot| slot.clone())
         .and_then(|recorder| recorder.over_budget(limit))
-}
-
-/// Keep a model comparison in the installed recorder's file (if any).
-pub fn record_comparison(record: crate::comparison::ComparisonRecord) {
-    if let Some(recorder) = RECORDER.read().ok().and_then(|slot| slot.clone()) {
-        recorder.record_comparison(record);
-    }
 }
 
 #[cfg(test)]

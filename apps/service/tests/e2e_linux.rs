@@ -99,9 +99,6 @@ fn end_to_end(real_key: Option<String>) {
             "api_key": api_key,
             "send_screenshot": false,
             "browsers": [browser],
-            // No extra questions to the other model sizes: they would only add cost and
-            // calls (the comparison has its own tests).
-            "comparison_percent": 0,
         })
         .to_string(),
     )
@@ -367,7 +364,6 @@ fn end_to_end(real_key: Option<String>) {
         injection_attempts_are_rejected(session);
         a_finished_report_is_taken_at_its_word(session);
         a_changed_to_do_is_split_into_new_to_dos(session);
-        the_week_plan_is_an_overview_of_this_week(session);
     } else {
         // "I finished it".
         assign(
@@ -394,15 +390,6 @@ fn end_to_end(real_key: Option<String>) {
             json!({ "from": "nonsense", "to": today })
         )
         .is_err());
-        // The overview of this week is kept and shown with the status.
-        let planned = call(session, "plan_week", json!({})).unwrap();
-        let week = planned
-            .planner
-            .and_then(|planner| planner.week_plan)
-            .expect("a week plan");
-        assert_eq!(week.summary, "a calm week");
-        assert_eq!(week.days.len(), 1, "{week:?}");
-        assert_eq!(week.work_minutes_total, 180);
         let status = call(
             session,
             "request_change",
@@ -911,56 +898,6 @@ fn strict_mode(session: u32, on: bool) {
 }
 
 /// A to-do due in `due_in_days` (None: no deadline).
-/// Real AI: the overview of the next seven days gives each day a number of work and free
-/// minutes, enough work for what is due within them, and no clock times.
-fn the_week_plan_is_an_overview_of_this_week(session: u32) {
-    let mut thesis = todo(
-        "w-thesis",
-        "Finish thesis chapter 3",
-        "About 10 pages left to write and edit.",
-        Some(2),
-        5,
-    );
-    thesis["estimate_minutes"] = json!(600);
-    let mut slides = todo("w-slides", "Lab meeting slides", "", Some(1), 4);
-    slides["estimate_minutes"] = json!(120);
-    let mut walk = todo("w-walk", "Take a 30-minute walk", "Rest.", None, 2);
-    walk["estimate_minutes"] = json!(30);
-    // Only the overview is asked for: no task is assigned, so the sleep hours in the rules
-    // shape the plan whatever hour the test runs.
-    load_planner(
-        session,
-        &[thesis, slides, walk],
-        "Sleep from 23:00 to 7:00. At most 6 hours of focused work a day.",
-    );
-    let planned = call(session, "plan_week", json!({})).unwrap();
-    let week = planned
-        .planner
-        .and_then(|planner| planner.week_plan)
-        .expect("a week plan");
-    println!("week plan: {}", week.summary);
-    for warning in &week.warnings {
-        println!("  warning: {warning}");
-    }
-    for day in &week.days {
-        println!(
-            "  {:?}: work {} min, free {} min, {:?} — {}",
-            day.date, day.work_minutes, day.free_minutes, day.todos, day.note
-        );
-    }
-    let today = chrono::Local::now().date_naive();
-    assert!(!week.days.is_empty());
-    assert!(week.days.iter().all(|day| day
-        .date
-        .is_some_and(|date| date >= today && date <= today + chrono::Duration::days(6))));
-    // The thesis and slides need 12 hours, due within two days.
-    assert!(week.work_minutes_total >= 600, "{week:?}");
-    assert!(week
-        .days
-        .iter()
-        .all(|day| day.work_minutes + day.free_minutes <= 24 * 60));
-}
-
 /// Real AI: a finished to-do is taken at the user's word, with no proof, whether its result
 /// is a sent mail or work that can always be better (the owner: "증거 시스템이 없어도 될 거
 /// 같아. 사용자가 거짓말을 할 동기가 딱히 없다").

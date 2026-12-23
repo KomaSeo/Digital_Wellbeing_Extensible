@@ -1,11 +1,10 @@
 //! Responsibility: Call Claude for every part of this program: the Messages and Models API
-//! client, the AI connection state, token usage and cost, and model comparisons.
+//! client, the AI connection state, token usage and cost, and the temporary states.
 //!
 //! The rules (AI focus check, task planner) and the agent use this crate; it knows nothing
 //! about any rule.
 
 pub mod claude;
-pub mod comparison;
 pub mod connection;
 pub mod states;
 pub mod usage;

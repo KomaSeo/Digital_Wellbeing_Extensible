@@ -8,7 +8,7 @@
 
 | 말 | 뜻 |
 |---|---|
-| **AI 호출** | 이 프로그램이 Claude에게 무언가를 정해 달라고 묻는 한 번의 요청입니다. 종류는 여덟 가지입니다: 창 검사(`window_check`), 접근 요청 심사(`access_review`), 할 일 고르기(`task_pick`), 할 일 바꾸기 심사(`task_change_review`: 바꾸기, 멈추기, 시간 연장, 완료 보고), 할 일 목록 심사(`todo_review`: 할 일 추가·고치기·지우기), 주간 계획(`week_plan`), 약속 심사(`appointment_review`), 프로그램 사용 규칙 고르기(`usage_rules`). |
+| **AI 호출** | 이 프로그램이 Claude에게 무언가를 정해 달라고 묻는 한 번의 요청입니다. 종류는 일곱 가지입니다: 창 검사(`window_check`), 접근 요청 심사(`access_review`), 할 일 고르기(`task_pick`), 할 일 바꾸기 심사(`task_change_review`: 바꾸기, 멈추기, 시간 연장, 완료 보고), 할 일 목록 심사(`todo_review`: 할 일 추가·고치기·지우기), 약속 심사(`appointment_review`), 프로그램 사용 규칙 고르기(`usage_rules`). |
 | **임시 상태** | 잠시만 이어지는 사용자의 상황 하나입니다. 예: `"youtube" 사이트 허용(목적: 엑셀 강의 수강)`, "오늘 오후는 이사 준비". 임시 상태에는 설명, 끝나는 시각, 그것을 만든 AI 호출, 그리고 AI 호출의 종류마다 덧붙일 지시가 들어 있습니다. 임시 상태는 길어야 **임시 상태의 최대 길이**만큼 이어집니다. 끝나는 조건은 시각이고, AI가 정하면 **지금 할 일이 끝날 때**도 끝납니다(둘 가운데 먼저 오는 것). |
 | **지금 할 일이 끝날 때** | 할 일 플래너가 준 지금 할 일이 끝나거나(완료, 멈추기, 시간 다 됨) 다른 할 일로 바뀌는 때입니다. 일시 정지는 할 일을 끝내지 않습니다. agent는 15초마다 플래너의 지금 할 일을 보고(`states::follow_task`), 그 할 일과 함께 끝나는 임시 상태를 끝냅니다. 같은 할 일이라도 다시 받으면 다른 할 일로 봅니다(할 일 ID와 받은 시각, `states::task_key`). |
 | **임시 상태의 최대 길이** | 어떤 임시 상태도 넘지 못하는 길이입니다. 사용자가 설정 탭 → 차단 → **AI가 정한 임시 상태**에서 분으로 정합니다(`ai_focus.json`의 `max_state_minutes`). 기본값은 1440분(하루)이고, 5분부터 일주일(10080분)까지 정할 수 있습니다. |
@@ -118,4 +118,4 @@ rc.132에서는 접근 요청으로 허용된 앱이 다른 차단된 프로그�
 | `ai_client::states::tests::a_state_can_end_with_the_task`, `the_planners_task_ends_the_states_made_for_it` | 지금 할 일과 함께 끝나는 임시 상태는 같은 할 일(일시 정지 포함) 동안 남고, 할 일이 끝나거나 바뀌면 끝나며, 다른 임시 상태는 남는다. |
 | `monitor::tests::asking_again_for_the_same_purpose_extends_its_state` | 같은 목적으로 다시 승인되면 임시 상태가 하나로 남고 늦춰진다. 목적이 다르면 따로 생긴다. |
 | `monitor::tests::a_tab_blocked_before_a_new_state_is_judged_once_more`, `a_tab_still_off_task_after_a_state_change_is_closed_again` | 임시 상태가 바뀌기 전에는 차단된 탭을 묻지 않고 닫고, 바뀐 뒤에는 한 번 다시 판정해서 on_task이면 차단을 풀고 off_task이면 닫으며, 그 뒤로는 다시 묻지 않는다. |
-| `e2e_linux` 3b단계(진짜 Claude) | 접근 요청이 승인되면 임시 상태가 생기고, 같은 목적의 다른 사이트(Vimeo) 창은 `on_task`로 판정되어 닫히지 않으며, `end_state`로 끝낼 수 있다. 이 테스트는 창 검사, 접근 요청 심사, 할 일 고르기, 할 일 바꾸기 심사, 할 일 목록 심사, 주간 계획, 약속 심사를 진짜 API로 부르므로, `state_changes`가 붙은 답의 스키마를 API가 받아들이는지도 함께 확인합니다. |
+| `e2e_linux` 3b단계(진짜 Claude) | 접근 요청이 승인되면 임시 상태가 생기고, 같은 목적의 다른 사이트(Vimeo) 창은 `on_task`로 판정되어 닫히지 않으며, `end_state`로 끝낼 수 있다. 이 테스트는 창 검사, 접근 요청 심사, 할 일 고르기, 할 일 바꾸기 심사, 할 일 목록 심사, 약속 심사를 진짜 API로 부르므로, `state_changes`가 붙은 답의 스키마를 API가 받아들이는지도 함께 확인합니다. |

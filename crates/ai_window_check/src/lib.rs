@@ -21,7 +21,7 @@ mod settings_file;
 
 // The Claude client and the JSON file store live in their own crates (`ai_client`,
 // `json_store`); these names keep the paths inside this crate short.
-pub(crate) use ai_client::{claude, comparison, connection, usage};
+pub(crate) use ai_client::{claude, connection, usage};
 pub(crate) use json_store as store;
 
 pub use config::{

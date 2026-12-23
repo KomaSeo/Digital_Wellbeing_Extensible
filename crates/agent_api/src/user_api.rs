@@ -39,7 +39,6 @@
 //! | `phone_remove` | `{ id }` (takes a phone off) | `{ ok }` |
 //! | `cheat_start` | `{}` (cheat time with a daily or weekly budget; no AI) | [`Status`] |
 //! | `cheat_end` | `{}` (ends cheat time early) | [`Status`] |
-//! | `plan_week`      | `{}` (one AI call)                       | [`Status`] with `planner.week_plan` |
 //! | `settings_get`   | `{}`                                     | [`machine::settings::SettingsSnapshot`] |
 //! | `settings_put`   | `{ "name": "policy"\|"ai_focus"\|"planner", "content": {…}, "via": "…" }` | [`machine::settings::PutOutcome`] (what is in force now, what was scheduled) |
 //! | `settings_answer` | `{ "id": "…", "approve": true\|false }` (once the question is due) | [`machine::settings::AnswerOutcome`] |
@@ -1259,12 +1258,6 @@ pub fn dispatch(api: &AgentApi, method: &str, params: &Value) -> Result<Value, S
                 .map_err(|error| format!("params.cause: {error}"))?;
             planner
                 .record_estimate_miss(Utc::now(), todo_id, cause)
-                .map_err(|error| error.to_string())?;
-        }
-        "plan_week" => {
-            let planner = api.planner.as_ref().ok_or("no task planner")?;
-            planner
-                .plan_week(Utc::now())
                 .map_err(|error| error.to_string())?;
         }
         "todo_change_schedule" => {

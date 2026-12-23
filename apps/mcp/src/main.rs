@@ -158,7 +158,6 @@ mod tests {
                 "remove_appointment",
                 "get_my_task",
                 "request_change",
-                "plan_week",
                 "request_access",
                 "program_update",
                 "get_settings",

@@ -40,7 +40,7 @@ use system_care::{CareStatus, UpdateOutcome};
 use task_planner::{
     CheatMode, Confirmations, PlannerConfig, PlannerStatus, TodoReviewKind, APPOINTMENT_PROMPT,
     COMPLETION_PROMPT, EXTENSION_PROMPT, PICK_PROMPT, REVIEW_PROMPT, TODO_ADD_PROMPT,
-    TODO_EDIT_PROMPT, TODO_REMOVE_PROMPT, WEEK_PLAN_PROMPT,
+    TODO_EDIT_PROMPT, TODO_REMOVE_PROMPT,
 };
 
 mod devices;
@@ -48,7 +48,7 @@ mod programs;
 mod usage_views;
 
 use devices::{device_label, sync_ui};
-pub(crate) use usage_views::{comparison_ui, escalation_ui, usage_ui};
+pub(crate) use usage_views::{escalation_ui, usage_ui};
 
 const YELLOW: egui::Color32 = egui::Color32::from_rgb(200, 150, 40);
 const RED: egui::Color32 = egui::Color32::from_rgb(200, 80, 80);
@@ -111,7 +111,7 @@ const MODEL: Block = Block {
 const BUDGET: Block = Block {
     id: "budget",
     file: "ai_focus",
-    paths: &[&["daily_budget_usd"], &["comparison_percent"]],
+    paths: &[&["daily_budget_usd"]],
     has_default: true,
 };
 const LIFE_RULES: Block = Block {
@@ -140,12 +140,6 @@ const COMPLETION_INSTRUCTION: Block = Block {
 };
 /// The older shared to-do change instruction (before rc.125); shown only while it holds the
 /// owner's text.
-const PROPOSAL_INSTRUCTION: Block = Block {
-    id: "instruction_proposal_review",
-    file: "planner",
-    paths: &[&["instructions", "proposal_review"]],
-    has_default: true,
-};
 const TODO_ADD_INSTRUCTION: Block = Block {
     id: "instruction_todo_add_review",
     file: "planner",
@@ -210,12 +204,6 @@ const EXTENSION_INSTRUCTION: Block = Block {
     id: "instruction_extension_review",
     file: "planner",
     paths: &[&["instructions", "extension_review"]],
-    has_default: true,
-};
-const WEEK_PLAN_INSTRUCTION: Block = Block {
-    id: "instruction_week_plan",
-    file: "planner",
-    paths: &[&["instructions", "week_plan"]],
     has_default: true,
 };
 const BLACKLIST: Block = Block {
@@ -307,7 +295,7 @@ const TIME_ZONE: Block = Block {
     has_default: false,
 };
 /// Every group; an edit outside them (such as a timestamp) is not the user's.
-const BLOCKS: [&Block; 32] = [
+const BLOCKS: [&Block; 30] = [
     &API_KEY,
     &MODEL,
     &BUDGET,
@@ -322,11 +310,9 @@ const BLOCKS: [&Block; 32] = [
     &PICK_INSTRUCTION,
     &REVIEW_INSTRUCTION,
     &COMPLETION_INSTRUCTION,
-    &PROPOSAL_INSTRUCTION,
     &TODO_ADD_INSTRUCTION,
     &TODO_EDIT_INSTRUCTION,
     &TODO_REMOVE_INSTRUCTION,
-    &WEEK_PLAN_INSTRUCTION,
     &BLACKLIST,
     &BLOCKED_SITES,
     &UNBLOCK,
@@ -611,6 +597,9 @@ impl SettingsTab {
             // 때문에 엄격모드에 넣어줘").
             Section::Protection => {
                 self.protection_ui(ui, protected, protection, scheduled, sync);
+                // Used only in strict mode (the owner: "시스템 > 확인 횟수와 간격도 엄격
+                // 모드에서만 적용 되므로 엄격 모드 탭으로 옮기도록").
+                self.confirmations_ui(ui, &snapshot, protected);
                 self.cheat_ui(ui, &snapshot, protected, cheat_now);
                 self.safe_mode_ui(ui, &snapshot);
             }
@@ -641,7 +630,7 @@ impl SettingsTab {
                 "엄격 모드가 켜져 있습니다. 규칙을 더 엄격하게 만드는 변경은 바로 적용됩니다. 그 밖의 \
                  변경은 예약되고, {every} 뒤부터 \"이 업데이트가 정말 맞나요?\"라는 질문이 옵니다. \
                  {every} 간격으로 {}번 연속 \"예\"라고 답하면 적용되고, 한 번이라도 \"아니요\"라고 \
-                 답하면 거절됩니다. 이 횟수와 간격은 \"시스템\"의 \"확인 횟수와 간격\"에서 바꿉니다.",
+                 답하면 거절됩니다. 이 횟수와 간격은 아래 \"확인 횟수와 간격\"에서 바꿉니다.",
                 numbers.settings_times()
             ));
             self.unlock_ui(ui, protection, sync, false);
@@ -934,7 +923,7 @@ impl SettingsTab {
         ui.label(format!(
             "모두 정했으면 엄격 모드를 켜세요. 그 뒤로는 규칙을 더 엄격하게 만드는 변경만 바로 \
              적용되고, 그 밖의 변경은 {} 간격으로 {}번 확인해야 적용됩니다(횟수와 간격은 \
-             \"시스템\"의 \"확인 횟수와 간격\"에서 바꿉니다). 엄격 모드를 끄면 설정 단계로 돌아가고, \
+             아래 \"확인 횟수와 간격\"에서 바꿉니다). 엄격 모드를 끄면 설정 단계로 돌아가고, \
              걸린 차단도 모두 풀립니다.",
             interval_text(numbers.settings_interval_seconds()),
             numbers.settings_times()
@@ -1536,20 +1525,6 @@ impl SettingsTab {
                         .range(0.0..=1000.0),
                 );
             });
-            ui.horizontal(|ui| {
-                ui.label("모델 비교: 세 모델에게 따로 물어볼 질문의 비율(%, 0 = 끔)");
-                ui.add(
-                    egui::DragValue::new(&mut drafts.ai_focus.comparison_percent)
-                        .range(0..=100)
-                        .suffix("%"),
-                );
-            });
-            ui.small(
-                "모델 비교는 창 검사, 변경 요청 심사, 할 일 고르기, 할 일 변경 심사의 질문 중 \
-                 이 비율만큼을 Opus, Sonnet, Haiku에게 한 번씩 똑같이 물어 답을 비교합니다. 비교하는 답은 \
-                 아무것도 바꾸지 않고, 결과는 통계 탭의 \"모델 비교\"에 나옵니다. 그 비용도 AI 사용량에 \
-                 들어갑니다.",
-            );
         }
         self.block_bar(ui, &BUDGET, snapshot, protected);
         ui.small("지금까지 쓴 AI 사용량은 통계 탭에 있습니다.");
@@ -1675,7 +1650,7 @@ impl SettingsTab {
              영어로 씁니다. 비어 있으면 프로그램에 들어 있는 기본 지시문을 씁니다.",
         );
         type Accessor = fn(&mut PlannerConfig) -> &mut String;
-        let mut instructions: Vec<(&str, Accessor, &str, &'static Block)> = vec![
+        let instructions: Vec<(&str, Accessor, &str, &'static Block)> = vec![
             (
                 "지금 할 일과 시간 고르기",
                 |planner| &mut planner.instructions.pick,
@@ -1713,12 +1688,6 @@ impl SettingsTab {
                 &TODO_REMOVE_INSTRUCTION,
             ),
             (
-                "앞으로 7일 계획(날마다 일에 써야 할 시간과 여유)",
-                |planner| &mut planner.instructions.week_plan,
-                WEEK_PLAN_PROMPT,
-                &WEEK_PLAN_INSTRUCTION,
-            ),
-            (
                 "약속을 받을지 심사",
                 |planner| &mut planner.instructions.appointment_review,
                 APPOINTMENT_PROMPT,
@@ -1731,28 +1700,6 @@ impl SettingsTab {
                 &EXTENSION_INSTRUCTION,
             ),
         ];
-        // The older shared to-do instruction, only while it holds the owner's text: it still
-        // judges each kind whose own instruction is empty, and can be emptied here.
-        // In force or in the drafts: emptying it keeps it shown until that is applied.
-        let in_force = snapshot.files["planner"]["instructions"]["proposal_review"]
-            .as_str()
-            .is_some_and(|text| !text.trim().is_empty());
-        let drafted = self.drafts.as_ref().is_some_and(|drafts| {
-            !drafts
-                .planner
-                .instructions
-                .proposal_review
-                .trim()
-                .is_empty()
-        });
-        if in_force || drafted {
-            instructions.push((
-                "예전 할 일 변경 심사(위 셋 중 비어 있는 것에 쓰임)",
-                |planner| &mut planner.instructions.proposal_review,
-                "",
-                &PROPOSAL_INSTRUCTION,
-            ));
-        }
         for (label, accessor, built_in, block) in instructions {
             egui::CollapsingHeader::new(label)
                 .id_salt(("instruction", block.id))
@@ -1762,14 +1709,6 @@ impl SettingsTab {
                         // reports too; an owner's version of it still does while this is empty.
                         let older_own = if block.id == COMPLETION_INSTRUCTION.id {
                             Some(drafts.planner.instructions.change_review.clone())
-                        } else if [
-                            TODO_ADD_INSTRUCTION.id,
-                            TODO_EDIT_INSTRUCTION.id,
-                            TODO_REMOVE_INSTRUCTION.id,
-                        ]
-                        .contains(&block.id)
-                        {
-                            Some(drafts.planner.instructions.proposal_review.clone())
                         } else {
                             None
                         }
@@ -1777,14 +1716,10 @@ impl SettingsTab {
                         let own = accessor(&mut drafts.planner);
                         if let (true, Some(older_own)) = (own.trim().is_empty(), &older_own) {
                             ui.horizontal(|ui| {
-                                ui.small(if block.id == COMPLETION_INSTRUCTION.id {
+                                ui.small(
                                     "비어 있어서, \"하는 일을 바꾸는 요청 심사\"에 고쳐 둔 지시문을 \
-                                     씁니다(예전에는 그 지시문이 완료 보고도 심사했습니다)."
-                                } else {
-                                    "비어 있어서, 아래 \"예전 할 일 변경 심사\"에 고쳐 둔 지시문을 \
-                                     씁니다(예전에는 그 지시문 하나가 추가, 고치기, 지우기를 모두 \
-                                     심사했습니다)."
-                                });
+                                     씁니다(예전에는 그 지시문이 완료 보고도 심사했습니다).",
+                                );
                                 if ui.small_button("기본 지시문을 복사해서 고치기").clicked()
                                 {
                                     *own = built_in.to_string();
@@ -2534,7 +2469,6 @@ impl SettingsTab {
             }
         }
         self.self_update_ui(ui, protected);
-        self.confirmations_ui(ui, snapshot, protected);
 
         crate::style::section(ui, "프로그램 업데이트");
         ui.small(

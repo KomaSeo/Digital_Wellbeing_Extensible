@@ -69,7 +69,7 @@ This repository is a Rust workspace.
 | `crates/machine` | The data folder and paths, settings and strict mode (`settings`), locking all apps (`lockdown`), signing in, sessions |
 | `crates/system_care` | Work that needs administrator rights: updating winget programs, keeping the time zone, updating this program (`self_update`) |
 | `crates/agent_api` | The agent's user API (`user_api`), the tools for Claude Desktop (`assistant_tools`), and `MonitorLink` (`focus_link`), which connects the planner and the AI check |
-| `crates/ai_client` | Calling the Claude API, the AI connection status, token usage and cost, comparing models, the temporary states (`states`). It knows none of the rules |
+| `crates/ai_client` | Calling the Claude API, the AI connection status, token usage and cost, the temporary states (`states`). It knows none of the rules |
 | `crates/json_store` | A store that keeps one JSON file in memory and writes it atomically (`JsonStore`) |
 | `crates/app_identity` | The names of this app's executables |
 | `crates/setting_edits` | Code that splits a change to a settings file into single settings and applies them, and the frame a rule uses to describe its own settings file (`SettingsFile`) |

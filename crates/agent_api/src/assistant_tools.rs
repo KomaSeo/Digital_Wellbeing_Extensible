@@ -121,11 +121,6 @@ pub fn tools() -> Value {
             }
         },
         {
-            "name": "plan_week",
-            "description": "Ask the app's AI for an overview of the next seven days (today and the six days after): how many hours of work each day needs so that the to-dos meet their deadlines, how much free time is left, and deadlines at risk. It is not a timetable and does not change what the user works on. One AI call; takes up to a minute.",
-            "inputSchema": { "type": "object", "properties": {} }
-        },
-        {
             "name": "request_access",
             "description": "Ask the app's AI to allow a blocked app or website for a purpose (the same as the Blocking tab of the app). The AI checks the purpose against the current task and the owner's life rules. When approved, the blocks of that app or site are lifted and the purpose becomes a temporary state (at most a day): for that time any app or website used for the purpose is allowed, and the window check ends the state if the user uses it for something else. Always-blocked programs and websites are never allowed. Only works while daily wellbeing (the AI checks) is on.",
             "inputSchema": {
@@ -361,14 +356,6 @@ pub fn call_tool(name: &str, arguments: &Value, agent: Agent, via: &str) -> Resu
                 "assignment": summary(&status)["assignment"],
             })))
         }
-        "plan_week" => {
-            let status = status_from(agent, "plan_week", json!({}))?;
-            let plan = status
-                .planner
-                .and_then(|planner| planner.week_plan)
-                .ok_or("the agent did not answer")?;
-            Ok(pretty(&json!(plan)))
-        }
         "request_access" => {
             let target_text = arguments["target"].as_str().unwrap_or_default();
             let target = match arguments["kind"].as_str().unwrap_or_default() {
@@ -491,7 +478,6 @@ pub fn call_tool(name: &str, arguments: &Value, agent: Agent, via: &str) -> Resu
                     "todo_add_review": task_planner::TODO_ADD_PROMPT,
                     "todo_edit_review": task_planner::TODO_EDIT_PROMPT,
                     "todo_remove_review": task_planner::TODO_REMOVE_PROMPT,
-                    "week_plan": task_planner::WEEK_PLAN_PROMPT,
                     "appointment_review": task_planner::APPOINTMENT_PROMPT,
                     "extension_review": task_planner::EXTENSION_PROMPT,
                 },

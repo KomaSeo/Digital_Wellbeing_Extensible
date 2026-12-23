@@ -103,7 +103,8 @@ pub enum AiCall {
     TaskChangeReview,
     /// Deciding an added, edited or removed to-do.
     TodoReview,
-    /// Planning the week.
+    /// Planning the week: removed in rc.138 (the owner: "7일 계획 세우는 것도 의미가 없다");
+    /// kept so that states written before still read. No call asks with it.
     WeekPlan,
     /// Deciding an added appointment.
     AppointmentReview,
@@ -112,13 +113,13 @@ pub enum AiCall {
 }
 
 impl AiCall {
-    pub const ALL: [AiCall; 8] = [
+    /// The calls that ask the AI (not [`AiCall::WeekPlan`], which no longer does).
+    pub const ALL: [AiCall; 7] = [
         AiCall::WindowCheck,
         AiCall::AccessReview,
         AiCall::TaskPick,
         AiCall::TaskChangeReview,
         AiCall::TodoReview,
-        AiCall::WeekPlan,
         AiCall::AppointmentReview,
         AiCall::UsageRules,
     ];
@@ -556,7 +557,7 @@ should affect, write an instruction to that AI in English: what to allow or take
 into account, and within what limits. The kinds: window_check (judging the window \
 in front), access_review (access requests for apps and websites), task_pick \
 (choosing the next task), task_change_review (requests to change, stop, extend or \
-finish the task), todo_review (adding, editing or removing to-dos), week_plan, \
+finish the task), todo_review (adding, editing or removing to-dos), \
 appointment_review, usage_rules. Never add a state only to justify this answer, \
 to loosen the owner's rules, or one that repeats a state in force.
 Set `until_task_ends` when the situation belongs to the current task and should \
