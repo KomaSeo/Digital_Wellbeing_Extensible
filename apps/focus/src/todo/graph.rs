@@ -205,6 +205,27 @@ impl FocusApp {
             egui::vec2(ui.available_width(), height),
             egui::Sense::click_and_drag(),
         );
+        // Right click on an empty place (the owner: "다른 편집 프로그램 보면 오른쪽 클릭 누르면
+        // 막 선택할 수 있는 옵션이 뜨던데"): add, and the toolbar's view choices.
+        canvas_response.context_menu(|ui| {
+            if ui.button("+ 할 일 추가").clicked() {
+                self.open_add_form_window(None, false);
+                ui.close_menu();
+            }
+            if ui.button("+ 묶음 추가").clicked() {
+                self.open_add_form_window(None, true);
+                ui.close_menu();
+            }
+            ui.separator();
+            if ui.button("전체 보기").clicked() {
+                fit = true;
+                ui.close_menu();
+            }
+            if ui.button("다시 배치하기").clicked() {
+                tidy = true;
+                ui.close_menu();
+            }
+        });
         if !self.todo_ui.graph.placed || fit {
             self.place_view(canvas, content, fit);
         }
@@ -334,6 +355,7 @@ impl FocusApp {
             if response.hovered() && self.todo_ui.graph_drag.is_none() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
             }
+            response.context_menu(|ui| self.group_menu_ui(ui, &outline, group, idle));
             paint_frame(&painter, &outline, group, screen_frame, *depth, zoom);
         }
 
@@ -431,6 +453,13 @@ impl FocusApp {
             if response.clicked() {
                 self.todo_ui.expanded = Some(todo.id.clone());
             }
+            response.context_menu(|ui| {
+                if todo.group {
+                    self.group_menu_ui(ui, &outline, todo, idle);
+                } else {
+                    self.todo_menu_ui(ui, todo);
+                }
+            });
             paint_node(
                 &painter,
                 &outline,
@@ -944,6 +973,70 @@ impl FocusApp {
     /// A box opened in place: its title and place, what it waits for and what waits for it,
     /// and the same details and buttons as in the list. Its height is kept for the next
     /// frame.
+    /// A to-do box's right-click menu: open it, edit it, add another to its group, remove it
+    /// (asked in the opened box, as there).
+    fn todo_menu_ui(&mut self, ui: &mut egui::Ui, todo: &TodoItem) {
+        if ui.button("펼치기").clicked() {
+            self.todo_ui.expanded = Some(todo.id.clone());
+            ui.close_menu();
+        }
+        if ui.button("고치기").clicked() {
+            self.open_edit_form(todo);
+            ui.close_menu();
+        }
+        if let Some(parent) = &todo.parent {
+            if ui.button("같은 묶음에 할 일 추가").clicked() {
+                self.open_add_form_window(Some(parent.clone()), false);
+                ui.close_menu();
+            }
+        }
+        ui.separator();
+        if ui.button("지우기…").clicked() {
+            self.todo_ui.expanded = Some(todo.id.clone());
+            self.todo_ui.removing = Some(todo.id.clone());
+            self.todo_ui.remove_reason.clear();
+            ui.close_menu();
+        }
+    }
+
+    /// A group's right-click menu (its frame's top line, or its box when empty): add a to-do
+    /// or a group in it, edit it, remove it when empty (as the list's "…" menu).
+    fn group_menu_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        outline: &Outline,
+        group: &TodoItem,
+        idle: bool,
+    ) {
+        if ui.button("이 묶음에 할 일 추가").clicked() {
+            self.open_add_form_window(Some(group.id.clone()), false);
+            ui.close_menu();
+        }
+        if ui.button("이 묶음에 묶음 추가").clicked() {
+            self.open_add_form_window(Some(group.id.clone()), true);
+            ui.close_menu();
+        }
+        if ui.button("묶음 고치기").clicked() {
+            self.open_edit_form(group);
+            ui.close_menu();
+        }
+        ui.separator();
+        let empty = outline.children(Some(&group.id)).is_empty();
+        let remove = ui
+            .add_enabled(idle && empty, egui::Button::new("묶음 지우기"))
+            .on_disabled_hover_text("안의 할 일을 먼저 옮기거나 지우세요");
+        if remove.clicked() {
+            self.send(
+                "todo_change",
+                json!({
+                    "change": { "kind": "remove", "todo_id": group.id },
+                    "reason": "",
+                }),
+            );
+            ui.close_menu();
+        }
+    }
+
     fn opened_box_ui(
         &mut self,
         ui: &mut egui::Ui,

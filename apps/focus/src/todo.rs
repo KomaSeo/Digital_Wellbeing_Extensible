@@ -53,6 +53,9 @@ pub struct TodoUiState {
     graph_view: bool,
     /// The form was just opened from a group's "+ 할 일": scroll to it once.
     scroll_to_form: bool,
+    /// The adding form was opened from the graph's right-click menu: shown in a window over
+    /// the graph, like editing, instead of below the graph out of sight.
+    form_in_window: bool,
     /// The arrow the user clicked in the graph, to take away: what waits, and what it waits
     /// for.
     removing_order: Option<(String, String)>,
@@ -1283,7 +1286,15 @@ impl FocusApp {
         };
         self.todo_ui.editing = None;
         self.todo_ui.form_open = true;
+        self.todo_ui.form_in_window = false;
         self.todo_ui.scroll_to_form = true;
+    }
+
+    /// [`Self::open_add_form_in`] in a window over the list (from the graph's menu).
+    fn open_add_form_window(&mut self, parent: Option<String>, group: bool) {
+        self.open_add_form_in(parent, group);
+        self.todo_ui.form_in_window = true;
+        self.todo_ui.scroll_to_form = false;
     }
 
     /// Asking the AI to change what the planner assigned. `current_todo`: the to-do from the
@@ -1534,11 +1545,18 @@ impl FocusApp {
         if planner.open_todos.is_empty() {
             ui.label("목록이 비어 있습니다.");
         }
-        if self.todo_ui.form_open && self.todo_ui.editing.is_some() {
+        if self.todo_ui.form_open && (self.todo_ui.editing.is_some() || self.todo_ui.form_in_window)
+        {
             // Editing opens a window of its own over the list (the owner: "고치기 버튼 누르면
-            // 목록 맨 밑에 고치기 뜨게 하지 말고 새 창을 띄워서"); adding stays below the list.
+            // 목록 맨 밑에 고치기 뜨게 하지 말고 새 창을 띄워서"); adding stays below the list,
+            // except from the graph's menu.
             let mut open = true;
-            egui::Window::new("할 일 고치기")
+            let title = match (&self.todo_ui.editing, self.todo_ui.form.group) {
+                (Some(_), _) => "할 일 고치기",
+                (None, true) => "묶음 추가",
+                (None, false) => "할 일 추가",
+            };
+            egui::Window::new(title)
                 .id(egui::Id::new("todo_edit_window"))
                 .open(&mut open)
                 .collapsible(false)
@@ -1549,6 +1567,7 @@ impl FocusApp {
             if !open {
                 self.todo_ui.form_open = false;
                 self.todo_ui.editing = None;
+                self.todo_ui.form_in_window = false;
             }
             self.add_buttons_ui(ui);
         } else {

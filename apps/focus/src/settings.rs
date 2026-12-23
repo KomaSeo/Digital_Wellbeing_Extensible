@@ -602,12 +602,16 @@ impl SettingsTab {
         );
         match self.section {
             Section::Connection => self.connection_ui(ui, &snapshot, protected),
-            Section::Rules => self.rules_ui(ui, &snapshot, protected, cheat_now),
+            Section::Rules => self.rules_ui(ui, &snapshot, protected),
             Section::Blocking => self.blocking_ui(ui, &snapshot, protected),
             Section::Checks => self.checks_ui(ui, &snapshot, protected),
             Section::System => self.system_ui(ui, &snapshot, protected),
+            // Emergency use is a way out of the rules, not a rule: here, beside strict mode
+            // (the owner: "비상 사용이 지금 설정>AI 규칙에 들어가 있는데 규칙과 관련된 게 아니기
+            // 때문에 엄격모드에 넣어줘").
             Section::Protection => {
                 self.protection_ui(ui, protected, protection, scheduled, sync);
+                self.cheat_ui(ui, &snapshot, protected, cheat_now);
                 self.safe_mode_ui(ui, &snapshot);
             }
         }
@@ -1553,13 +1557,7 @@ impl SettingsTab {
 
     // --- rules for the AI ---------------------------------------------------------------
 
-    fn rules_ui(
-        &mut self,
-        ui: &mut egui::Ui,
-        snapshot: &SettingsSnapshot,
-        protected: bool,
-        cheat_now: Option<CheatNow>,
-    ) {
+    fn rules_ui(&mut self, ui: &mut egui::Ui, snapshot: &SettingsSnapshot, protected: bool) {
         crate::style::section(ui, "생활 규칙");
         ui.label(
             "AI의 모든 결정(지금 할 일 고르기, 변경 요청 심사, 완료 보고 심사, 할 일 변경 심사, 앞으로 7일 계획)이 따르는 \
@@ -1670,8 +1668,6 @@ impl SettingsTab {
             usage_rules_ui(ui, &mut drafts.planner.usage_rules);
         }
         self.block_bar(ui, &USAGE_RULES, snapshot, protected);
-
-        self.cheat_ui(ui, snapshot, protected, cheat_now);
 
         crate::style::section(ui, "AI 지시문");
         ui.label(
