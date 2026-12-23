@@ -185,7 +185,7 @@ impl TimetableView {
         let days = by_day(entries);
         let period_days =
             period_days(&self.from, &self.to).unwrap_or_else(|| days.keys().copied().collect());
-        calendar(ui, &period_days, &days);
+        calendar(ui, "timetable_calendar", &period_days, &days, None);
         egui::CollapsingHeader::new("하루마다 목록으로 보기")
             .id_salt("timetable_list")
             .show(ui, |ui| {
@@ -206,6 +206,55 @@ impl TimetableView {
                 }
             });
     }
+}
+
+/// A simulation's timetable (the Settings tab's "시뮬레이션 돌려보기"): the same calendar as
+/// the Statistics tab's, from `first_day` to `last_day`, with the time per kind above it.
+pub(crate) fn simulation_calendar(
+    ui: &mut egui::Ui,
+    id_salt: impl std::hash::Hash,
+    entries: &[TimetableEntry],
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+) {
+    let first_day = local_day(from);
+    let last_day = local_day(to);
+    if entries.is_empty() {
+        ui.weak("아직 시간표에 들어간 일이 없습니다.");
+        return;
+    }
+    let mut by_kind: BTreeMap<&'static str, i64> = BTreeMap::new();
+    for entry in entries {
+        *by_kind.entry(kind_label(entry.kind)).or_default() +=
+            (entry.end - entry.start).num_minutes();
+    }
+    ui.horizontal_wrapped(|ui| {
+        for kind in [
+            TimetableKind::Task,
+            TimetableKind::Appointment,
+            TimetableKind::Unknown,
+        ] {
+            let minutes = by_kind.get(kind_label(kind)).copied().unwrap_or(0);
+            ui.colored_label(kind_color(kind), "■");
+            ui.small(format!("{} {}", kind_label(kind), duration_text(minutes)));
+        }
+    });
+    let days = by_day(entries);
+    let period_days: Vec<NaiveDate> = first_day
+        .iter_days()
+        .take_while(|day| *day <= last_day)
+        .collect();
+    // The whole time run, empty hours too; over several days, whole days.
+    let hours = if first_day == last_day {
+        let first = from.with_timezone(&Local).hour();
+        let last = (minute_of_day(to) / 60.0).ceil() as u32;
+        Some((first, last.clamp(first + 1, 24)))
+    } else {
+        Some((0, 24))
+    };
+    let (busy_first, busy_last) = hour_range(&days);
+    let hours = hours.map(|(first, last)| (first.min(busy_first), last.max(busy_last)));
+    calendar(ui, id_salt, &period_days, &days, hours);
 }
 
 /// "09:00–10:30 (1시간 30분)".
@@ -270,17 +319,19 @@ fn hour_range(days: &BTreeMap<NaiveDate, Vec<TimetableEntry>>) -> (u32, u32) {
 /// colored block; the mouse over a block shows what was done then.
 fn calendar(
     ui: &mut egui::Ui,
+    id_salt: impl std::hash::Hash,
     period_days: &[NaiveDate],
     days: &BTreeMap<NaiveDate, Vec<TimetableEntry>>,
+    hours: Option<(u32, u32)>,
 ) {
     if period_days.is_empty() {
         return;
     }
     let column_width =
         ((ui.available_width() - AXIS_WIDTH) / period_days.len() as f32).clamp(64.0, 220.0);
-    let (first_hour, last_hour) = hour_range(days);
+    let (first_hour, last_hour) = hours.unwrap_or_else(|| hour_range(days));
     egui::ScrollArea::horizontal()
-        .id_salt("timetable_calendar")
+        .id_salt(id_salt)
         .show(ui, |ui| {
             let size = egui::vec2(
                 AXIS_WIDTH + column_width * period_days.len() as f32,

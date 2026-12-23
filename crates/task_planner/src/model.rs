@@ -339,12 +339,31 @@ impl PlannerConfig {
 /// The owner: "할 일 추가 고치기 지우기를 심사할지 여부도 유저가 각각 결정하게 해주고 … 디폴트는
 /// 사용하지 않는 걸로". Turning one on makes the rules stricter (at once in strict mode);
 /// turning one off is scheduled.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TodoReviews {
     pub add: bool,
     pub edit: bool,
     pub remove: bool,
+    /// Adding and editing an appointment (the owner: "약속 추가, 제거 시에 AI가 판정할지도
+    /// … 설정할 수 있도록"). On by default, as before this switch: an appointment pushes
+    /// work aside, so the AI judged every one.
+    pub appointment_add: bool,
+    /// Removing an appointment, or skipping one day of a repeating one, in strict mode. Off
+    /// by default, as before this switch.
+    pub appointment_remove: bool,
+}
+
+impl Default for TodoReviews {
+    fn default() -> Self {
+        Self {
+            add: false,
+            edit: false,
+            remove: false,
+            appointment_add: true,
+            appointment_remove: false,
+        }
+    }
 }
 
 impl TodoReviews {
@@ -363,6 +382,8 @@ impl TodoReviews {
             add: true,
             edit: true,
             remove: true,
+            appointment_add: true,
+            appointment_remove: true,
         }
     }
 }

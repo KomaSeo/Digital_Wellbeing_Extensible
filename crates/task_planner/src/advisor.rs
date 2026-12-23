@@ -314,6 +314,12 @@ you would a new one, and weigh what changed: moving or fixing it for a real reas
 (the other side moved it, it was entered wrong) is fine; stretching it over leisure \
 or over work the user wants to dodge is not.
 
+The user may also ask to remove an accepted appointment, or to skip one day of a \
+repeating one. Removing gives its time back to the to-do list, which is usually \
+fine; refuse when the owner's rules protect that appointment (for example a class \
+or a workout the rules require), or when the reason shows it is a way to dodge \
+something the rules protect. `approved` then means the removal is accepted.
+
 The owner's appointment rules and life rules, when given, are binding and come \
 first; they were set in the app's settings, which the user cannot change from \
 here.
@@ -546,6 +552,9 @@ pub struct AppointmentRequest<'a> {
     pub appointment: &'a AppointmentInput,
     /// For an edit: the accepted appointment this one replaces.
     pub replaces: Option<&'a Appointment>,
+    /// For a removal: `appointment` is the accepted one to remove; `true` when only this day
+    /// of a repeating one.
+    pub removing: Option<bool>,
     pub reason: &'a str,
     /// Appointments already accepted that have not ended (for an edit, without the one it
     /// replaces).
@@ -813,8 +822,13 @@ pub(crate) fn appointment_text(request: &AppointmentRequest) -> String {
             request.appointment_rules.trim()
         )
     };
-    let asked = match request.replaces {
-        Some(replaced) => format!(
+    let asked = match (request.removing, request.replaces) {
+        (Some(true), _) => {
+            "The user asks to skip only this day of this accepted repeating appointment:"
+                .to_string()
+        }
+        (Some(false), _) => "The user asks to remove this accepted appointment:".to_string(),
+        (None, Some(replaced)) => format!(
             "The user asks to change this accepted appointment:\n\
              - title: {title}\n- notes: {notes}\n- from {start} to {end} ({minutes} min){repeat}\n\
              into this one:",
@@ -825,7 +839,7 @@ pub(crate) fn appointment_text(request: &AppointmentRequest) -> String {
             minutes = (replaced.end - replaced.start).num_minutes(),
             repeat = repeat_text(&replaced.repeat_weekdays),
         ),
-        None => "The user asks to add this appointment:".to_string(),
+        (None, None) => "The user asks to add this appointment:".to_string(),
     };
     format!(
         "Now: {now}\n\n{rules}{asked}\n\

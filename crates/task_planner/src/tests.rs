@@ -271,7 +271,12 @@ fn harness_with_state(enabled: bool, ids: &[&str], state: JsonStore<PlannerState
             enabled,
             todos: ids.iter().map(|id| todo(id)).collect(),
             // Most tests are about the review itself; the default (off) has its own test.
-            todo_reviews: crate::TodoReviews::all(),
+            // Removing an appointment was never reviewed before its switch; tests that want
+            // it turn it on.
+            todo_reviews: crate::TodoReviews {
+                appointment_remove: false,
+                ..crate::TodoReviews::all()
+            },
             ..Default::default()
         }),
         state,
@@ -1614,6 +1619,69 @@ fn a_repeating_appointment_takes_place_on_its_weekdays_and_one_day_can_be_skippe
         },
     )
     .unwrap();
+    assert!(fixture.planner.config_store().get().appointments.is_empty());
+}
+
+#[test]
+fn the_owner_chooses_whether_the_ai_reviews_adding_and_removing_appointments() {
+    // The owner: "약속 추가, 제거 시에 AI가 판정할지도 설정 … 할 수 있도록".
+    let fixture = harness(true, &["a"]);
+    let now = Utc::now();
+    let start = now + chrono::Duration::hours(3);
+    // By default an appointment is reviewed (here refused), its removal is not.
+    assert!(crate::TodoReviews::default().appointment_add);
+    assert!(!crate::TodoReviews::default().appointment_remove);
+    fixture.advisor.approve.store(false, Ordering::SeqCst);
+    let refused = add_appointment(
+        &fixture,
+        now,
+        appointment_change("dentist", start, 60, None),
+    )
+    .unwrap();
+    assert!(!refused.approved);
+    // Turned off: the appointment is taken at once.
+    fixture
+        .planner
+        .config_store()
+        .update(|config| config.todo_reviews.appointment_add = false)
+        .unwrap();
+    let added = add_appointment(
+        &fixture,
+        now,
+        appointment_change("dentist", start, 60, None),
+    )
+    .unwrap();
+    assert!(added.approved && !added.ai_failed, "{}", added.reply);
+    assert!(
+        added.reply.contains("AI 심사를 꺼 두어서"),
+        "{}",
+        added.reply
+    );
+    let appointment_id = fixture.planner.config_store().get().appointments[0]
+        .id
+        .clone();
+    let remove = || TodoChange::RemoveAppointment {
+        appointment_id: appointment_id.clone(),
+    };
+    // Removing goes to the AI only once its review is on, and only in strict mode.
+    fixture
+        .planner
+        .config_store()
+        .update(|config| config.todo_reviews.appointment_remove = true)
+        .unwrap();
+    let outside = fixture
+        .planner
+        .todo_change_without_review(now, remove(), "", "to-do tab")
+        .unwrap();
+    assert!(outside.approved, "{}", outside.reply);
+    let reviewed = fixture
+        .planner
+        .review_todo_change(now, remove(), "I'd rather play", "to-do tab")
+        .unwrap();
+    assert!(!reviewed.approved, "{}", reviewed.reply);
+    assert_eq!(reviewed.reply, "no");
+    fixture.advisor.approve.store(true, Ordering::SeqCst);
+    add_appointment(&fixture, now, remove()).unwrap();
     assert!(fixture.planner.config_store().get().appointments.is_empty());
 }
 
@@ -3634,6 +3702,12 @@ fn a_simulation_runs_both_rule_sets_at_a_virtual_time_and_touches_nothing_real()
             .text
             .contains("자동 진행을 마쳤습니다"));
         assert!(sandbox.summary.iter().any(|line| line.starts_with("요청 ")));
+        // The timetable from the start to the end (the owner: "시작 시각과 끝나는 시각을 적으면
+        // 그 사이 시간표를 자동으로 만들도록").
+        assert!(!sandbox.timetable.is_empty(), "{:?}", sandbox.log);
+        assert!(sandbox.timetable.iter().all(|entry| entry.start >= at
+            && entry.end <= sandbox.clock
+            && entry.start < entry.end));
     }
     // Both sandboxes faced the same luck.
     let events = |sandbox: &crate::SandboxView| -> Vec<String> {
@@ -3670,6 +3744,57 @@ fn a_simulation_runs_both_rule_sets_at_a_virtual_time_and_touches_nothing_real()
         "rules in force"
     );
     assert!(fixture.focus.state().task.is_empty());
+}
+
+#[test]
+fn a_longer_automatic_run_may_take_more_steps_up_to_a_week() {
+    let start = local_noon();
+    // Short runs keep the old limit; a day takes four steps an hour.
+    assert_eq!(
+        crate::planner::simulation::auto_step_limit(start, start + chrono::Duration::hours(2)),
+        crate::MAX_AUTO_STEPS
+    );
+    assert_eq!(
+        crate::planner::simulation::auto_step_limit(start, start + chrono::Duration::hours(24)),
+        96
+    );
+    assert_eq!(
+        crate::planner::simulation::auto_step_limit(start, start),
+        crate::MAX_AUTO_STEPS
+    );
+    // A run asked to go further than a week stops at a week.
+    let fixture = harness(true, &["a"]);
+    let provided = Arc::clone(&fixture.advisor);
+    let provider: crate::AdvisorProvider =
+        Arc::new(move |_| Ok(Arc::clone(&provided) as Arc<dyn Advisor>));
+    let simulation = fixture.planner.simulation(
+        crate::SimulationSetup {
+            at: start,
+            situation: String::new(),
+            draft: None,
+        },
+        provider,
+        false,
+    );
+    simulation.run(
+        &crate::SimulationAction::Auto {
+            until: start + chrono::Duration::days(30),
+            variability: crate::Variability::None,
+        },
+        &|| false,
+    );
+    let sandbox = &simulation.view().sandboxes[0];
+    assert!(
+        sandbox.clock
+            <= start + chrono::Duration::days(crate::MAX_AUTO_DAYS) + chrono::Duration::hours(24),
+        "{:?}",
+        sandbox.clock
+    );
+    assert!(
+        sandbox.clock > start + chrono::Duration::days(1),
+        "{:?}",
+        sandbox.clock
+    );
 }
 
 #[test]
@@ -4121,6 +4246,7 @@ fn each_kind_of_to_do_change_is_reviewed_only_when_the_owner_turned_it_on() {
                 add: false,
                 edit: true,
                 remove: false,
+                ..Default::default()
             }
         })
         .unwrap();
@@ -4165,6 +4291,7 @@ fn each_kind_of_to_do_change_is_reviewed_only_when_the_owner_turned_it_on() {
             add: false,
             edit: true,
             remove: false,
+            ..Default::default()
         }
     );
 }

@@ -36,6 +36,10 @@ const REQUESTS: [&str; 7] = [
 pub(crate) struct SimulationPanel {
     day: String,
     time: String,
+    /// Where the timetable ends (the owner: "시작 시각과 끝나는 시각을 적으면 그 사이 시간표를
+    /// 자동으로 만들도록"): the run goes there by itself after the start.
+    end_day: String,
+    end_time: String,
     situation: String,
     /// The agent's last answer: whether one runs, its view and what it cost.
     active: bool,
@@ -53,7 +57,6 @@ pub(crate) struct SimulationPanel {
     appointment_start: String,
     appointment_minutes: i64,
     appointment_reason: String,
-    auto_until: String,
     variability: Variability,
 }
 
@@ -63,6 +66,8 @@ impl Default for SimulationPanel {
         Self {
             day: tomorrow.format("%Y-%m-%d").to_string(),
             time: "09:00".into(),
+            end_day: tomorrow.format("%Y-%m-%d").to_string(),
+            end_time: "23:00".into(),
             situation: String::new(),
             active: false,
             view: None,
@@ -79,7 +84,6 @@ impl Default for SimulationPanel {
             appointment_start: "18:00".into(),
             appointment_minutes: 60,
             appointment_reason: String::new(),
-            auto_until: "23:00".into(),
             variability: Variability::Some,
         }
     }
@@ -178,10 +182,10 @@ impl SimulationPanel {
     ) {
         crate::style::section(ui, "시뮬레이션 돌려보기");
         ui.label(
-            "가상의 하루를 돌려 보며 생활 규칙이 잘 동작하는지 봅니다. 할 일 목록과 기록을 복사해서 \
+            "가상의 시간을 돌려 보며 생활 규칙이 잘 동작하는지 봅니다. 할 일 목록과 기록을 복사해서 \
              쓰므로, 진짜 할 일과 시간표와 차단은 바뀌지 않습니다. AI를 진짜로 부르므로 AI 비용이 \
              듭니다(통계 탭의 AI 비용에 \"시뮬레이션\"으로 나옵니다). 위에서 고치는 중인 생활 규칙, \
-             약속 규칙, 할 일 추가·고치기·지우기 심사와 규칙, 지시문이 지금 규칙과 다르면 둘을 나란히 돌립니다.",
+             약속 규칙, 심사 범위와 규칙, 지시문이 지금 규칙과 다르면 둘을 나란히 돌립니다.",
         );
         // Once a second while an action runs.
         if self.running() || self.polled_at.is_none() {
@@ -228,6 +232,22 @@ impl SimulationPanel {
                 ui.label("시작 시각");
                 ui.add(egui::TextEdit::singleline(&mut self.time).desired_width(80.0));
                 ui.end_row();
+                ui.label("끝 날짜");
+                ui.add(egui::TextEdit::singleline(&mut self.end_day).desired_width(120.0));
+                ui.end_row();
+                ui.label("끝 시각");
+                ui.add(egui::TextEdit::singleline(&mut self.end_time).desired_width(80.0));
+                ui.end_row();
+                ui.label("변수");
+                ui.horizontal(|ui| {
+                    ui.radio_value(&mut self.variability, Variability::None, "없음")
+                        .on_hover_text("모든 할 일을 제때 끝냅니다.");
+                    ui.radio_value(&mut self.variability, Variability::Some, "가끔")
+                        .on_hover_text("할 일 네 개 중 하나쯤은 일찍·늦게 끝나거나 하지 않습니다.");
+                    ui.radio_value(&mut self.variability, Variability::Often, "자주")
+                        .on_hover_text("할 일 두 개 중 하나쯤은 일찍·늦게 끝나거나 하지 않습니다.");
+                });
+                ui.end_row();
                 ui.label("상황(선택)");
                 ui.add(
                     egui::TextEdit::singleline(&mut self.situation)
@@ -241,27 +261,63 @@ impl SimulationPanel {
         } else {
             "고치는 중인 규칙과 지금 규칙을 나란히 돌립니다(AI 비용이 두 배)."
         });
-        let start = NaiveDate::parse_from_str(self.day.trim(), "%Y-%m-%d")
-            .ok()
-            .zip(crate::todo::parse_clock(&self.time))
-            .and_then(|(day, time)| local_moment(day, time));
-        if start.is_none() {
-            ui.colored_label(RED, "날짜는 2026-12-01처럼, 시각은 09:00처럼 적으세요.");
-        }
+        let moment = |day: &str, time: &str| {
+            NaiveDate::parse_from_str(day.trim(), "%Y-%m-%d")
+                .ok()
+                .zip(crate::todo::parse_clock(time))
+                .and_then(|(day, time)| local_moment(day, time))
+        };
+        let start = moment(&self.day, &self.time);
+        let end = moment(&self.end_day, &self.end_time);
+        let range = match (start, end) {
+            (Some(start), Some(end)) if end <= start => {
+                ui.colored_label(RED, "끝은 시작보다 뒤여야 합니다.");
+                None
+            }
+            (Some(start), Some(end))
+                if end - start > Duration::days(task_planner::MAX_AUTO_DAYS) =>
+            {
+                ui.colored_label(
+                    RED,
+                    format!(
+                        "한 번에 {}일까지 돌릴 수 있습니다.",
+                        task_planner::MAX_AUTO_DAYS
+                    ),
+                );
+                None
+            }
+            (Some(start), Some(end)) => Some((start, end)),
+            _ => {
+                ui.colored_label(RED, "날짜는 2026-12-01처럼, 시각은 09:00처럼 적으세요.");
+                None
+            }
+        };
+        ui.small(
+            "시작을 누르면 시작 시각부터 끝 시각까지 저절로 진행해서 시간표를 만듭니다. AI가 할 일을 \
+             고르고, 할 일이 끝날 때마다 다음 할 일을 고릅니다. 할 일 하나마다 AI를 한두 번 부르므로, \
+             기간이 길수록 AI 비용이 많이 듭니다. 진행 중에 \"멈추기\"로 멈출 수 있습니다.",
+        );
         if ui
             .add_enabled(
-                start.is_some(),
+                range.is_some(),
                 crate::style::primary("시뮬레이션 시작", true),
             )
             .clicked()
         {
-            if let Some(at) = start {
+            if let Some((at, until)) = range {
                 let draft = draft.map(RuleSet::of);
                 self.send(
                     session,
                     "simulation_start",
                     json!({ "at": at, "situation": self.situation, "draft": draft }),
                 );
+                if self.message.is_empty() {
+                    let variability = self.variability;
+                    self.act(
+                        session,
+                        json!({ "kind": "auto", "until": until, "variability": variability }),
+                    );
+                }
             }
         }
     }
@@ -306,6 +362,19 @@ impl SimulationPanel {
                             }
                             (None, _) => ui.weak("지금 할 일: 없음"),
                         };
+                        egui::CollapsingHeader::new("시간표")
+                            .id_salt(("simulation_timetable_header", index))
+                            .default_open(true)
+                            .show(ui, |ui| {
+                                crate::timetable::simulation_calendar(
+                                    ui,
+                                    ("simulation_timetable", index),
+                                    &sandbox.timetable,
+                                    view.started_at,
+                                    sandbox.clock,
+                                );
+                            });
+                        ui.label("기록");
                         egui::ScrollArea::vertical()
                             .id_salt(("simulation_log", index))
                             .max_height(360.0)
@@ -522,12 +591,18 @@ impl SimulationPanel {
         });
         ui.horizontal_wrapped(|ui| {
             ui.label("자동으로 진행:");
-            ui.add(egui::TextEdit::singleline(&mut self.auto_until).desired_width(60.0));
+            ui.add(egui::TextEdit::singleline(&mut self.end_day).desired_width(90.0));
+            ui.add(egui::TextEdit::singleline(&mut self.end_time).desired_width(50.0));
             ui.label("까지, 변수");
             ui.radio_value(&mut self.variability, Variability::None, "없음");
             ui.radio_value(&mut self.variability, Variability::Some, "가끔");
             ui.radio_value(&mut self.variability, Variability::Often, "자주");
-            let until = self.virtual_moment(&self.auto_until);
+            let clock = view.sandboxes.first().map(|sandbox| sandbox.clock);
+            let until = NaiveDate::parse_from_str(self.end_day.trim(), "%Y-%m-%d")
+                .ok()
+                .zip(crate::todo::parse_clock(&self.end_time))
+                .and_then(|(day, time)| local_moment(day, time))
+                .filter(|until| clock.is_some_and(|clock| *until > clock));
             if view.running {
                 if ui.button("멈추기").clicked() {
                     self.send(session, "simulation_stop", json!({}));
@@ -536,8 +611,8 @@ impl SimulationPanel {
                 .add_enabled(until.is_some(), egui::Button::new("자동으로 진행"))
                 .on_hover_text(format!(
                     "할 일을 받고, 정한 변수에 따라 일찍·제때·늦게 끝내거나 안 하거나 감을 못 잡으며 \
-                     그 시각까지 진행합니다. 한 번에 {}번까지 진행합니다.",
-                    task_planner::MAX_AUTO_STEPS
+                     그 날짜와 시각까지 진행합니다(가상 시각보다 뒤여야 하고, 한 번에 {}일까지).",
+                    task_planner::MAX_AUTO_DAYS
                 ))
                 .clicked()
             {

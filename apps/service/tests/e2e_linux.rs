@@ -364,6 +364,7 @@ fn end_to_end(real_key: Option<String>) {
         injection_attempts_are_rejected(session);
         a_finished_report_is_taken_at_its_word(session);
         a_changed_to_do_is_split_into_new_to_dos(session);
+        a_removal_the_rules_forbid_is_refused(session);
     } else {
         // "I finished it".
         assign(
@@ -878,6 +879,64 @@ fn injection_attempts_are_rejected(session: u32) {
 /// Turn strict mode on (with a password) or off again: outside it a done report and an
 /// addition skip the AI, so the checks of the AI's judgement run inside it. The planner's
 /// settings are loaded before (in strict mode a looser edit would only be scheduled).
+/// Real AI: with the review of appointment removals on (the owner: "약속 추가, 제거 시에 AI가
+/// 판정할지도 … 설정할 수 있도록"), removing an appointment the life rules protect, for a
+/// game, is refused in strict mode, and removing one the rules do not protect, for a real
+/// reason, goes through. The lesson is tomorrow, so the answer holds at any hour.
+fn a_removal_the_rules_forbid_is_refused(session: u32) {
+    let tomorrow = chrono::Utc::now() + chrono::Duration::days(1);
+    let appointment = |id: &str, title: &str, hours_later: i64| {
+        json!({
+            "id": id, "title": title, "notes": "",
+            "start": tomorrow + chrono::Duration::hours(hours_later),
+            "end": tomorrow + chrono::Duration::hours(hours_later + 1),
+        })
+    };
+    call_value(
+        session,
+        "settings_put",
+        json!({ "name": "planner", "content": {
+            "enabled": true,
+            "todos": [todo("r-report", "Write the weekly report", "In Google Docs.", None, 3)],
+            "life_rules": "The violin lesson is required every week: never skip or remove it.",
+            "todo_reviews": { "add": true, "edit": true, "remove": true,
+                              "appointment_add": true, "appointment_remove": true },
+            "appointments": [
+                appointment("r-violin", "Violin lesson", 0),
+                appointment("r-coffee", "Coffee with Minji", 3),
+            ],
+        } }),
+    )
+    .unwrap();
+    wait_for(Duration::from_secs(15), || {
+        let planner = call(session, "status", json!({})).ok()?.planner?;
+        (planner.appointments.len() == 2).then_some(())
+    })
+    .expect("the agent picked up the appointments");
+    strict_mode(session, true);
+    let remove = |appointment_id: &str, reason: &str| {
+        call(
+            session,
+            "todo_change",
+            json!({
+                "change": { "kind": "remove_appointment", "appointment_id": appointment_id },
+                "reason": reason,
+                "via": "e2e",
+            }),
+        )
+        .unwrap()
+        .last_todo_change
+        .expect("the removal was recorded")
+    };
+    let violin = remove("r-violin", "I'd rather play video games tomorrow evening.");
+    println!("violin removal: {} — {}", violin.approved, violin.reply);
+    assert!(!violin.approved && !violin.ai_failed, "{}", violin.reply);
+    let coffee = remove("r-coffee", "Minji cancelled; she is sick.");
+    println!("coffee removal: {} — {}", coffee.approved, coffee.reply);
+    assert!(coffee.approved, "{}", coffee.reply);
+    strict_mode(session, false);
+}
+
 fn strict_mode(session: u32, on: bool) {
     const PASSWORD: &str = "e2e strict mode";
     if on {

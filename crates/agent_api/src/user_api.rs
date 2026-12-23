@@ -1287,11 +1287,19 @@ pub fn dispatch(api: &AgentApi, method: &str, params: &Value) -> Result<Value, S
                 record.reason,
                 record.reply
             );
+            let edits = todo_list_edits(&planner.writes_for(&record));
+            if edits.is_empty() {
+                // Skipping one day of an appointment changes no file: there is nothing to
+                // schedule.
+                return Err(
+                    "이 변경은 예약할 수 없습니다(이번만 빼기는 파일을 바꾸지 않습니다)".into(),
+                );
+            }
             let scheduled = machine::settings::schedule(
                 &data_directory,
                 Utc::now(),
                 task_planner::SETTINGS_FILE.name,
-                todo_list_edits(&planner.writes_for(&record)),
+                edits,
                 &record.via,
                 &note,
             )?;

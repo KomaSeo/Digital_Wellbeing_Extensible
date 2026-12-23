@@ -83,6 +83,9 @@ pub struct TodoUiState {
     /// Which kinds of to-do change the AI reviews now: in strict mode the owner's switches,
     /// in the setup stage none.
     ai_reviews: task_planner::TodoReviews,
+    /// Adding an appointment goes to the AI (the owner's switch; on by default, and in force
+    /// outside strict mode too).
+    appointment_reviewed: bool,
     /// Notes and steps being edited, for this to-do.
     notes_for: Option<String>,
     notes: TaskNotes,
@@ -291,6 +294,10 @@ impl FocusApp {
             Some(planner) if status.settings_protected => planner.todo_reviews,
             _ => task_planner::TodoReviews::default(),
         };
+        self.todo_ui.appointment_reviewed = status
+            .planner
+            .as_ref()
+            .is_none_or(|planner| planner.todo_reviews.appointment_add);
         if status.settings_questions_due > 0 {
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(
@@ -2008,11 +2015,16 @@ impl FocusApp {
         let appointments: Vec<&task_planner::Appointment> =
             listed.iter().map(|listed| &listed.next).collect();
         crate::style::section(ui, format!("약속 ({})", appointments.len()));
-        ui.small(
+        ui.small(if self.todo_ui.appointment_reviewed {
             "약속은 시간이 정해진 일(만남, 수업, 병원)입니다. 약속 시간이 되면 하던 일 대신 약속이 \
              저절로 시작되고, 끝나는 시각에 저절로 끝납니다. 약속을 받을지는 AI가 설정의 약속 규칙에 \
-             따라 정합니다. 반복하는 약속은 다음 번 날짜로 한 줄만 보입니다.",
-        );
+             따라 정합니다. 반복하는 약속은 다음 번 날짜로 한 줄만 보입니다."
+        } else {
+            "약속은 시간이 정해진 일(만남, 수업, 병원)입니다. 약속 시간이 되면 하던 일 대신 약속이 \
+             저절로 시작되고, 끝나는 시각에 저절로 끝납니다. 설정의 심사 범위에서 약속 심사를 꺼 \
+             두어서, 약속은 AI 심사 없이 바로 추가됩니다. 반복하는 약속은 다음 번 날짜로 한 줄만 \
+             보입니다."
+        });
         for appointment in appointments {
             let series = task_planner::series_id(&appointment.id).to_string();
             ui.horizontal_wrapped(|ui| {
@@ -2056,8 +2068,8 @@ impl FocusApp {
                 }
                 if ui
                     .add_enabled(idle, egui::Button::new("고치기").small())
-                    .on_hover_text(if self.todo_ui.without_review {
-                        "약속 양식을 엽니다. 엄격 모드가 아니라서 고친 내용이 바로 적용됩니다."
+                    .on_hover_text(if self.todo_ui.without_review || !self.todo_ui.appointment_reviewed {
+                        "약속 양식을 엽니다. 고친 내용이 바로 적용됩니다."
                     } else {
                         "약속 양식을 엽니다. 고친 약속을 받을지는 AI가 약속 규칙에 따라 정합니다."
                     })
@@ -2123,15 +2135,19 @@ impl FocusApp {
             return;
         }
         let mut close = false;
-        // Editing outside strict mode needs no AI (the owner's request); adding always does.
+        // Editing outside strict mode needs no AI (the owner's request); adding does, unless
+        // the owner turned the appointment review off.
         let editing = self.todo_ui.appointment_editing.clone();
-        let at_once = editing.is_some() && self.todo_ui.without_review;
+        let at_once = !self.todo_ui.appointment_reviewed
+            || (editing.is_some() && self.todo_ui.without_review);
         ui.group(|ui| {
             ui.set_width(ui.available_width());
-            ui.strong(match (&editing, at_once) {
-                (None, _) => "약속 추가 — AI가 약속 규칙에 따라 받을지 정합니다",
-                (Some(_), true) => "약속 고치기 — 엄격 모드가 아니라서 고친 내용이 바로 적용됩니다",
-                (Some(_), false) => "약속 고치기 — 고친 약속을 받을지 AI가 약속 규칙에 따라 정합니다",
+            // Only the heading, as the to-do form (the owner: "굳이 이런 말을 붙여서 오해하지
+            // 않게").
+            ui.strong(if editing.is_some() {
+                "약속 고치기"
+            } else {
+                "약속 추가"
             });
             let form = &mut self.todo_ui.appointment_form;
             egui::Grid::new("appointment_form")
@@ -2209,10 +2225,10 @@ impl FocusApp {
             }
             let ready = idle && times.is_some() && form.title.trim().chars().count() >= 2;
             ui.horizontal(|ui| {
-                let send_label = if at_once {
-                    "바로 고치기"
-                } else {
-                    "AI에게 보내기"
+                let send_label = match (at_once, &editing) {
+                    (true, Some(_)) => "바로 고치기",
+                    (true, None) => "바로 추가하기",
+                    (false, _) => "AI에게 보내기",
                 };
                 if ui
                     .add_enabled(ready, egui::Button::new(send_label))

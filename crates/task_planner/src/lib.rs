@@ -45,7 +45,7 @@ pub use model::{
 pub use phone_list::phone_list;
 pub use planner::simulation::{
     LogEntry, LogKind, RuleSet, SandboxView, Simulation, SimulationAction, SimulationEvent,
-    SimulationSetup, SimulationView, Variability, MAX_AUTO_STEPS,
+    SimulationSetup, SimulationView, Variability, MAX_AUTO_DAYS, MAX_AUTO_STEPS,
 };
 pub use planner::{needs_no_review, parse_time_of_day, PlannerError, TaskPlanner};
 

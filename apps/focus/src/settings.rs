@@ -182,6 +182,18 @@ const TODO_REMOVE_REVIEW: Block = Block {
     paths: &[&["todo_reviews", "remove"], &["todo_remove_rules"]],
     has_default: false,
 };
+const APPOINTMENT_ADD_REVIEW: Block = Block {
+    id: "appointment_add_review",
+    file: "planner",
+    paths: &[&["todo_reviews", "appointment_add"]],
+    has_default: false,
+};
+const APPOINTMENT_REMOVE_REVIEW: Block = Block {
+    id: "appointment_remove_review",
+    file: "planner",
+    paths: &[&["todo_reviews", "appointment_remove"]],
+    has_default: false,
+};
 const USAGE_RULES: Block = Block {
     id: "usage_rules",
     file: "planner",
@@ -295,7 +307,7 @@ const TIME_ZONE: Block = Block {
     has_default: false,
 };
 /// Every group; an edit outside them (such as a timestamp) is not the user's.
-const BLOCKS: [&Block; 30] = [
+const BLOCKS: [&Block; 32] = [
     &API_KEY,
     &MODEL,
     &BUDGET,
@@ -304,6 +316,8 @@ const BLOCKS: [&Block; 30] = [
     &TODO_ADD_REVIEW,
     &TODO_EDIT_REVIEW,
     &TODO_REMOVE_REVIEW,
+    &APPOINTMENT_ADD_REVIEW,
+    &APPOINTMENT_REMOVE_REVIEW,
     &USAGE_RULES,
     &APPOINTMENT_INSTRUCTION,
     &EXTENSION_INSTRUCTION,
@@ -1535,7 +1549,7 @@ impl SettingsTab {
     fn rules_ui(&mut self, ui: &mut egui::Ui, snapshot: &SettingsSnapshot, protected: bool) {
         crate::style::section(ui, "생활 규칙");
         ui.label(
-            "AI의 모든 결정(지금 할 일 고르기, 변경 요청 심사, 완료 보고 심사, 할 일 변경 심사, 앞으로 7일 계획)이 따르는 \
+            "AI의 모든 결정(지금 할 일 고르기, 변경 요청 심사, 완료 보고 심사, 할 일 변경 심사, 약속 심사)이 따르는 \
              규칙입니다. 할 일 목록을 바꾸는 심사에서는 시간에 관한 규칙(잠자는 시간 등)을 거절의 이유로 쓰지 \
              않습니다. 할 일을 적는 것은 그 일을 지금 하는 것이 아니기 때문입니다.",
         );
@@ -1569,12 +1583,14 @@ impl SettingsTab {
         }
         self.block_bar(ui, &APPOINTMENT_RULES, snapshot, protected);
 
-        crate::style::section(ui, "할 일 추가·고치기·지우기 심사");
+        // The owner: "할일 추가, 고치기, 지우기 심사 설정 제목을 \"심사 범위 설정\"으로 고쳐줘".
+        crate::style::section(ui, "심사 범위 설정");
         ui.label(
-            "엄격 모드에서 할 일을 추가하거나 고치거나 지울 때 AI가 받을지 심사하게 할 수 있습니다. \
-             종류마다 따로 정합니다. 심사하지 않는 종류의 변경은 엄격 모드에서도 바로 적용됩니다. \
-             심사를 켜면 그 종류의 규칙을 적는 칸이 나옵니다. 규칙은 그 종류의 심사에서만 쓰이고, \
-             생활 규칙과 함께 AI가 반드시 따릅니다. 엄격 모드에서 심사를 켜는 것은 바로 적용되고, \
+            "엄격 모드에서 할 일을 추가하거나 고치거나 지울 때, 그리고 약속을 추가하거나 지울 때 \
+             AI가 받을지 심사하게 할 수 있습니다. 종류마다 따로 정합니다. 심사하지 않는 종류의 \
+             변경은 엄격 모드에서도 바로 적용됩니다. 할 일의 심사를 켜면 그 종류의 규칙을 적는 칸이 \
+             나옵니다. 규칙은 그 종류의 심사에서만 쓰이고, 생활 규칙과 함께 AI가 반드시 따릅니다. \
+             약속의 심사는 위의 약속 규칙을 따릅니다. 엄격 모드에서 심사를 켜는 것은 바로 적용되고, \
              끄는 것은 예약됩니다.",
         );
         let kinds: [(TodoReviewKind, &str, &Block, &str); 3] = [
@@ -1627,6 +1643,36 @@ impl SettingsTab {
                 } else {
                     ui.small("꺼져 있습니다: 엄격 모드에서도 AI 심사 없이 바로 적용됩니다.");
                 }
+            }
+            self.block_bar(ui, block, snapshot, protected);
+        }
+        // Appointments: the owner: "약속 추가, 제거 시에 AI가 판정할지도 … 설정할 수 있도록".
+        for (block, title, on_text, off_text) in [
+            (
+                &APPOINTMENT_ADD_REVIEW,
+                "약속 추가와 고치기를 AI가 심사하기",
+                "켜져 있습니다: 약속을 추가하면 AI가 약속 규칙에 따라 받을지 정합니다(엄격 모드가 \
+                 아니어도). 고치기는 엄격 모드에서 심사합니다.",
+                "꺼져 있습니다: 약속을 추가하거나 고치면 AI 심사 없이 바로 적용됩니다.",
+            ),
+            (
+                &APPOINTMENT_REMOVE_REVIEW,
+                "약속 지우기를 AI가 심사하기",
+                "켜져 있습니다: 엄격 모드에서 약속을 지우거나 반복하는 약속을 이번만 빼면 AI가 약속 \
+                 규칙에 따라 받을지 정합니다.",
+                "꺼져 있습니다: 엄격 모드에서도 AI 심사 없이 바로 지워집니다.",
+            ),
+        ] {
+            ui.add_space(6.0);
+            if let Some(drafts) = &mut self.drafts {
+                let reviews = &mut drafts.planner.todo_reviews;
+                let switch = if block.id == APPOINTMENT_ADD_REVIEW.id {
+                    &mut reviews.appointment_add
+                } else {
+                    &mut reviews.appointment_remove
+                };
+                ui.checkbox(switch, title);
+                ui.small(if *switch { on_text } else { off_text });
             }
             self.block_bar(ui, block, snapshot, protected);
         }

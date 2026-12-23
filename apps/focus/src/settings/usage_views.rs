@@ -32,7 +32,10 @@ pub(super) fn purpose_label(purpose: &str) -> (&str, &str) {
         "planner review" => ("변경 요청 심사", "끝냈다, 다른 일 받기, AI 검사 멈추기"),
         "to-do change review" => ("할 일 변경 심사", "할 일 추가, 고치기, 지우기"),
         "appointment review" => ("약속 심사", "약속 추가"),
-        "week plan" => ("7일 계획", "통계 탭의 앞으로 7일 계획"),
+        "week plan" => (
+            "7일 계획(없앤 기능)",
+            "rc.137까지 통계 탭에 있던 앞으로 7일 계획",
+        ),
         "assistant" => ("AI 비서(없앤 기능)", "rc.78까지 있던 AI 비서 탭의 대화"),
         "model comparison" => (
             "모델 비교",

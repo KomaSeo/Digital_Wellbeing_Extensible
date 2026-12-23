@@ -794,6 +794,7 @@ impl TaskPlanner {
                     | TodoChange::SetAfter { .. }
                     | TodoChange::Split { .. }
                     | TodoChange::EditAppointment { .. }
+                    | TodoChange::RemoveAppointment { .. }
             )
         {
             return self.todo_change_with(now, change, reason, via, TodoChangeReview::ByTheAi);
@@ -1163,43 +1164,24 @@ impl TaskPlanner {
                             .to_string(),
                         false,
                     )
+                } else if !config.todo_reviews.appointment_add {
+                    // The owner turned this review off (the owner: "약속 추가, 제거 시에 AI가
+                    // 판정할지도 … 설정할 수 있도록").
+                    (
+                        true,
+                        "약속 추가·고치기는 AI 심사를 꺼 두어서 바로 적용했습니다.".to_string(),
+                        false,
+                    )
                 } else {
-                    let now_local = local_now_text(now);
-                    let state = self.state.get();
-                    // The AI weighs the edited appointment against the others, not itself.
-                    let others: Vec<Appointment> = self
-                        .appointments(now)
-                        .into_iter()
-                        .filter(|existing| {
-                            replaces
-                                .as_ref()
-                                .is_none_or(|replaced| replaced.id != series_id(&existing.id))
-                        })
-                        .collect();
-                    let review = (self.advisor)(&self.focus.ai_settings()).and_then(|advisor| {
-                        advisor.review_appointment(&AppointmentRequest {
-                            now,
-                            instructions: config.instructions.appointment_review_or_default(),
-                            now_local: &now_local,
-                            appointment_rules: &config.appointment_rules,
-                            life_rules: &config.life_rules,
-                            appointment,
-                            replaces: replaces.as_ref(),
-                            reason: &reason,
-                            appointments: &others,
-                            open,
-                            current: state.assignment.as_ref(),
-                            recent_changes: recent,
-                        })
-                    });
-                    match review {
-                        Ok(review) => (review.approved, review.reply, false),
-                        Err(error) => (
-                            false,
-                            format!("The AI could not review this: {error}"),
-                            true,
-                        ),
-                    }
+                    self.ask_appointment_review(
+                        now,
+                        appointment,
+                        replaces.as_ref(),
+                        None,
+                        &reason,
+                        open,
+                        recent,
+                    )
                 };
                 let accepted = Appointment {
                     // An edit keeps the id, so the write replaces the appointment.
@@ -1221,34 +1203,57 @@ impl TaskPlanner {
                 appointment_before = replaces;
                 (approved, reply, ai_failed, Some(accepted))
             }
-            TodoChange::RemoveAppointment { appointment_id }
-                if occurrence_day(appointment_id).is_some() =>
-            {
-                // Skipping one day of a repeating appointment ends that occurrence.
-                self.state.update(|planner_state| {
-                    planner_state
-                        .ended_appointments
-                        .insert(appointment_id.clone());
-                })?;
-                (
-                    true,
-                    "이번 한 번만 약속을 뺐습니다. 다음 반복부터는 그대로 합니다.".to_string(),
-                    false,
+            TodoChange::RemoveAppointment { appointment_id } => {
+                // An occurrence's id: skipping one day of a repeating appointment.
+                let only_this_day = occurrence_day(appointment_id).is_some();
+                let removed = if only_this_day {
                     self.occurrences(now)
                         .into_iter()
-                        .find(|existing| &existing.id == appointment_id),
-                )
+                        .find(|existing| &existing.id == appointment_id)
+                } else {
+                    listed(appointment_id)
+                };
+                let (approved, reply, ai_failed) = match &removed {
+                    // In strict mode, when the owner asked for it (off by default).
+                    Some(removed)
+                        if review_by == TodoChangeReview::ByTheAi
+                            && config.todo_reviews.appointment_remove =>
+                    {
+                        let input = AppointmentInput {
+                            title: removed.title.clone(),
+                            notes: removed.notes.clone(),
+                            start: removed.start,
+                            end: removed.end,
+                            away_from_computer: None,
+                            repeat_weekdays: removed.repeat_weekdays.clone(),
+                        };
+                        self.ask_appointment_review(
+                            now,
+                            &input,
+                            None,
+                            Some(only_this_day),
+                            &reason,
+                            open,
+                            recent,
+                        )
+                    }
+                    _ if only_this_day => (
+                        true,
+                        "이번 한 번만 약속을 뺐습니다. 다음 반복부터는 그대로 합니다.".to_string(),
+                        false,
+                    ),
+                    _ => (true, "약속을 지웠습니다.".to_string(), false),
+                };
+                if approved && only_this_day {
+                    // Ended in the planner's state; the list stays.
+                    self.state.update(|planner_state| {
+                        planner_state
+                            .ended_appointments
+                            .insert(appointment_id.clone());
+                    })?;
+                }
+                (approved, reply, ai_failed, removed)
             }
-            TodoChange::RemoveAppointment { appointment_id } => (
-                true,
-                "약속을 지웠습니다.".to_string(),
-                false,
-                config
-                    .appointments
-                    .iter()
-                    .find(|existing| &existing.id == appointment_id)
-                    .cloned(),
-            ),
             _ => unreachable!("only appointment changes come here"),
         };
         let record = TodoChangeRecord {
@@ -1269,6 +1274,57 @@ impl TaskPlanner {
         };
         self.log_todo_change(&record)?;
         Ok(record)
+    }
+
+    /// Ask the AI whether to accept `appointment`: added, changed from `replaces`, or (with
+    /// `removing`: only this day of it or not) removed. Approved, the reply, the AI failed.
+    #[allow(clippy::too_many_arguments)]
+    fn ask_appointment_review(
+        &self,
+        now: DateTime<Utc>,
+        appointment: &AppointmentInput,
+        replaces: Option<&Appointment>,
+        removing: Option<bool>,
+        reason: &str,
+        open: &[TodoItem],
+        recent: &[TodoChangeRecord],
+    ) -> (bool, String, bool) {
+        let config = self.config.get();
+        let now_local = local_now_text(now);
+        let state = self.state.get();
+        // The AI weighs the edited appointment against the others, not itself.
+        let others: Vec<Appointment> = self
+            .appointments(now)
+            .into_iter()
+            .filter(|existing| {
+                replaces.is_none_or(|replaced| replaced.id != series_id(&existing.id))
+            })
+            .collect();
+        let review = (self.advisor)(&self.focus.ai_settings()).and_then(|advisor| {
+            advisor.review_appointment(&AppointmentRequest {
+                now,
+                instructions: config.instructions.appointment_review_or_default(),
+                now_local: &now_local,
+                appointment_rules: &config.appointment_rules,
+                life_rules: &config.life_rules,
+                appointment,
+                replaces,
+                removing,
+                reason,
+                appointments: &others,
+                open,
+                current: state.assignment.as_ref(),
+                recent_changes: recent,
+            })
+        });
+        match review {
+            Ok(review) => (review.approved, review.reply, false),
+            Err(error) => (
+                false,
+                format!("The AI could not review this: {error}"),
+                true,
+            ),
+        }
     }
 
     fn log_todo_change(&self, record: &TodoChangeRecord) -> Result<(), PlannerError> {

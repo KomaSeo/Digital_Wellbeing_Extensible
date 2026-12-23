@@ -19,8 +19,8 @@ use crate::advisor::{
 };
 use crate::focus_link::{FocusLink, WatchedTask};
 use crate::model::{
-    Assignment, ChangeKind, PlannerConfig, PlannerInstructions, PlannerState, TodoChange,
-    TodoListWrite,
+    Assignment, ChangeKind, PlannerConfig, PlannerInstructions, PlannerState, TimetableEntry,
+    TodoChange, TodoListWrite,
 };
 use ai_client::{AiSettings, JudgeError};
 use chrono::{DateTime, Duration, Local, Utc};
@@ -30,8 +30,16 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-/// Steps one automatic run takes at most (each is one or two AI calls per sandbox).
+/// Steps one automatic run takes at least as its limit (each is one or two AI calls per
+/// sandbox); a longer run may take more ([`auto_step_limit`]).
 pub const MAX_AUTO_STEPS: usize = 40;
+/// How far ahead an automatic run may go: the owner fills a timetable from a start to an end
+/// time (the owner: "시뮬레이션은 시작 시각과 끝나는 시각을 적으면 그 사이 시간표를 자동으로
+/// 만들도록 해줘"), up to a week (it took the 7-day plan's place).
+pub const MAX_AUTO_DAYS: i64 = 7;
+/// Steps an automatic run may take per hour it covers: a task of 30 minutes takes two (it is
+/// given, then reported), so four leave room for requests on the way.
+const AUTO_STEPS_PER_HOUR: usize = 4;
 /// The virtual clock moves in steps of this many minutes, so appointments start and end on
 /// the way.
 const STEP_MINUTES: i64 = 5;
@@ -186,6 +194,9 @@ pub struct SandboxView {
     /// AI calls this sandbox made.
     pub ai_calls: usize,
     pub summary: Vec<String>,
+    /// What was done when, from the start to the virtual clock (as the Statistics tab's
+    /// timetable shows it).
+    pub timetable: Vec<TimetableEntry>,
 }
 
 /// Responsibility: Show a simulation: whether an action is running, and every sandbox.
@@ -785,6 +796,8 @@ impl Sandbox {
     /// Play tasks one after another until `until`: take a task when there is none, then let
     /// the luck pick what happens to it.
     fn auto(&mut self, until: DateTime<Utc>, variability: Variability, stopped: &dyn Fn() -> bool) {
+        let until = until.min(self.clock + Duration::days(MAX_AUTO_DAYS));
+        let limit = auto_step_limit(self.clock, until);
         self.note(
             LogKind::Time,
             format!("{}까지 자동으로 진행합니다.", clock_text(until)),
@@ -794,9 +807,9 @@ impl Sandbox {
             if self.clock >= until {
                 break format!("{}에 도착했습니다.", clock_text(until));
             }
-            if steps >= MAX_AUTO_STEPS {
+            if steps >= limit {
                 break format!(
-                    "한 번에 {MAX_AUTO_STEPS}번까지 진행합니다. 이어서 하려면 \"자동으로 진행\"을 다시 누르세요."
+                    "이 길이에는 {limit}번까지 진행합니다. 이어서 하려면 \"자동으로 진행\"을 다시 누르세요."
                 );
             }
             if stopped() {
@@ -840,6 +853,7 @@ impl Sandbox {
             log: self.log.clone(),
             ai_calls: self.calls.load(Ordering::SeqCst),
             summary: self.summary(),
+            timetable: self.planner.timetable(self.start, self.clock, self.clock),
         }
     }
 
@@ -906,6 +920,15 @@ impl Sandbox {
         ));
         lines
     }
+}
+
+/// The steps an automatic run from `from` to `until` may take: [`AUTO_STEPS_PER_HOUR`] for
+/// each hour, at least [`MAX_AUTO_STEPS`].
+pub fn auto_step_limit(from: DateTime<Utc>, until: DateTime<Utc>) -> usize {
+    let hours = usize::try_from((until - from).num_minutes().max(0))
+        .unwrap_or(0)
+        .div_ceil(60);
+    (hours * AUTO_STEPS_PER_HOUR).max(MAX_AUTO_STEPS)
 }
 
 /// The running assignment as a span up to `now`.
