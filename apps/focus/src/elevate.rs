@@ -1,13 +1,14 @@
 //! Responsibility: Ask Windows to run a `digital-wellbeing-service` command with administrator
 //! rights. Windows shows its administrator approval window (UAC); only when someone who may
 //! approve does so does the command run:
-//! - `settings-unlock` turns off an "administrator" protection;
+//! - `settings-unlock [--pause <minutes>]` turns off (or pauses) an "administrator" protection;
 //! - `sync-login --request <file>` signs up or logs in to the sync server;
 //! - `safe-mode-open --result <file>` opens the ways into safe mode again.
 
 /// Started (Windows asks for approval next), or why not.
+/// With `pause_minutes`, the protection is paused for that long instead of turned off.
 #[cfg(windows)]
-pub(crate) fn run_settings_unlock() -> Result<(), String> {
+pub(crate) fn run_settings_unlock(pause_minutes: Option<i64>) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
@@ -17,7 +18,11 @@ pub(crate) fn run_settings_unlock() -> Result<(), String> {
     let wide = |text: &std::ffi::OsStr| -> Vec<u16> { text.encode_wide().chain([0]).collect() };
     let verb = wide("runas".as_ref());
     let file = wide(program.as_os_str());
-    let arguments = wide("settings-unlock".as_ref());
+    let command = match pause_minutes {
+        Some(minutes) => format!("settings-unlock --pause {minutes}"),
+        None => "settings-unlock".to_string(),
+    };
+    let arguments = wide(command.as_ref());
     // SAFETY: every pointer is a NUL-terminated wide string that lives for the call.
     let result = unsafe {
         ShellExecuteW(
@@ -38,7 +43,7 @@ pub(crate) fn run_settings_unlock() -> Result<(), String> {
 }
 
 #[cfg(not(windows))]
-pub(crate) fn run_settings_unlock() -> Result<(), String> {
+pub(crate) fn run_settings_unlock(_pause_minutes: Option<i64>) -> Result<(), String> {
     Err("관리자 권한으로 풀기는 Windows에서만 됩니다".into())
 }
 

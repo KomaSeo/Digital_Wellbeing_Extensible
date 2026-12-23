@@ -302,11 +302,14 @@ impl FocusApp {
         }
         if !status.settings_protected {
             // Setup: anyone can change anything at once until the settings are protected.
-            let banner = match status
-                .settings_protection_scheduled
-                .as_ref()
-                .and_then(|scheduled| scheduled.since)
-            {
+            let scheduled = status.settings_protection_scheduled.as_ref();
+            let paused = scheduled.is_some_and(|scheduled| scheduled.paused_at.is_some());
+            let banner = match scheduled.and_then(|scheduled| scheduled.since) {
+                Some(again) if paused => format!(
+                    "엄격 모드 일시 정지 중: {}에 저절로 다시 켜집니다. 그때까지는 어떤 변경이든 바로 \
+                     적용됩니다.",
+                    again.with_timezone(&Local).format("%m-%d %H:%M")
+                ),
                 Some(start) => format!(
                     "설정 단계: 엄격 모드가 {}에 켜집니다. 그때까지는 어떤 변경이든 바로 적용됩니다.",
                     start.with_timezone(&Local).format("%m-%d %H:%M")
@@ -315,7 +318,12 @@ impl FocusApp {
                     .to_string(),
             };
             crate::style::notice(ui, crate::style::Tone::Warning, &banner);
-            if ui.link("설정 탭에서 엄격 모드 켜기").clicked() {
+            let link = if paused {
+                "설정 탭에서 지금 다시 켜기"
+            } else {
+                "설정 탭에서 엄격 모드 켜기"
+            };
+            if ui.link(link).clicked() {
                 self.tab = Tab::Settings;
                 self.settings.show_protection();
             }

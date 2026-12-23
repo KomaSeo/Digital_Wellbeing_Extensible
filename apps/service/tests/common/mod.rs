@@ -15,7 +15,12 @@ use std::time::{Duration, Instant};
 /// withdrawn. Works with the default two-day interval.
 pub fn check_protected_edits_are_scheduled(session: u32) {
     use agent_api::user_api::{call, call_value};
-    call_value(session, "settings_protect", json!({})).unwrap();
+    call_value(
+        session,
+        "settings_protect",
+        json!({ "mode": { "kind": "password", "password": "protected edits test" } }),
+    )
+    .unwrap();
     assert!(
         call(session, "status", json!({}))
             .unwrap()

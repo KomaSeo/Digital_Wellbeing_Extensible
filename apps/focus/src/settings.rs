@@ -62,8 +62,6 @@ const AUTOSAVE_AFTER: Duration = Duration::from_secs(1);
 /// `machine::settings::ProtectionChoice`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ProtectKind {
-    Until,
-    Permanent,
     Administrator,
     Password,
 }
@@ -370,8 +368,8 @@ pub struct SettingsTab {
     admin_device_to_add: Option<String>,
     /// The protection the user is choosing, and its length or password.
     protect_kind: ProtectKind,
-    protect_days: u32,
-    protect_hours: u32,
+    /// How long a pause of strict mode lasts, in minutes ("엄격 모드 일시 정지").
+    pause_minutes: i64,
     /// Start the protection later rather than now, on this day ("내일", "11/20") at this
     /// clock time ("08:00", "오전 8시").
     protect_later: bool,
@@ -495,9 +493,8 @@ impl SettingsTab {
             protect_admin_devices: BTreeSet::new(),
             protect_admin_device_chosen: false,
             admin_device_to_add: None,
-            protect_kind: ProtectKind::Until,
-            protect_days: 7,
-            protect_hours: 0,
+            protect_kind: ProtectKind::Password,
+            pause_minutes: 60,
             protect_later: false,
             protect_start_day: nearest_morning_day(Local::now().naive_local())
                 .format("%Y-%m-%d")
@@ -643,7 +640,9 @@ impl SettingsTab {
                  답하면 거절됩니다. 이 횟수와 간격은 \"시스템\"의 \"확인 횟수와 간격\"에서 바꿉니다.",
                 numbers.settings_times()
             ));
-            self.unlock_ui(ui, protection, sync);
+            self.unlock_ui(ui, protection, sync, false);
+        } else if let Some(paused) = scheduled.filter(|scheduled| scheduled.paused_at.is_some()) {
+            self.paused_ui(ui, paused, sync);
         } else if let Some(scheduled) = scheduled {
             self.scheduled_ui(ui, scheduled);
         } else {
@@ -777,6 +776,46 @@ impl SettingsTab {
     }
 
     /// A protection set to start later: when, how it will end, and cancelling it.
+    /// How long a pause lasts, chosen before pausing.
+    fn pause_minutes_ui(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label("일시 정지할 시간(분)");
+            ui.add(egui::DragValue::new(&mut self.pause_minutes).range(
+                machine::settings::MIN_PAUSE_MINUTES..=machine::settings::MAX_PAUSE_MINUTES,
+            ));
+            ui.small(pause_length_text(self.pause_minutes));
+        });
+    }
+
+    /// A paused protection: when it turns on again by itself, a button to turn it on now (a
+    /// stricter change), and the way to turn it off for good.
+    fn paused_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        paused: &agent_api::user_api::ProtectionView,
+        sync: Option<&agent_api::user_api::SyncStatus>,
+    ) {
+        let again = paused.since.map_or(String::new(), local_moment);
+        crate::style::notice(
+            ui,
+            crate::style::Tone::Warning,
+            format!(
+                "엄격 모드가 일시 정지되어 있습니다. {again}에 같은 방법으로 저절로 다시 켜집니다. \
+                 그때까지는 설정 단계라서 어떤 변경이든 바로 적용됩니다."
+            ),
+        );
+        if ui.button("지금 다시 켜기").clicked() {
+            match call_value(self.session, "settings_resume", json!({})) {
+                Ok(_) => {
+                    self.message = "엄격 모드를 다시 켰습니다.".to_string();
+                    self.fetched_at = None;
+                }
+                Err(error) => self.error = error,
+            }
+        }
+        self.unlock_ui(ui, Some(paused), sync, true);
+    }
+
     fn scheduled_ui(&mut self, ui: &mut egui::Ui, scheduled: &agent_api::user_api::ProtectionView) {
         let start = scheduled
             .since
@@ -960,37 +999,9 @@ impl SettingsTab {
                 };
             });
         }
-        ui.label("엄격 모드를 어떻게 끌 수 있게 할지 고르세요.");
-        ui.radio_value(
-            &mut self.protect_kind,
-            ProtectKind::Until,
-            "기간: 정한 시간이 지나기 전에는 끌 수 없습니다",
-        );
-        if self.protect_kind == ProtectKind::Until {
-            ui.horizontal(|ui| {
-                ui.add_space(20.0);
-                ui.add(egui::DragValue::new(&mut self.protect_days).range(0..=365));
-                ui.label("일");
-                ui.add(egui::DragValue::new(&mut self.protect_hours).range(0..=23));
-                ui.label(if self.protect_later {
-                    "시간 동안(켜진 때부터)"
-                } else {
-                    "시간 동안"
-                });
-            });
-            let until = self.protect_until();
-            ui.horizontal(|ui| {
-                ui.add_space(20.0);
-                ui.small(format!(
-                    "{}까지 끌 수 없습니다.",
-                    until.with_timezone(&Local).format("%Y-%m-%d %H:%M")
-                ));
-            });
-        }
-        ui.radio_value(
-            &mut self.protect_kind,
-            ProtectKind::Permanent,
-            "영구: 프로그램 안에서는 끌 수 없습니다",
+        ui.label(
+            "엄격 모드를 어떻게 끄거나 일시 정지할 수 있게 할지 고르세요. 둘 다 같은 방법(관리자 \
+             권한이나 비밀번호)이 있어야 합니다.",
         );
         ui.radio_value(
             &mut self.protect_kind,
@@ -1054,8 +1065,6 @@ impl SettingsTab {
             );
         }
         let mode = match self.protect_kind {
-            ProtectKind::Until => Some(json!({ "kind": "until", "until": self.protect_until() })),
-            ProtectKind::Permanent => Some(json!({ "kind": "permanent" })),
             // Without sync: any administrator of this PC (the list fills itself once it syncs).
             ProtectKind::Administrator => match sync {
                 Some(_) if self.protect_admin_devices.is_empty() => None,
@@ -1107,12 +1116,6 @@ impl SettingsTab {
                 Err(error) => self.error = error,
             }
         }
-    }
-
-    /// The end of a time protection chosen now: its length after its start.
-    fn protect_until(&self) -> DateTime<Utc> {
-        let hours = i64::from(self.protect_days) * 24 + i64::from(self.protect_hours);
-        self.protect_start().unwrap_or_else(Utc::now) + chrono::Duration::hours(hours.max(1))
     }
 
     /// The computers whose administrator may end the protection in force: take one off at
@@ -1204,17 +1207,21 @@ impl SettingsTab {
         });
     }
 
-    /// How the protection in force may end, and the way to end it.
+    /// How the protection in force (or paused, `paused`) may end, the way to end it, and the
+    /// way to pause it (not while paused): turned on again by itself after the minutes chosen
+    /// (the owner: "엄격모드 끄기옵션과 함꼐 엄격 모드 일시 정지 옵션을 만들어").
     fn unlock_ui(
         &mut self,
         ui: &mut egui::Ui,
         protection: Option<&agent_api::user_api::ProtectionView>,
         sync: Option<&agent_api::user_api::SyncStatus>,
+        paused: bool,
     ) {
         let Some(protection) = protection else {
             return;
         };
         let mut unlock: Option<Value> = None;
+        let mut pause: Option<Value> = None;
         match protection.kind.as_str() {
             "until" => {
                 let until = protection.until.unwrap_or_else(Utc::now);
@@ -1247,12 +1254,32 @@ impl SettingsTab {
                     );
                     self.admin_devices_ui(ui, listed, sync);
                 }
-                if here && ui.button("관리자 권한으로 엄격 모드 끄기").clicked() {
-                    match crate::elevate::run_settings_unlock() {
+                let mut elevated: Option<Option<i64>> = None;
+                if here && !paused {
+                    self.pause_minutes_ui(ui);
+                }
+                if here {
+                    ui.horizontal(|ui| {
+                        if ui.button("관리자 권한으로 엄격 모드 끄기").clicked() {
+                            elevated = Some(None);
+                        }
+                        if !paused && ui.button("관리자 권한으로 일시 정지").clicked() {
+                            elevated = Some(Some(self.pause_minutes));
+                        }
+                    });
+                }
+                if let Some(pause_minutes) = elevated {
+                    match crate::elevate::run_settings_unlock(pause_minutes) {
                         Ok(()) => {
-                            self.message =
-                                "관리자 승인 창에서 승인하면 몇 초 안에 엄격 모드가 꺼집니다."
-                                    .into();
+                            self.message = match pause_minutes {
+                                Some(minutes) => format!(
+                                    "관리자 승인 창에서 승인하면 몇 초 안에 엄격 모드가 일시 정지되고, \
+                                     {}에 저절로 다시 켜집니다.",
+                                    pause_end_text(minutes)
+                                ),
+                                None => "관리자 승인 창에서 승인하면 몇 초 안에 엄격 모드가 꺼집니다."
+                                    .into(),
+                            };
                             self.fetched_at = None;
                         }
                         Err(error) => self.error = error,
@@ -1264,10 +1291,19 @@ impl SettingsTab {
             }
             "password" => {
                 ui.label("비밀번호로 끄는 엄격 모드입니다. 엄격 모드를 켤 때 정한 비밀번호를 넣으면 꺼집니다.");
+                if !paused {
+                    self.pause_minutes_ui(ui);
+                }
                 ui.horizontal(|ui| {
                     ui.add(egui::TextEdit::singleline(&mut self.unlock_password).password(true));
                     if ui.button("엄격 모드 끄기").clicked() {
                         unlock = Some(json!({ "password": self.unlock_password }));
+                    }
+                    if !paused && ui.button("일시 정지").clicked() {
+                        pause = Some(json!({
+                            "password": self.unlock_password,
+                            "minutes": self.pause_minutes,
+                        }));
                     }
                 });
             }
@@ -1276,7 +1312,28 @@ impl SettingsTab {
             }
         }
         if protection.kind != "permanent" {
-            ui.small("엄격 모드를 끄면 설정 단계로 돌아가고, 걸린 차단도 모두 풀립니다.");
+            ui.small(if paused {
+                "엄격 모드를 끄면 다시 켜지지 않습니다."
+            } else {
+                "엄격 모드를 끄거나 일시 정지하면 설정 단계로 돌아가고, 걸린 차단도 모두 풀리고, \
+                 예약된 업데이트도 바로 적용됩니다. 일시 정지는 정한 시간이 지나면 같은 방법으로 \
+                 저절로 다시 켜집니다."
+            });
+        }
+        if let Some(params) = pause {
+            let minutes = self.pause_minutes;
+            match call_value(self.session, "settings_pause", params) {
+                Ok(_) => {
+                    self.unlock_password.clear();
+                    self.message = format!(
+                        "엄격 모드를 일시 정지했습니다. {}에 저절로 다시 켜집니다. 걸린 차단도 모두 \
+                         풀었습니다.",
+                        pause_end_text(minutes)
+                    );
+                    self.fetched_at = None;
+                }
+                Err(error) => self.error = error,
+            }
         }
         if let Some(params) = unlock {
             match call_value(self.session, "settings_unprotect", params) {
@@ -3392,6 +3449,26 @@ fn minutes_as_words(minutes: u32) -> String {
         parts.push(format!("{rest}분"));
     }
     format!("= {}", parts.join(" "))
+}
+
+/// A pause length in words ("= 1시간 30분"), beside the minutes.
+fn pause_length_text(minutes: i64) -> String {
+    minutes_as_words(u32::try_from(minutes.max(0)).unwrap_or(u32::MAX))
+}
+
+/// When a pause of `minutes` from now ends, for the user ("오늘 15:30", "12월 24일 15:30").
+fn pause_end_text(minutes: i64) -> String {
+    local_moment(Utc::now() + chrono::Duration::minutes(minutes))
+}
+
+/// A moment for the user: the time today, else the date and time.
+fn local_moment(moment: DateTime<Utc>) -> String {
+    let local = moment.with_timezone(&Local);
+    if local.date_naive() == Local::now().date_naive() {
+        local.format("오늘 %H:%M").to_string()
+    } else {
+        local.format("%-m월 %-d일 %H:%M").to_string()
+    }
 }
 
 #[cfg(test)]

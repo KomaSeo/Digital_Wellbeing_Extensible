@@ -45,9 +45,11 @@
 //! | `settings_answer` | `{ "id": "…", "approve": true\|false }` (once the question is due) | [`machine::settings::AnswerOutcome`] |
 //! | `settings_withdraw` | `{ "id": "…" }`                        | `{ "ok": true }` |
 //! | `timetable` | `{ "from": "YYYY-MM-DD", "to": "YYYY-MM-DD" }` | [`task_planner::TimetableEntry`] list |
-//! | `settings_protect` | `{ mode?, starts_at? }` ([`machine::settings::ProtectionChoice`]; permanent without; `starts_at`: start later) | [`ProtectionView`] |
+//! | `settings_protect` | `{ mode, starts_at? }` ([`machine::settings::ProtectionChoice`]: administrator or password; `starts_at`: start later) | [`ProtectionView`] |
 //! | `settings_protect_cancel` | `{}` (cancel a protection set to start later) | `{ ok }` |
 //! | `settings_unprotect` | `{ password? }` (time over, or the password) | `{ protected: false }`; every block lifted |
+//! | `settings_pause` | `{ minutes, password? }` (5 minutes to 7 days; on again by itself) | `{ protected: false }`; every block lifted |
+//! | `settings_resume` | `{}` (ends a pause now) | `{ protected: true }` |
 //! | `program_update` | `{ "program": "Kakao.KakaoTalk" }` (listed in `updatable_programs`) | [`system_care::CareStatus`] |
 //! | `system_care_status` | `{}`                                 | [`system_care::CareStatus`] |
 //! | `installed_programs_refresh` | `{}` (the service lists the programs winget can update) | [`system_care::CareStatus`] |
@@ -345,6 +347,10 @@ pub struct ProtectionView {
     /// any administrator of a PC that does not sync).
     #[serde(default)]
     pub devices: Vec<String>,
+    /// When it was paused (`since` is then when it turns on again by itself); `None`: not
+    /// paused.
+    #[serde(default)]
+    pub paused_at: Option<DateTime<Utc>>,
 }
 
 impl ProtectionView {
@@ -363,6 +369,7 @@ impl ProtectionView {
             until,
             device: devices.first().cloned(),
             devices,
+            paused_at: protection.paused_at,
         }
     }
 }
@@ -781,11 +788,11 @@ pub fn dispatch(api: &AgentApi, method: &str, params: &Value) -> Result<Value, S
                 .map_err(|error| error.to_string());
         }
         "settings_protect" => {
-            // Without a choice (older callers, tests): permanent.
+            // Administrator or password: the other ways can no longer be chosen.
             let choice: machine::settings::ProtectionChoice = match params.get("mode") {
                 Some(mode) => serde_json::from_value(mode.clone())
                     .map_err(|error| format!("params.mode: {error}"))?,
-                None => machine::settings::ProtectionChoice::Permanent,
+                None => return Err("params.mode required (administrator or password)".into()),
             };
             let starts_at = match params.get("starts_at") {
                 Some(Value::Null) | None => None,
@@ -828,6 +835,34 @@ pub fn dispatch(api: &AgentApi, method: &str, params: &Value) -> Result<Value, S
             )?;
             tracing::info!("strict mode: adding {device} is scheduled");
             return serde_json::to_value(scheduled).map_err(|error| error.to_string());
+        }
+        // Pause strict mode for `minutes`, with its password (an administrator protection is
+        // paused through `settings-unlock --pause` run as administrator); it turns on again by
+        // itself. Like turning it off, every block is lifted.
+        "settings_pause" => {
+            let minutes = params["minutes"]
+                .as_i64()
+                .ok_or("params.minutes required")?;
+            let unlock = match params["password"].as_str() {
+                Some(password) => machine::settings::Unlock::Password(password),
+                None => machine::settings::Unlock::Press,
+            };
+            if let Err(error) =
+                machine::settings::pause(&data_directory, Utc::now(), unlock, minutes)
+            {
+                // Slows down guessing a password.
+                std::thread::sleep(Duration::from_secs(1));
+                return Err(error);
+            }
+            api.monitor.lift_all_blocks();
+            tracing::warn!("strict mode paused for {minutes} minutes; every block lifted");
+            return Ok(json!({ "protected": false }));
+        }
+        // End a pause now (a stricter change: nothing to unlock).
+        "settings_resume" => {
+            machine::settings::resume(&data_directory, Utc::now())?;
+            tracing::info!("strict mode resumed");
+            return Ok(json!({ "protected": true }));
         }
         "settings_unprotect" => {
             let unlock = match params["password"].as_str() {

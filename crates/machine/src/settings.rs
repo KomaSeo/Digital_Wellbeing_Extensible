@@ -134,6 +134,10 @@ pub struct Protection {
     pub protected_since: Option<DateTime<Utc>>,
     /// Files from before the options were permanent.
     pub mode: ProtectionMode,
+    /// When it was paused ([`pause`]): it is then off until `protected_since`, and on again by
+    /// itself at that time, on every device the file reached by sync. `None`: not paused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused_at: Option<DateTime<Utc>>,
 }
 
 /// Responsibility: Say how a protection may be turned off (chosen when protecting, like
@@ -415,6 +419,7 @@ pub fn protection(data_directory: &Path) -> Option<Protection> {
             .unwrap_or_else(|| Protection {
                 protected_since: Some(Utc::now()),
                 mode: ProtectionMode::Permanent,
+                paused_at: None,
             });
         // Turned off (a file is kept so that sync carries the change to other devices), or
         // set to start later ([`scheduled_protection`]).
@@ -475,38 +480,37 @@ pub fn protect_from(
             "엄격 모드는 {MAX_PROTECTION_START_DAYS}일 안에 시작해야 합니다"
         ));
     }
-    let mode = match choice {
-        ProtectionChoice::Permanent => ProtectionMode::Permanent,
-        ProtectionChoice::Administrator { device, devices } => {
-            let mut chosen: Vec<String> = Vec::new();
-            for id in devices.into_iter().chain(device) {
-                let id = id.trim().to_string();
-                if !id.is_empty() && !chosen.contains(&id) {
-                    chosen.push(id);
+    let mode =
+        match choice {
+            // No longer offered (the owner: "엄격 모드에서 기간, 영구 옵션을 없애고, 관리자 권한,
+            // 비밀번호에 기반한 해제 옵션만 남겨"); protections chosen so before still hold.
+            ProtectionChoice::Permanent | ProtectionChoice::Until { .. } => return Err(
+                "기간과 영구 엄격 모드는 더 고를 수 없습니다. 관리자 권한이나 비밀번호를 고르세요"
+                    .into(),
+            ),
+            ProtectionChoice::Administrator { device, devices } => {
+                let mut chosen: Vec<String> = Vec::new();
+                for id in devices.into_iter().chain(device) {
+                    let id = id.trim().to_string();
+                    if !id.is_empty() && !chosen.contains(&id) {
+                        chosen.push(id);
+                    }
+                }
+                ProtectionMode::administrator_for(chosen)
+            }
+            ProtectionChoice::Password { password } => {
+                if password.chars().count() < 4 {
+                    return Err("비밀번호는 적어도 4글자여야 합니다".into());
+                }
+                ProtectionMode::Password {
+                    password: crate::password::PasswordHash::new(&password)?,
                 }
             }
-            ProtectionMode::administrator_for(chosen)
-        }
-        ProtectionChoice::Until { until } => {
-            if until < start + chrono::Duration::minutes(MIN_PROTECTION_MINUTES) {
-                return Err(format!(
-                    "엄격 모드의 기간은 적어도 {MIN_PROTECTION_MINUTES}분이어야 합니다"
-                ));
-            }
-            ProtectionMode::Until { until }
-        }
-        ProtectionChoice::Password { password } => {
-            if password.chars().count() < 4 {
-                return Err("비밀번호는 적어도 4글자여야 합니다".into());
-            }
-            ProtectionMode::Password {
-                password: crate::password::PasswordHash::new(&password)?,
-            }
-        }
-    };
+        };
     let protection = Protection {
         protected_since: Some(start),
         mode,
+        paused_at: None,
     };
     let bytes = serde_json::to_vec_pretty(&protection).map_err(|error| error.to_string())?;
     write_atomic(&data_directory.join(PROTECTION_FILE), &bytes)
@@ -527,6 +531,13 @@ pub fn cancel_scheduled_protection(
     let Some(scheduled) = scheduled_protection(data_directory) else {
         return Ok(());
     };
+    if scheduled.paused_at.is_some() {
+        return Err(
+            "일시 정지한 엄격 모드는 취소할 수 없습니다. 지금 다시 켜거나, 켤 때 고른 방법으로 \
+                    끄세요"
+                .into(),
+        );
+    }
     // Written, not removed, so that sync carries the cancellation to the other devices.
     let cancelled = json!({ "protected_since": null, "mode": scheduled.mode, "cancelled_at": now });
     let bytes = serde_json::to_vec_pretty(&cancelled).map_err(|error| error.to_string())?;
@@ -580,7 +591,9 @@ pub fn may_unprotect(
 /// nothing (the owner's rule); running agents also lift theirs when they see the change.
 pub fn unprotect(data_directory: &Path, now: DateTime<Utc>, unlock: Unlock) -> Result<(), String> {
     let _write = write_lock();
-    let Some(current) = protection(data_directory) else {
+    // Also while paused: ended for good, the way it was chosen.
+    let Some(current) = protection(data_directory).or_else(|| paused_protection(data_directory))
+    else {
         return Ok(());
     };
     may_unprotect(&current, now, &unlock)?;
@@ -598,6 +611,68 @@ pub fn unprotect(data_directory: &Path, now: DateTime<Utc>, unlock: Unlock) -> R
     clear_blocks(data_directory);
     apply_all_scheduled(data_directory, now);
     Ok(())
+}
+
+/// The shortest and the longest pause of strict mode ([`pause`]), in minutes.
+pub const MIN_PAUSE_MINUTES: i64 = 5;
+pub const MAX_PAUSE_MINUTES: i64 = 7 * 24 * 60;
+
+/// A paused protection ([`pause`]): off until its `protected_since`.
+pub fn paused_protection(data_directory: &Path) -> Option<Protection> {
+    scheduled_protection(data_directory).filter(|protection| protection.paused_at.is_some())
+}
+
+/// Pause the protection in force for `minutes` (the owner: "엄격 모드 일시 정지 옵션은 지정한
+/// 시간이 지나면 자동으로 엄격모드가 다시 켜지게 만드는 거야"). It takes what turning it off takes
+/// (`unlock`, [`may_unprotect`]), and does what turning it off does: the setup stage, the blocks
+/// lifted, the scheduled updates applied. At the end it is on again by itself, the same way, on
+/// every device; [`resume`] ends the pause early and [`unprotect`] ends the protection.
+pub fn pause(
+    data_directory: &Path,
+    now: DateTime<Utc>,
+    unlock: Unlock,
+    minutes: i64,
+) -> Result<Protection, String> {
+    let _write = write_lock();
+    let Some(current) = protection(data_directory) else {
+        return Err("엄격 모드가 켜져 있지 않습니다".into());
+    };
+    if !(MIN_PAUSE_MINUTES..=MAX_PAUSE_MINUTES).contains(&minutes) {
+        return Err(format!(
+            "일시 정지는 {MIN_PAUSE_MINUTES}분부터 {}일까지 할 수 있습니다",
+            MAX_PAUSE_MINUTES / (24 * 60)
+        ));
+    }
+    may_unprotect(&current, now, &unlock)?;
+    let paused = Protection {
+        protected_since: Some(now + chrono::Duration::minutes(minutes)),
+        mode: current.mode,
+        paused_at: Some(now),
+    };
+    let bytes = serde_json::to_vec_pretty(&paused).map_err(|error| error.to_string())?;
+    write_atomic(&data_directory.join(PROTECTION_FILE), &bytes)
+        .map_err(|error| format!("could not save {PROTECTION_FILE}: {error}"))?;
+    clear_blocks(data_directory);
+    apply_all_scheduled(data_directory, now);
+    Ok(paused)
+}
+
+/// End a pause now: the protection is on again at once (a stricter change, so it needs
+/// nothing).
+pub fn resume(data_directory: &Path, now: DateTime<Utc>) -> Result<Protection, String> {
+    let _write = write_lock();
+    let Some(paused) = paused_protection(data_directory) else {
+        return Err("일시 정지한 엄격 모드가 없습니다".into());
+    };
+    let resumed = Protection {
+        protected_since: Some(now),
+        mode: paused.mode,
+        paused_at: None,
+    };
+    let bytes = serde_json::to_vec_pretty(&resumed).map_err(|error| error.to_string())?;
+    write_atomic(&data_directory.join(PROTECTION_FILE), &bytes)
+        .map_err(|error| format!("could not save {PROTECTION_FILE}: {error}"))?;
+    Ok(resumed)
 }
 
 /// Apply every scheduled update at once (strict mode has just ended, and outside it every edit
@@ -1331,6 +1406,13 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A protection to switch strict mode on with in tests (a password one).
+    fn test_protection() -> ProtectionChoice {
+        ProtectionChoice::Password {
+            password: "test password".into(),
+        }
+    }
     use serde_json::json;
     use std::path::PathBuf;
 
@@ -1367,32 +1449,14 @@ mod tests {
         let now = Utc::now();
         let data_directory = temp_dir("protect_later");
         let starts_at = now + chrono::Duration::hours(3);
-        // A time protection counts from its start: an end before start + 10 minutes is refused.
         assert!(protect_from(
             &data_directory,
             now,
-            ProtectionChoice::Until {
-                until: starts_at + chrono::Duration::minutes(5)
-            },
-            Some(starts_at)
-        )
-        .is_err());
-        assert!(protect_from(
-            &data_directory,
-            now,
-            ProtectionChoice::Permanent,
+            test_protection(),
             Some(now + chrono::Duration::days(MAX_PROTECTION_START_DAYS + 1))
         )
         .is_err());
-        protect_from(
-            &data_directory,
-            now,
-            ProtectionChoice::Until {
-                until: starts_at + chrono::Duration::hours(2),
-            },
-            Some(starts_at),
-        )
-        .unwrap();
+        protect_from(&data_directory, now, test_protection(), Some(starts_at)).unwrap();
         // Not yet: still the setup stage, and it may be cancelled or set again.
         assert!(!is_protected(&data_directory));
         assert_eq!(
@@ -1406,13 +1470,7 @@ mod tests {
         assert!(!is_protected(&data_directory));
         // Its time came (written as it would be by then): in force, and no longer cancelled.
         let started = now - chrono::Duration::minutes(1);
-        protect_from(
-            &data_directory,
-            now,
-            ProtectionChoice::Permanent,
-            Some(starts_at),
-        )
-        .unwrap();
+        protect_from(&data_directory, now, test_protection(), Some(starts_at)).unwrap();
         let mut protection: Protection = serde_json::from_str(
             &fs::read_to_string(data_directory.join(PROTECTION_FILE)).unwrap(),
         )
@@ -1426,27 +1484,80 @@ mod tests {
     }
 
     #[test]
+    fn a_pause_turns_strict_mode_off_for_a_while_and_on_again_by_itself() {
+        // The owner: "엄격 모드 일시 정지 옵션은 지정한 시간이 지나면 자동으로 엄격모드가 다시
+        // 켜지게 만드는 거야".
+        let now = Utc::now();
+        let data_directory = temp_dir("pause");
+        assert!(pause(&data_directory, now, Unlock::Press, 60).is_err());
+        protect(&data_directory, now, test_protection()).unwrap();
+        // It takes what turning it off takes, and a length within the limits.
+        assert!(pause(&data_directory, now, Unlock::Password("wrong"), 60).is_err());
+        assert!(pause(&data_directory, now, Unlock::Password("test password"), 1).is_err());
+        let paused = pause(&data_directory, now, Unlock::Password("test password"), 60).unwrap();
+        assert_eq!(paused.paused_at, Some(now));
+        // Off now: the setup stage; it may not be cancelled like a scheduled start.
+        assert!(!is_protected(&data_directory));
+        assert!(paused_protection(&data_directory).is_some());
+        assert!(cancel_scheduled_protection(&data_directory, now).is_err());
+        assert!(pause(&data_directory, now, Unlock::Password("test password"), 60).is_err());
+        // At its end it is in force again, the same way (written as it would be by then).
+        let mut later = paused.clone();
+        later.protected_since = Some(now - chrono::Duration::minutes(1));
+        write_protection(&data_directory, &later).unwrap();
+        assert!(is_protected(&data_directory));
+        assert!(matches!(
+            protection(&data_directory).unwrap().mode,
+            ProtectionMode::Password { .. }
+        ));
+
+        // Resumed early: in force at once, with nothing to unlock.
+        let data_directory = temp_dir("pause_resume");
+        protect(&data_directory, now, test_protection()).unwrap();
+        pause(&data_directory, now, Unlock::Password("test password"), 120).unwrap();
+        resume(&data_directory, now).unwrap();
+        assert!(is_protected(&data_directory));
+        assert!(protection(&data_directory).unwrap().paused_at.is_none());
+        assert!(resume(&data_directory, now).is_err());
+
+        // Turned off during the pause: off for good, only the way it was chosen.
+        let data_directory = temp_dir("pause_off");
+        protect(&data_directory, now, test_protection()).unwrap();
+        pause(&data_directory, now, Unlock::Password("test password"), 120).unwrap();
+        assert!(unprotect(&data_directory, now, Unlock::Password("wrong")).is_err());
+        unprotect(&data_directory, now, Unlock::Password("test password")).unwrap();
+        assert!(paused_protection(&data_directory).is_none());
+        assert!(scheduled_protection(&data_directory).is_none());
+        assert!(!is_protected(&data_directory));
+    }
+
+    #[test]
     fn each_protection_ends_only_its_own_way() {
         let now = Utc::now();
-        // Permanent: never.
+        // Permanent and time protections can no longer be chosen (the owner: "엄격 모드에서
+        // 기간, 영구 옵션을 없애고, 관리자 권한, 비밀번호에 기반한 해제 옵션만 남겨").
+        let data_directory = temp_dir("unprotect_choices");
+        let until = now + chrono::Duration::hours(2);
+        assert!(protect(&data_directory, now, ProtectionChoice::Permanent).is_err());
+        assert!(protect(&data_directory, now, ProtectionChoice::Until { until }).is_err());
+        assert!(!is_protected(&data_directory));
+
+        // One chosen so before still holds. Permanent: never.
         let data_directory = temp_dir("unprotect_permanent");
-        protect(&data_directory, now, ProtectionChoice::Permanent).unwrap();
+        let old = |mode| Protection {
+            protected_since: Some(now),
+            mode,
+            paused_at: None,
+        };
+        write_protection(&data_directory, &old(ProtectionMode::Permanent)).unwrap();
         assert!(unprotect(&data_directory, now, Unlock::Press).is_err());
         assert!(unprotect(&data_directory, now, Unlock::Administrator { device: None }).is_err());
+        assert!(pause(&data_directory, now, Unlock::Press, 60).is_err());
         assert!(is_protected(&data_directory));
 
         // Until a time: not before it, then with a press.
         let data_directory = temp_dir("unprotect_until");
-        let until = now + chrono::Duration::hours(2);
-        assert!(protect(
-            &data_directory,
-            now,
-            ProtectionChoice::Until {
-                until: now + chrono::Duration::minutes(1)
-            }
-        )
-        .is_err());
-        protect(&data_directory, now, ProtectionChoice::Until { until }).unwrap();
+        write_protection(&data_directory, &old(ProtectionMode::Until { until })).unwrap();
         assert!(unprotect(&data_directory, now, Unlock::Press).is_err());
         assert!(is_protected(&data_directory));
         unprotect(&data_directory, until, Unlock::Press).unwrap();
@@ -1635,7 +1746,7 @@ mod tests {
             &[],
         )
         .unwrap();
-        protect(&data_directory, now, ProtectionChoice::Permanent).unwrap();
+        protect(&data_directory, now, test_protection()).unwrap();
         let new_key = json!({ "api_key": "new", "model": "other-model" });
         let fix_now = vec![vec!["api_key".to_string()]];
         let outcome = put(
@@ -1752,7 +1863,7 @@ mod tests {
         let start = Utc::now();
         let ai_focus = json!({ "always_allow": ["a.exe"], "strikes_to_block": 2, "model": "m" });
         put(&data_directory, start, "ai_focus", &ai_focus, "", &[]).unwrap();
-        protect(&data_directory, start, ProtectionChoice::Permanent).unwrap();
+        protect(&data_directory, start, test_protection()).unwrap();
 
         // Stricter (fewer strikes, a.exe no longer allowed) and looser (another model).
         let saved = json!({ "always_allow": [], "strikes_to_block": 1, "model": "cheap" });
@@ -1831,7 +1942,7 @@ mod tests {
             json!({ "api_key": "k", "send_screenshot": false }).to_string(),
         )
         .unwrap();
-        protect(&data_directory, start, ProtectionChoice::Permanent).unwrap();
+        protect(&data_directory, start, test_protection()).unwrap();
         // The Settings tab sends the whole typed config, defaults included, with one change.
         let mut full: ai_window_check::AiFocusConfig =
             serde_json::from_value(json!({ "api_key": "k", "send_screenshot": false })).unwrap();
@@ -1866,7 +1977,7 @@ mod tests {
             &[],
         )
         .unwrap();
-        protect(&data_directory, start, ProtectionChoice::Permanent).unwrap();
+        protect(&data_directory, start, test_protection()).unwrap();
         assert!(is_protected(&data_directory));
         let outcome = put(
             &data_directory,
@@ -1951,12 +2062,12 @@ mod tests {
             &[],
         )
         .unwrap();
-        protect(&data_directory, start, ProtectionChoice::Permanent).unwrap();
+        protect(&data_directory, start, test_protection()).unwrap();
         assert_eq!(
             protect(
                 &data_directory,
                 start + Duration::days(9),
-                ProtectionChoice::Permanent
+                test_protection()
             )
             .unwrap()
             .protected_since,
@@ -2063,7 +2174,7 @@ mod tests {
             json!(["창을 보여 주고 설치: a.exe [v1]"])
         );
         // Strict mode: its own scheduled update, asked about like settings.
-        protect(&data_directory, start, ProtectionChoice::Permanent).unwrap();
+        protect(&data_directory, start, test_protection()).unwrap();
         let label = "창을 보여 주고 지우기: CLIP STUDIO PAINT 5.1.5 (Celsys.ClipStudioPaint) [v2]";
         let scheduled = put_separately(
             &data_directory,
@@ -2143,7 +2254,7 @@ mod tests {
             &[],
         )
         .unwrap();
-        protect(&data_directory, start, ProtectionChoice::Permanent).unwrap();
+        protect(&data_directory, start, test_protection()).unwrap();
         let todo = json!({ "id": "t1", "title": "Read a novel" });
         let edits = vec![Edit::PutListItem {
             path: vec!["todos".into()],
@@ -2198,7 +2309,7 @@ mod tests {
         };
         // Setup: one question a day for settings updates.
         put(&data_directory, start, "planner", &numbers(1, 24), "", &[]).unwrap();
-        protect(&data_directory, start, ProtectionChoice::Permanent).unwrap();
+        protect(&data_directory, start, test_protection()).unwrap();
 
         // Asking more often is stricter: in force now.
         let mut stricter = numbers(2, 24);

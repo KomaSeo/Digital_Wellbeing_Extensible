@@ -434,7 +434,12 @@ fn end_to_end(real_key: Option<String>) {
     // 5. Protected settings: with the questions two seconds apart instead of two days
     // (DW_SETTINGS_CONFIRM_INTERVAL_SECONDS), an edit takes effect after three "yes"
     // answers, and one "no" rejects another.
-    call_value(session, "settings_protect", json!({})).unwrap();
+    call_value(
+        session,
+        "settings_protect",
+        json!({ "mode": { "kind": "password", "password": "e2e strict mode" } }),
+    )
+    .unwrap();
     let schedule = |life_rules: &str| {
         let outcome = call_value(
             session,

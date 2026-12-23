@@ -706,7 +706,9 @@ mod tests {
         machine::settings::protect(
             &folder,
             Utc::now(),
-            machine::settings::ProtectionChoice::Permanent,
+            machine::settings::ProtectionChoice::Password {
+                password: "self update test".into(),
+            },
         )
         .unwrap();
         assert!(closes_apps_while_installing(&folder));

@@ -52,7 +52,7 @@ fn main() -> anyhow::Result<()> {
         Some("agent") => agent::run(),
         // Run with administrator rights (the Focus app asks Windows for them): turn off a
         // protection that only an administrator may turn off.
-        Some("settings-unlock") => settings_unlock(),
+        Some("settings-unlock") => settings_unlock(&arguments[1..]),
         // Also with administrator rights: open the ways into safe mode again (the Focus app's
         // "안전 모드 켜기"; shutting them needs no approval, the agent does it).
         Some("safe-mode-open") => safe_mode_open(&arguments[1..]),
@@ -107,22 +107,39 @@ fn main() -> anyhow::Result<()> {
     }
 }
 
-/// `settings-unlock`: only an administrator can read the data folder, so reading it is the
-/// check that this runs with administrator rights.
-fn settings_unlock() -> anyhow::Result<()> {
+/// `settings-unlock [--pause <minutes>]`: turn an administrator protection off, or with
+/// `--pause` pause it for that many minutes (it turns on again by itself). Only an
+/// administrator can read the data folder, so reading it is the check that this runs with
+/// administrator rights.
+fn settings_unlock(arguments: &[String]) -> anyhow::Result<()> {
     let data_directory = machine::data_dir();
     if std::fs::read_dir(&data_directory).is_err() {
         anyhow::bail!("관리자 권한으로 실행해야 합니다");
     }
-    machine::settings::unprotect(
-        &data_directory,
-        chrono::Utc::now(),
-        machine::settings::Unlock::Administrator {
-            device: machine::settings::this_device_id(&data_directory),
-        },
-    )
-    .map_err(anyhow::Error::msg)?;
-    println!("엄격 모드를 껐습니다. 걸린 차단도 모두 풀립니다.");
+    let unlock = machine::settings::Unlock::Administrator {
+        device: machine::settings::this_device_id(&data_directory),
+    };
+    let pause_minutes = arguments
+        .iter()
+        .position(|argument| argument == "--pause")
+        .and_then(|index| arguments.get(index + 1))
+        .map(|minutes| minutes.parse::<i64>())
+        .transpose()
+        .map_err(|error| anyhow::anyhow!("--pause: {error}"))?;
+    match pause_minutes {
+        Some(minutes) => {
+            machine::settings::pause(&data_directory, chrono::Utc::now(), unlock, minutes)
+                .map_err(anyhow::Error::msg)?;
+            println!(
+                "엄격 모드를 {minutes}분 동안 일시 정지했습니다. 그 뒤에 저절로 다시 켜집니다."
+            );
+        }
+        None => {
+            machine::settings::unprotect(&data_directory, chrono::Utc::now(), unlock)
+                .map_err(anyhow::Error::msg)?;
+            println!("엄격 모드를 껐습니다. 걸린 차단도 모두 풀립니다.");
+        }
+    }
     Ok(())
 }
 
