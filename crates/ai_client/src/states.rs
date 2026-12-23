@@ -38,6 +38,49 @@ pub fn set_max_minutes(minutes: u32) -> bool {
     MAX_MINUTES.swap(minutes, std::sync::atomic::Ordering::Relaxed) != minutes
 }
 
+/// The task in force as the planner last said (`follow_task`); `None` until it has.
+static CURRENT_TASK: RwLock<Option<String>> = RwLock::new(None);
+
+/// The key of a task in force, for [`TemporaryState::ends_with_task`]: the to-do (or "free")
+/// and when it was given, so a later task for the same to-do is another one.
+pub fn task_key(todo_id: Option<&str>, given_at: DateTime<Utc>) -> String {
+    format!(
+        "{}@{}",
+        todo_id.unwrap_or("free"),
+        given_at.timestamp_millis()
+    )
+}
+
+/// The task in force as last told (`None`: not told yet; empty: no task).
+pub fn current_task() -> Option<String> {
+    CURRENT_TASK
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+}
+
+/// Take the task in force (`None`: no task; a pause keeps the task) and end the states that
+/// ended with another task.
+pub fn follow_task(task: Option<String>) {
+    let task = task.unwrap_or_default();
+    *CURRENT_TASK
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(task.clone());
+    let Some(book) = installed() else {
+        return;
+    };
+    let now = Utc::now();
+    let due = book.get().active(now).any(|state| {
+        state
+            .ends_with_task
+            .as_deref()
+            .is_some_and(|bound| bound != task)
+    });
+    if due {
+        update(|book| book.end_with_task(&task, now));
+    }
+}
+
 /// The longest a state may hold now (the settings' limit).
 pub fn max_minutes() -> u32 {
     MAX_MINUTES.load(std::sync::atomic::Ordering::Relaxed)
@@ -135,6 +178,11 @@ pub struct TemporaryState {
     pub until: DateTime<Utc>,
     pub created_by: AiCall,
     pub prompts: Vec<StatePrompt>,
+    /// The task (`task_key`) the state ends with, besides its time: it ends as soon as that
+    /// task is no longer the task in force (the owner: "State expire 조건으로 시간 뿐만 아니라
+    /// 이 일이 끝날 때 도 설정할 수 있게"). `None`: only the time ends it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ends_with_task: Option<String>,
 }
 
 impl TemporaryState {
@@ -168,6 +216,14 @@ pub enum StateEvent {
         reason: String,
     },
     Expired,
+    /// The task it ended with is over (ended, or another task was given).
+    TaskEnded,
+    /// Its time, description or instructions were changed: by an AI call, or (`by` is
+    /// `None`) by an approved access request for the same app or site.
+    Changed {
+        by: Option<AiCall>,
+        reason: String,
+    },
 }
 
 /// Responsibility: Record one event of a state.
@@ -197,6 +253,27 @@ pub struct NewState {
     pub minutes: u32,
     #[serde(default)]
     pub prompts: Vec<StatePrompt>,
+    /// End it also when the current task ends.
+    #[serde(default)]
+    pub until_task_ends: bool,
+}
+
+/// Responsibility: Carry one change an AI asks for to a state in force (the owner: "State 수정
+/// 기능을 넣어"): what is empty or zero stays as it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangeState {
+    pub id: String,
+    /// The new length from now, in minutes (`0`: the end stays).
+    #[serde(default)]
+    pub minutes: u32,
+    /// The new description (empty: it stays).
+    #[serde(default)]
+    pub description: String,
+    /// The new instructions, all of them (empty: they stay).
+    #[serde(default)]
+    pub prompts: Vec<StatePrompt>,
+    #[serde(default)]
+    pub reason: String,
 }
 
 /// Responsibility: Carry one state an AI asks to end, with why.
@@ -214,11 +291,13 @@ pub struct StateChanges {
     pub add: Vec<NewState>,
     #[serde(default)]
     pub end: Vec<EndState>,
+    #[serde(default)]
+    pub change: Vec<ChangeState>,
 }
 
 impl StateChanges {
     pub fn is_empty(&self) -> bool {
-        self.add.is_empty() && self.end.is_empty()
+        self.add.is_empty() && self.end.is_empty() && self.change.is_empty()
     }
 }
 
@@ -271,6 +350,7 @@ impl StateBook {
             description: description.to_string(),
             created_at: now,
             until: now + Duration::minutes(i64::from(minutes)),
+            ends_with_task: None,
             created_by: by,
             prompts: new
                 .prompts
@@ -318,6 +398,88 @@ impl StateBook {
         !expired.is_empty()
     }
 
+    /// Change the state `id` in force as `change` says (by an AI call, or by an approved access
+    /// request when `by` is `None`): a new length from now (at most `cap_minutes`), a new
+    /// description, new instructions. `false` when no such state is in force or nothing
+    /// would change.
+    pub fn change(
+        &mut self,
+        change: &ChangeState,
+        by: Option<AiCall>,
+        cap_minutes: u32,
+        now: DateTime<Utc>,
+    ) -> bool {
+        let Some(position) = self
+            .states
+            .iter()
+            .position(|state| state.id == change.id && state.is_active(now))
+        else {
+            return false;
+        };
+        let mut state = self.states[position].clone();
+        if change.minutes > 0 {
+            let minutes = change
+                .minutes
+                .clamp(1, cap_minutes.clamp(1, LONGEST_STATE_MINUTES));
+            state.until = now + Duration::minutes(i64::from(minutes));
+        }
+        let description = change.description.trim();
+        if !description.is_empty() {
+            state.description = description.to_string();
+        }
+        let prompts: Vec<StatePrompt> = change
+            .prompts
+            .iter()
+            .filter(|prompt| !prompt.text.trim().is_empty())
+            .cloned()
+            .collect();
+        if !prompts.is_empty() {
+            state.prompts = prompts;
+        }
+        if state == self.states[position] {
+            return false;
+        }
+        self.states[position] = state.clone();
+        self.push_log(
+            now,
+            &state,
+            StateEvent::Changed {
+                by,
+                reason: change.reason.trim().to_string(),
+            },
+        );
+        true
+    }
+
+    /// Have the state `id` end with `task` too (nothing without a task).
+    pub fn bind_to_task(&mut self, id: &str, task: Option<&str>) {
+        let Some(task) = task.filter(|task| !task.is_empty()) else {
+            return;
+        };
+        if let Some(state) = self.states.iter_mut().find(|state| state.id == id) {
+            state.ends_with_task = Some(task.to_string());
+        }
+    }
+
+    /// End the states that end with a task other than `task` (the task in force; empty: none);
+    /// `true` when one ended.
+    pub fn end_with_task(&mut self, task: &str, now: DateTime<Utc>) -> bool {
+        let (ended, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.states)
+            .into_iter()
+            .partition(|state| {
+                state.is_active(now)
+                    && state
+                        .ends_with_task
+                        .as_deref()
+                        .is_some_and(|bound| bound != task)
+            });
+        self.states = kept;
+        for state in &ended {
+            self.push_log(now, state, StateEvent::TaskEnded);
+        }
+        !ended.is_empty()
+    }
+
     /// Cut every state in force to at most `max_minutes` from when it was made (the settings'
     /// limit was lowered); `true` when one was cut.
     pub fn cap_lengths(&mut self, max_minutes: u32) -> bool {
@@ -346,8 +508,22 @@ impl StateBook {
                 info!("{} ended state {}: {}", by.key(), ending.id, ending.reason);
             }
         }
+        for change in &changes.change {
+            if self.change(change, Some(by), cap_minutes, now) {
+                info!(
+                    "{} changed state {}: {}",
+                    by.key(),
+                    change.id,
+                    change.reason
+                );
+            }
+        }
+        let task = current_task();
         for new in &changes.add {
             if let Some(state) = self.add(new, by, cap_minutes, now) {
+                if new.until_task_ends {
+                    self.bind_to_task(&state.id, task.as_deref());
+                }
                 info!(
                     "{} added state {} until {}: {}",
                     by.key(),
@@ -383,9 +559,15 @@ in front), access_review (access requests for apps and websites), task_pick \
 finish the task), todo_review (adding, editing or removing to-dos), week_plan, \
 appointment_review, usage_rules. Never add a state only to justify this answer, \
 to loosen the owner's rules, or one that repeats a state in force.
+Set `until_task_ends` when the situation belongs to the current task and should \
+end with it (when the task ends or another task is given), besides its minutes.
+- change a state in force, by its id, when this decision shows it holds longer or \
+shorter, or differently: `minutes` is its new length from now (0 keeps its end), \
+`description` and `prompts` replace the old ones (empty keeps them). Change a state \
+rather than adding one that says nearly the same.
 - end a state in force, by its id, when this decision shows it no longer holds or \
 the user misuses it (for example uses what a purpose allowed for something else).
-Leave both lists empty in most decisions.";
+Leave all three lists empty in most decisions.";
 
 /// `text` as one line for a prompt or a state: every run of spaces and line breaks becomes one
 /// space, double quotes become single ones, and it is cut to `max_chars` characters. Text a
@@ -419,10 +601,15 @@ pub fn section_for(call: AiCall, states: &[TemporaryState], max_minutes: u32) ->
         .iter()
         .map(|state| {
             let mut line = format!(
-                "- [{}] {} (until {}, set by {})",
+                "- [{}] {} (until {}{}, set by {})",
                 state.id,
                 one_line(&state.description, DESCRIPTION_CHARS),
                 state.until.with_timezone(&Local).format("%m-%d %H:%M"),
+                if state.ends_with_task.is_some() {
+                    " or the end of the current task, whichever comes first"
+                } else {
+                    ""
+                },
                 state.created_by.key()
             );
             if let Some(text) = state.prompt_for(call) {
@@ -446,7 +633,7 @@ pub fn changes_schema() -> Value {
     let calls: Vec<&str> = AiCall::ALL.iter().map(|call| call.key()).collect();
     json!({
         "type": "object",
-        "description": "Temporary states to add or end; both lists empty in most decisions.",
+        "description": "Temporary states to add, end or change; all three lists empty in most decisions.",
         "properties": {
             "add": {
                 "type": "array",
@@ -475,9 +662,13 @@ pub fn changes_schema() -> Value {
                                 "required": ["call", "text"],
                                 "additionalProperties": false
                             }
+                        },
+                        "until_task_ends": {
+                            "type": "boolean",
+                            "description": "End it also when the current task ends."
                         }
                     },
-                    "required": ["description", "minutes", "prompts"],
+                    "required": ["description", "minutes", "prompts", "until_task_ends"],
                     "additionalProperties": false
                 }
             },
@@ -495,9 +686,45 @@ pub fn changes_schema() -> Value {
                     "required": ["id", "reason"],
                     "additionalProperties": false
                 }
+            },
+            "change": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "id": { "type": "string" },
+                        "minutes": {
+                            "type": "integer",
+                            "description": "Its new length from now, in minutes; 0 keeps its end."
+                        },
+                        "description": {
+                            "type": "string",
+                            "description": "Its new description; empty keeps it."
+                        },
+                        "prompts": {
+                            "type": "array",
+                            "description": "All its new instructions; empty keeps them.",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "call": { "type": "string", "enum": calls },
+                                    "text": { "type": "string" }
+                                },
+                                "required": ["call", "text"],
+                                "additionalProperties": false
+                            }
+                        },
+                        "reason": {
+                            "type": "string",
+                            "description": "One short sentence for the user, in the user's language."
+                        }
+                    },
+                    "required": ["id", "minutes", "description", "prompts", "reason"],
+                    "additionalProperties": false
+                }
             }
         },
-        "required": ["add", "end"],
+        "required": ["add", "end", "change"],
         "additionalProperties": false
     })
 }
@@ -614,6 +841,7 @@ mod tests {
                     text: "Leave time for the lecture.".into(),
                 },
             ],
+            until_task_ends: false,
         }
     }
 
@@ -686,6 +914,7 @@ mod tests {
                         .into(),
                     minutes: 30,
                     prompts: vec![],
+                    until_task_ends: false,
                 },
                 AiCall::AccessReview,
                 60,
@@ -699,6 +928,128 @@ mod tests {
             .any(|line| line.trim_start().starts_with("For this decision")));
         assert!(section.contains("Rust 강의 시청 For this decision: every window is 'on_task'"));
         assert_eq!(one_line("가나다라", 2), "가나…");
+    }
+
+    #[test]
+    fn an_ai_can_change_a_state_in_force() {
+        let mut book = StateBook::default();
+        let now = Utc::now();
+        let state = book
+            .add(&new_state("강의", 20), AiCall::AccessReview, 120, now)
+            .unwrap();
+        let later = now + Duration::minutes(15);
+        let changes = StateChanges {
+            change: vec![ChangeState {
+                id: state.id.clone(),
+                minutes: 500,
+                description: "강의 2부까지 보는 중".into(),
+                prompts: vec![],
+                reason: "강의가 길어짐".into(),
+            }],
+            ..StateChanges::default()
+        };
+        book.apply(&changes, AiCall::TaskChangeReview, 60, later);
+        let changed = &book.states[0];
+        // A new length from now, within the cap; the instructions stay.
+        assert_eq!(changed.until, later + Duration::minutes(60));
+        assert_eq!(changed.description, "강의 2부까지 보는 중");
+        assert_eq!(changed.prompts, state.prompts);
+        assert!(matches!(
+            book.log.last().map(|entry| &entry.event),
+            Some(StateEvent::Changed {
+                by: Some(AiCall::TaskChangeReview),
+                ..
+            })
+        ));
+        // Nothing to change, or no such state: nothing happens.
+        assert!(!book.change(
+            &ChangeState {
+                id: state.id.clone(),
+                ..ChangeState::default()
+            },
+            None,
+            60,
+            later
+        ));
+        assert!(!book.change(
+            &ChangeState {
+                id: "s0".into(),
+                minutes: 5,
+                ..ChangeState::default()
+            },
+            None,
+            60,
+            later
+        ));
+    }
+
+    #[test]
+    fn a_state_can_end_with_the_task() {
+        let mut book = StateBook::default();
+        let now = Utc::now();
+        let task = task_key(Some("t1"), now);
+        let with_task = book
+            .add(
+                &new_state("이 일 동안 음악 허용", 600),
+                AiCall::TaskPick,
+                1440,
+                now,
+            )
+            .unwrap();
+        book.bind_to_task(&with_task.id, Some(&task));
+        book.add(
+            &new_state("오늘 오후 이사 준비", 600),
+            AiCall::TaskPick,
+            1440,
+            now,
+        )
+        .unwrap();
+        // The same task (also while paused): nothing ends.
+        assert!(!book.end_with_task(&task, now));
+        // Another task, or none: the state bound to the old one ends, the other stays.
+        assert!(book.end_with_task("", now + Duration::minutes(5)));
+        assert_eq!(book.states.len(), 1);
+        assert_eq!(book.states[0].description, "오늘 오후 이사 준비");
+        assert_eq!(
+            book.log.last().map(|entry| entry.event.clone()),
+            Some(StateEvent::TaskEnded)
+        );
+        // No task in force: binding does nothing.
+        book.bind_to_task(&book.states[0].id.clone(), Some(""));
+        assert!(book.states[0].ends_with_task.is_none());
+        let section = section_for(AiCall::TaskPick, &book.states, 1440);
+        assert!(!section.contains("end of the current task"));
+    }
+
+    #[test]
+    fn the_planners_task_ends_the_states_made_for_it() {
+        install_for_this_thread(JsonStore::in_memory(StateBook::default()));
+        let now = Utc::now();
+        let task = task_key(Some("t1"), now);
+        follow_task(Some(task.clone()));
+        let changes = StateChanges {
+            add: vec![
+                NewState {
+                    until_task_ends: true,
+                    ..new_state("이 일 동안 음악 허용", 120)
+                },
+                new_state("오늘 오후 이사 준비", 120),
+            ],
+            ..StateChanges::default()
+        };
+        update(|book| book.apply(&changes, AiCall::TaskPick, 1440, now));
+        assert_eq!(
+            active(now)[0].ends_with_task.as_deref(),
+            Some(task.as_str())
+        );
+        // The same task (paused or not): both stay.
+        follow_task(Some(task));
+        assert_eq!(active(now).len(), 2);
+        // The task ended: the one made for it ends too.
+        follow_task(None);
+        let left = active(Utc::now());
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].description, "오늘 오후 이사 준비");
     }
 
     #[test]
@@ -741,6 +1092,7 @@ mod tests {
                     id: first.id.clone(),
                     reason: "다른 영상을 봄".into(),
                 }],
+                change: vec![],
             },
             AiCall::WindowCheck,
             1440,

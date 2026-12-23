@@ -500,13 +500,30 @@ impl FocusApp {
                     self.send("end_state", json!({ "id": state.id }));
                 }
                 ui.label(format!(
-                    "{} ({}까지, {}가 정함)",
+                    "{} ({}, {}가 정함)",
                     state.description,
-                    state.until.with_timezone(&Local).format("%H:%M"),
+                    state_end_text(state),
                     state.created_by.label()
                 ));
             });
         }
+    }
+}
+
+/// When a temporary state ends, for the user: "15:30까지" (today), "12월 24일 15:30까지"
+/// (another day; a state may last up to a week), and "또는 이 일이 끝날 때까지" when it also ends
+/// with the task.
+pub(crate) fn state_end_text(state: &ai_client::states::TemporaryState) -> String {
+    let until = state.until.with_timezone(&Local);
+    let time = if until.date_naive() == Local::now().date_naive() {
+        until.format("%H:%M까지").to_string()
+    } else {
+        until.format("%-m월 %-d일 %H:%M까지").to_string()
+    };
+    if state.ends_with_task.is_some() {
+        format!("{time} 또는 이 일이 끝날 때까지")
+    } else {
+        time
     }
 }
 

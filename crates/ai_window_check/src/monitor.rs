@@ -18,7 +18,7 @@ use chrono::{DateTime, Duration as ChronoDuration, Local, Utc};
 use enforcer::{is_never_terminate, normalize_process_name};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
@@ -250,8 +250,12 @@ pub struct MonitorState {
     /// The block made last (cleared when the task changes).
     pub last_block: Option<NewBlock>,
     /// [`states::version`] when the verdicts were made: a state added, ended or expired makes
-    /// every window be judged again under it.
-    states_version: u64,
+    /// every window be judged again under it. `None` until the first check.
+    states_version: Option<u64>,
+    /// Blocked tabs (block keys) to judge once more before they are closed again, because the
+    /// temporary states changed since they were blocked: a state may now allow them (the
+    /// same purpose on another site). Filled by [`Self::follow_states`].
+    rejudge_blocked_tabs: HashSet<String>,
 }
 
 impl MonitorState {
@@ -276,13 +280,24 @@ impl MonitorState {
     /// Forget every verdict and strike when the temporary states in force changed (`version`):
     /// the windows are judged again under the new states. `true` when they changed.
     pub fn follow_states(&mut self, version: u64) -> bool {
-        if self.states_version == version {
+        if self.states_version == Some(version) {
             return false;
         }
-        self.states_version = version;
+        let first = self.states_version.is_none();
+        self.states_version = Some(version);
         self.last_verdicts.clear();
         self.strikes.clear();
+        // Not at the first check (an agent that just started has nothing new to apply).
+        if !first {
+            self.rejudge_blocked_tabs = self.blocked_tabs.keys().cloned().collect();
+        }
         true
+    }
+
+    /// Is the window's tab blocked but to be judged once more ([`Self::rejudge_blocked_tabs`])?
+    pub fn rejudging(&self, config: &AiFocusConfig, foreground: &Foreground) -> bool {
+        self.blocked_tab_key(config, foreground)
+            .is_some_and(|key| self.rejudge_blocked_tabs.contains(&key))
     }
 
     /// Lift the blocks made for the task before (they are not kept for it) and take up those
@@ -575,17 +590,26 @@ impl MonitorState {
 
     /// Is this browser tab blocked?
     pub fn tab_blocked(&self, config: &AiFocusConfig, foreground: &Foreground) -> bool {
+        self.blocked_tab_key(config, foreground).is_some()
+    }
+
+    /// The key of the block the window's tab falls under, if any.
+    fn blocked_tab_key(&self, config: &AiFocusConfig, foreground: &Foreground) -> Option<String> {
         if config.is_browser(&foreground.process_name) && !youtube::is_youtube(&foreground.title) {
             if let Some(query) = search::query_of(&foreground.title) {
                 let prefix = search::key_prefix(&foreground.process_name);
-                return self.blocked_tabs.keys().any(|key| {
-                    key.strip_prefix(&prefix)
-                        .is_some_and(|pattern| search::blocks(pattern, &query))
-                });
+                return self
+                    .blocked_tabs
+                    .keys()
+                    .find(|key| {
+                        key.strip_prefix(&prefix)
+                            .is_some_and(|pattern| search::blocks(pattern, &query))
+                    })
+                    .cloned();
             }
         }
-        self.blocked_tabs
-            .contains_key(&self.target_key(config, foreground))
+        let key = self.target_key(config, foreground);
+        self.blocked_tabs.contains_key(&key).then_some(key)
     }
 
     /// Blocked process names with their reasons.
@@ -612,8 +636,20 @@ impl MonitorState {
 
         let mut action = Action::None;
         let mut action_label = String::new();
-        if is_browser && self.tab_blocked(config, foreground) {
-            // Only now known to be a blocked channel (its first screenshot).
+        let blocked_key = is_browser
+            .then(|| self.blocked_tab_key(config, foreground))
+            .flatten();
+        let rejudged = blocked_key
+            .as_ref()
+            .is_some_and(|key| self.rejudge_blocked_tabs.remove(key));
+        if let (Some(key), true) = (&blocked_key, rejudged && judgement.verdict.passes()) {
+            // Judged once more after the temporary states changed, and a state now allows it
+            // (the same purpose on another site): the block is lifted.
+            self.blocked_tabs.remove(key);
+            action_label = "block lifted (temporary state)".into();
+        } else if blocked_key.is_some() {
+            // Only now known to be a blocked channel (its first screenshot), or judged once
+            // more and still off task.
             action = Action::CloseTab;
             action_label = "tab closed (already blocked)".into();
         } else if is_browser {
@@ -1023,6 +1059,7 @@ impl FocusMonitor {
             if !exempt
                 && config.is_browser(&foreground.process_name)
                 && state.tab_blocked(&config, &foreground)
+                && !state.rejudging(&config, &foreground)
             {
                 drop(state);
                 if self.close_tab_if_unchanged(&foreground) {
@@ -1285,9 +1322,39 @@ impl FocusMonitor {
         // The purpose becomes a temporary state for the minutes granted: every window check
         // reads it, so the purpose is allowed on any app or site (the owner: "허용을 State로
         // 대체").
+        // Asked again for the same app or site and purpose while its state holds: that state
+        // is changed (longer, the new wording) instead of a second one (the owner: "State 수정
+        // 기능을 넣어").
+        let in_force: Vec<states::TemporaryState> = states::active(now);
+        let earlier = recent.iter().find_map(|earlier_entry| {
+            let same = earlier_entry.target == target && earlier_entry.purpose.trim() == purpose;
+            in_force
+                .iter()
+                .find(|state| same && state.id == earlier_entry.state_id)
+                .cloned()
+        });
         let state = length.and_then(|minutes| {
             let new = purpose_state(&target, purpose, &decision, minutes);
-            states::update(|book| book.add(&new, AiCall::AccessReview, minutes, now)).flatten()
+            match &earlier {
+                Some(existing) => {
+                    let left = (existing.until - now).num_minutes().max(0);
+                    let change = states::ChangeState {
+                        id: existing.id.clone(),
+                        minutes: minutes.max(u32::try_from(left).unwrap_or(minutes)),
+                        description: new.description,
+                        prompts: new.prompts,
+                        reason: "같은 목적의 접근 요청이 다시 승인되었습니다.".to_string(),
+                    };
+                    // Never shorter than what was left.
+                    let cap = change.minutes.max(1);
+                    states::update(|book| {
+                        book.change(&change, None, cap, now);
+                    })
+                    .map(|()| existing.clone())
+                }
+                None => states::update(|book| book.add(&new, AiCall::AccessReview, minutes, now))
+                    .flatten(),
+            }
         });
         let entry = GrantLogEntry {
             at: now,
@@ -2344,6 +2411,124 @@ mod tests {
     }
 
     #[test]
+    fn asking_again_for_the_same_purpose_extends_its_state() {
+        let fixture = harness(
+            Verdict::OnTask,
+            foreground("code.exe", "main.rs"),
+            session("thesis"),
+        );
+        let (fixture, _) = with_reviewer(fixture, true, 0);
+        let start_time = Utc::now();
+        let first = fixture
+            .monitor
+            .request_access(
+                start_time,
+                site("youtube"),
+                minutes(20),
+                "Rust async 강의 시청",
+            )
+            .unwrap();
+        let later = start_time + ChronoDuration::minutes(15);
+        let second = fixture
+            .monitor
+            .request_access(later, site("youtube"), minutes(30), "Rust async 강의 시청")
+            .unwrap();
+        let in_force = ai_client::states::active(later);
+        assert_eq!(in_force.len(), 1, "one state, extended");
+        assert_eq!(second.state_id, first.state_id);
+        assert_eq!(in_force[0].until, later + ChronoDuration::minutes(30));
+        // Another purpose for the same site is a state of its own.
+        fixture
+            .monitor
+            .request_access(
+                later,
+                site("youtube"),
+                minutes(10),
+                "팀 워크숍 공지 영상 확인",
+            )
+            .unwrap();
+        assert_eq!(ai_client::states::active(later).len(), 2);
+    }
+
+    #[test]
+    fn a_tab_blocked_before_a_new_state_is_judged_once_more() {
+        // The owner: "5 번은 너가 제안한대로" (judge blocked windows once again when the
+        // temporary states change).
+        let mut config = session("thesis");
+        config.strikes_to_block = 1;
+        let fixture = harness(
+            Verdict::OffTask,
+            foreground("chrome.exe", "Rust async - Inflearn"),
+            config,
+        );
+        let start_time = Utc::now();
+        fixture.monitor.step(start_time);
+        assert_eq!(fixture.monitor.state().blocked_tabs.len(), 1);
+        assert_eq!(fixture.tabs_closed.load(Ordering::SeqCst), 1);
+        // Without a state change, a blocked tab is closed again without asking the AI.
+        let calls_before = fixture.calls.load(Ordering::SeqCst);
+        fixture
+            .monitor
+            .step(start_time + ChronoDuration::seconds(3));
+        assert_eq!(fixture.tabs_closed.load(Ordering::SeqCst), 2);
+        assert_eq!(fixture.calls.load(Ordering::SeqCst), calls_before);
+        // YouTube is approved for the lecture: the Inflearn tab is judged once more, found on
+        // task under the new state, and its block is lifted.
+        let (fixture, _) = with_reviewer(fixture, true, 0);
+        fixture
+            .monitor
+            .request_access(
+                start_time + ChronoDuration::seconds(4),
+                site("youtube"),
+                minutes(30),
+                "Rust async 강의 시청",
+            )
+            .unwrap();
+        *fixture.verdict.lock() = Verdict::OnTask;
+        fixture
+            .monitor
+            .step(start_time + ChronoDuration::seconds(6));
+        assert_eq!(fixture.calls.load(Ordering::SeqCst), calls_before + 1);
+        assert_eq!(fixture.tabs_closed.load(Ordering::SeqCst), 2);
+        assert!(fixture.monitor.state().blocked_tabs.is_empty());
+    }
+
+    #[test]
+    fn a_tab_still_off_task_after_a_state_change_is_closed_again() {
+        let mut config = session("thesis");
+        config.strikes_to_block = 1;
+        let fixture = harness(
+            Verdict::OffTask,
+            foreground("chrome.exe", "Funny cats - Inflearn"),
+            config,
+        );
+        let start_time = Utc::now();
+        fixture.monitor.step(start_time);
+        let (fixture, _) = with_reviewer(fixture, true, 0);
+        fixture
+            .monitor
+            .request_access(
+                start_time,
+                site("youtube"),
+                minutes(30),
+                "Rust async 강의 시청",
+            )
+            .unwrap();
+        fixture
+            .monitor
+            .step(start_time + ChronoDuration::seconds(3));
+        assert_eq!(fixture.tabs_closed.load(Ordering::SeqCst), 2);
+        assert_eq!(fixture.monitor.state().blocked_tabs.len(), 1);
+        // Judged once only: the next time it is closed without asking.
+        let calls = fixture.calls.load(Ordering::SeqCst);
+        fixture
+            .monitor
+            .step(start_time + ChronoDuration::seconds(6));
+        assert_eq!(fixture.calls.load(Ordering::SeqCst), calls);
+        assert_eq!(fixture.tabs_closed.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
     fn a_change_of_states_has_every_window_judged_again() {
         let fixture = harness(
             Verdict::OnTask,
@@ -2364,6 +2549,7 @@ mod tests {
                     description: "오늘 오후는 이사 준비".into(),
                     minutes: 120,
                     prompts: vec![],
+                    until_task_ends: false,
                 },
                 AiCall::TaskChangeReview,
                 ai_client::states::DEFAULT_MAX_STATE_MINUTES,
@@ -2729,6 +2915,7 @@ mod tests {
                     description: "\"youtube\" 사이트 허용(목적: Rust 강의)".into(),
                     minutes: 60,
                     prompts: vec![],
+                    until_task_ends: false,
                 },
                 AiCall::AccessReview,
                 60,
@@ -2744,6 +2931,7 @@ mod tests {
                 id: allowance.id.clone(),
                 reason: "강의가 아닌 영상".into(),
             }],
+            change: vec![],
         };
         let shared = Arc::new(ModelJudges {
             verdicts: Mutex::new(HashMap::from([

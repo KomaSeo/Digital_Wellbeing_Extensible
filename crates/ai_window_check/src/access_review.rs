@@ -271,6 +271,7 @@ pub fn purpose_state(
                 ),
             },
         ],
+        until_task_ends: false,
     }
 }
 

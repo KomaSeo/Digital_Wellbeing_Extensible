@@ -2124,9 +2124,9 @@ impl SettingsTab {
                     let ended = drafts.ai_focus.ended_states.contains(&state.id);
                     ui.horizontal_wrapped(|ui| {
                         ui.label(format!(
-                            "{user}: {} ({}까지, {}가 정함)",
+                            "{user}: {} ({}, {}가 정함)",
                             state.description,
-                            local(state.until),
+                            crate::state_end_text(state),
                             state.created_by.label()
                         ));
                         if ended {

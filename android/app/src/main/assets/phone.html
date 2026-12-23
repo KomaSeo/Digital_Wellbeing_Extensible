@@ -548,6 +548,16 @@ const AI_CALL_LABELS = {
 
 // The temporary states in force (the PC's `states_ui`): each with who made it, until when, and
 // ending it now; and a state an AI ended in the last half hour.
+// When a state ends (the PC's `state_end_text`): the time today, the date and time on another
+// day (a state may last up to a week), and "또는 이 일이 끝날 때까지" when it ends with the task.
+function stateEndText(state) {
+  const until = new Date(state.until);
+  const today = new Date();
+  const sameDay = until.toDateString() === today.toDateString();
+  const time = (sameDay ? "" : (until.getMonth() + 1) + "월 " + until.getDate() + "일 ") + clock(state.until) + "까지";
+  return state.ends_with_task ? time + " 또는 이 일이 끝날 때까지" : time;
+}
+
 function renderStates() {
   const now = Date.now();
   const ended = (status.state_log || []).find((entry) => entry.event.kind === "ended" && entry.event.by && now - new Date(entry.at).getTime() < 30 * 60000);
@@ -562,7 +572,7 @@ function renderStates() {
   for (const state of states) {
     main.append(el("div", { class: "card", style: "padding: 10px 12px; margin-bottom: 8px" }, [
       el("div", { text: state.description }),
-      el("div", { class: "weak", text: clock(state.until) + "까지 · " + (AI_CALL_LABELS[state.created_by] || state.created_by) + "가 정함" }),
+      el("div", { class: "weak", text: stateEndText(state) + " · " + (AI_CALL_LABELS[state.created_by] || state.created_by) + "가 정함" }),
       el("div", { class: "buttons" }, el("button", { text: "끝내기", disabled: !idle(), onclick: () => act("end_state", { id: state.id }, "끝내는 중…") })),
     ]));
   }

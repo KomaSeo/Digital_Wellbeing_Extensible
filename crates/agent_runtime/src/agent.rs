@@ -105,6 +105,7 @@ pub fn start(setup: AgentSetup) -> anyhow::Result<RunningAgent> {
     let state_book = JsonStore::<StateBook>::open(machine::states_path_for(&profile), true)?;
     temporary_states::install(state_book.clone());
     follow_state_limit(&ai_store);
+    follow_ended_states(&ai_store);
     states_from_old_grants(&access_log, &state_book, chrono::Utc::now());
     let blocks = JsonStore::<SavedBlocks>::open(machine::blocks_path_for(&profile), true)?;
     // Every Claude call of this agent (focus checks, planner, access reviews) is counted;
@@ -222,6 +223,11 @@ fn planner_loop(planner: Arc<TaskPlanner>) {
         if let Err(error) = planner.resume(chrono::Utc::now()) {
             warn!("planner: {error}");
         }
+        // The temporary states that end with a task end when it does (a pause keeps it).
+        let task = planner.status().assignment.map(|assignment| {
+            temporary_states::task_key(assignment.todo_id.as_deref(), assignment.at)
+        });
+        temporary_states::follow_task(task);
         thread::sleep(PLANNER_CHECK_INTERVAL);
     }
 }
@@ -298,6 +304,23 @@ fn connection_probe_loop(ai_store: AiFocusStore) {
 
 /// Hand the settings' limit on how long a temporary state may hold to the states module, and
 /// cut the states in force to it when it was lowered.
+/// End the temporary states ended in the Settings tab (`ended_states`), also while no task
+/// runs (the window check ends them too, but only during a task).
+fn follow_ended_states(ai_store: &AiFocusStore) {
+    let ended = ai_store.get().ended_states;
+    let now = chrono::Utc::now();
+    let due = temporary_states::active(now)
+        .iter()
+        .any(|state| ended.contains(&state.id));
+    if due {
+        temporary_states::update(|book| {
+            for id in &ended {
+                book.end(id, None, "", now);
+            }
+        });
+    }
+}
+
 fn follow_state_limit(ai_store: &AiFocusStore) {
     if temporary_states::set_max_minutes(ai_store.get().max_state_minutes) {
         let limit = temporary_states::max_minutes();
@@ -448,6 +471,7 @@ fn reload_loop(
                     info!("reloaded {}", ai_focus_path.display());
                     seen.1 = now.1;
                     follow_state_limit(&ai_store);
+                    follow_ended_states(&ai_store);
                 }
                 Err(error) => warn!("reload {}: {error}; retrying", ai_focus_path.display()),
             }
