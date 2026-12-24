@@ -2,7 +2,7 @@
 //! the AI, blocking, the AI checks), ask the user about scheduled updates ("is this update
 //! really right?"), and turn the protection of the settings on.
 //!
-//! The settings are three files in the data folder (`ai_focus.json`, `policy.json`,
+//! The settings are two files in the data folder (`ai_focus.json`,
 //! `planner.json`) that only the agent (SYSTEM) writes. This tab reads them through the agent
 //! (`settings_get`), with the scheduled settings updates already applied so the user goes on
 //! from what they saved, edits typed copies, and saves a changed file whole (`settings_put`).
@@ -19,7 +19,6 @@ use ai_client::states::StateBook;
 use ai_client::usage::{Totals, UsageLog};
 use ai_window_check::{AiFocusConfig, SavedBlocks};
 use chrono::{DateTime, Datelike, Local, Utc};
-use list_based_rule::ListConfig;
 use machine::lockdown::Lockdown;
 use machine::setting_edits::{self, Direction, Edit};
 use machine::settings::{
@@ -200,6 +199,12 @@ const USAGE_RULES: Block = Block {
     paths: &[&["usage_rules"]],
     has_default: false,
 };
+const STRICT_HOURS: Block = Block {
+    id: "strict_hours",
+    file: "planner",
+    paths: &[&["strict_hours"]],
+    has_default: false,
+};
 const CHEAT: Block = Block {
     id: "cheat",
     file: "planner",
@@ -217,18 +222,6 @@ const EXTENSION_INSTRUCTION: Block = Block {
     file: "planner",
     paths: &[&["instructions", "extension_review"]],
     has_default: true,
-};
-const BLACKLIST: Block = Block {
-    id: "blacklist",
-    file: "policy",
-    paths: &[&["blacklist"]],
-    has_default: false,
-};
-const BLOCKED_SITES: Block = Block {
-    id: "blocked_sites",
-    file: "ai_focus",
-    paths: &[&["always_blocked_sites"]],
-    has_default: false,
 };
 const UNBLOCK: Block = Block {
     id: "unblock",
@@ -307,7 +300,7 @@ const TIME_ZONE: Block = Block {
     has_default: false,
 };
 /// Every group; an edit outside them (such as a timestamp) is not the user's.
-const BLOCKS: [&Block; 32] = [
+const BLOCKS: [&Block; 31] = [
     &API_KEY,
     &MODEL,
     &BUDGET,
@@ -327,8 +320,6 @@ const BLOCKS: [&Block; 32] = [
     &TODO_ADD_INSTRUCTION,
     &TODO_EDIT_INSTRUCTION,
     &TODO_REMOVE_INSTRUCTION,
-    &BLACKLIST,
-    &BLOCKED_SITES,
     &UNBLOCK,
     &END_STATES,
     &STATE_LIMIT,
@@ -340,7 +331,32 @@ const BLOCKS: [&Block; 32] = [
     &PROGRAM_UPDATES,
     &CONFIRMATIONS,
     &TIME_ZONE,
+    &STRICT_HOURS,
 ];
+
+/// `"01234 09:00-18:00"` as the user reads it: "평일 09:00~18:00".
+fn strict_span_text(text: &str) -> String {
+    let Some((days, start, end)) = task_planner::parse_strict_span(text) else {
+        return text.to_string();
+    };
+    const NAMES: [&str; 7] = ["월", "화", "수", "목", "금", "토", "일"];
+    let days_text = match days.as_slice() {
+        [0, 1, 2, 3, 4, 5, 6] => "매일".to_string(),
+        [0, 1, 2, 3, 4] => "평일".to_string(),
+        [5, 6] => "주말".to_string(),
+        _ => days
+            .iter()
+            .map(|day| NAMES[usize::from(*day)])
+            .collect::<Vec<_>>()
+            .join("·"),
+    };
+    let next_day = if end <= start { "다음 날 " } else { "" };
+    format!(
+        "{days_text} {}~{next_day}{}",
+        start.format("%H:%M"),
+        end.format("%H:%M")
+    )
+}
 
 /// The user's edits not yet applied, by file name: what the drafts file keeps.
 type PendingEdits = BTreeMap<String, Vec<Edit>>;
@@ -401,6 +417,8 @@ pub struct SettingsTab {
     key_check: Arc<Mutex<String>>,
     /// Text typed into the "add" fields of the lists, by list.
     adding: HashMap<&'static str, String>,
+    /// The weekdays chosen for the next strict hours to add (Monday first).
+    strict_days: [bool; 7],
     /// Settings whose edits take effect at once during a lockdown (the API key).
     fix_now: Vec<Vec<String>>,
     /// The last `system_care_status` answer, and when it was fetched.
@@ -458,27 +476,21 @@ pub(crate) struct CheatNow<'a> {
     pub message: &'a str,
 }
 
-/// Responsibility: Hold the editable copies of the three files and what they were when loaded
+/// Responsibility: Hold the editable copies of the two files and what they were when loaded
 /// (the files in force with the scheduled settings updates applied), in [`EDITABLE`] order.
 struct Drafts {
-    policy: ListConfig,
     ai_focus: AiFocusConfig,
     planner: PlannerConfig,
-    loaded: [Value; 3],
+    loaded: [Value; 2],
 }
 
 impl Drafts {
-    fn as_values(&self) -> [Value; 3] {
-        [
-            to_value(&self.policy),
-            to_value(&self.ai_focus),
-            to_value(&self.planner),
-        ]
+    fn as_values(&self) -> [Value; 2] {
+        [to_value(&self.ai_focus), to_value(&self.planner)]
     }
 
-    fn set_values(&mut self, values: [Value; 3]) {
-        let [policy, ai_focus, planner] = values;
-        self.policy = from_value(&policy);
+    fn set_values(&mut self, values: [Value; 2]) {
+        let [ai_focus, planner] = values;
         self.ai_focus = from_value(&ai_focus);
         self.planner = from_value(&planner);
     }
@@ -516,6 +528,7 @@ impl SettingsTab {
             new_key: String::new(),
             key_check: Arc::new(Mutex::new(String::new())),
             adding: HashMap::new(),
+            strict_days: [true, true, true, true, true, false, false],
             fix_now: Vec::new(),
             care: None,
             care_fetched_at: None,
@@ -611,6 +624,12 @@ impl SettingsTab {
             // 때문에 엄격모드에 넣어줘").
             Section::Protection => {
                 self.protection_ui(ui, protected, protection, scheduled, sync);
+                self.strict_hours_ui(
+                    ui,
+                    &snapshot,
+                    protected,
+                    cheat_now.as_ref().map(|cheat_now| cheat_now.planner),
+                );
                 // Used only in strict mode (the owner: "시스템 > 확인 횟수와 간격도 엄격
                 // 모드에서만 적용 되므로 엄격 모드 탭으로 옮기도록").
                 self.confirmations_ui(ui, &snapshot, protected);
@@ -1810,6 +1829,118 @@ impl SettingsTab {
             .ui(ui, self.session, draft.as_ref(), in_force.as_ref());
     }
 
+    /// The strict hours (the owner: "엄격 모드 적용 옵션으로 시간표를 둘 수 있나? 이 시간부터 이
+    /// 시간까지는 엄격하게 행동"): all day, or only in the hours listed. Outside them the window
+    /// check and the AI's blocks rest; the settings stay protected all day.
+    fn strict_hours_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        snapshot: &SettingsSnapshot,
+        protected: bool,
+        planner: Option<&PlannerStatus>,
+    ) {
+        crate::style::section(ui, "엄격 시간대");
+        ui.label(
+            "엄격 시간대는 AI의 창 검사와 AI가 건 차단이 지키는 시간입니다. 처음에는 하루 종일입니다. \
+             시간대를 정하면, 그 밖의 시간에는 비상 사용처럼 창 검사와 AI가 건 차단이 쉬고, 하던 \
+             일은 일시 정지했다가 다음 엄격 시간대에 다시 시작합니다. 설정은 하루 종일 엄격 모드로 \
+             보호되므로, 엄격 시간대 밖에서도 규칙을 느슨하게 바꾸면 예약됩니다. 엄격 모드에서 시간대를 \
+             늘리는 것은 바로 적용되고, 줄이거나 지우는 것은 예약됩니다.",
+        );
+        if let Some(view) = planner.map(|planner| &planner.strict_hours) {
+            let next = view.next_change.map(crate::timetable::moment_text);
+            ui.label(match (view.limited, view.strict_now, next) {
+                (false, _, _) => "지금은 하루 종일 엄격 시간대입니다.".to_string(),
+                (true, true, Some(next)) => format!("지금은 엄격 시간대입니다. {next}에 끝납니다."),
+                (true, true, None) => "지금은 엄격 시간대입니다.".to_string(),
+                (true, false, Some(next)) => format!(
+                    "지금은 엄격 시간대 밖이라서 창 검사와 AI가 건 차단이 쉽니다. {next}에 다시 \
+                     시작합니다."
+                ),
+                (true, false, None) => {
+                    "지금은 엄격 시간대 밖이라서 창 검사와 AI가 건 차단이 쉽니다. 앞으로 일주일 안에 \
+                     엄격 시간대가 없습니다."
+                        .to_string()
+                }
+            });
+        }
+        if let Some(drafts) = &mut self.drafts {
+            let hours = &mut drafts.planner.strict_hours;
+            ui.radio_value(&mut hours.limited, false, "하루 종일 엄격하게");
+            ui.radio_value(&mut hours.limited, true, "아래 시간대에만 엄격하게");
+            if hours.limited {
+                let mut remove = None;
+                ui.horizontal_wrapped(|ui| {
+                    for (index, time) in hours.times.iter().enumerate() {
+                        if ui
+                            .small_button(format!("{}  x", strict_span_text(time)))
+                            .clicked()
+                        {
+                            remove = Some(index);
+                        }
+                    }
+                    if hours.times.is_empty() {
+                        ui.colored_label(
+                            RED,
+                            "정한 시간대가 없어서, 지금 적용하면 엄격 시간대가 전혀 없습니다.",
+                        );
+                    }
+                });
+                if let Some(index) = remove {
+                    hours.times.remove(index);
+                }
+                ui.horizontal_wrapped(|ui| {
+                    for (index, name) in ["월", "화", "수", "목", "금", "토", "일"]
+                        .iter()
+                        .enumerate()
+                    {
+                        ui.checkbox(&mut self.strict_days[index], *name);
+                    }
+                });
+                let text = self.adding.entry("strict_hours").or_default();
+                let days: String = (0..7)
+                    .filter(|index| self.strict_days[*index])
+                    .map(|index| char::from(b'0' + index as u8))
+                    .collect();
+                let entry = format!("{days} {}", text.trim());
+                let parsed = task_planner::parse_strict_span(&entry);
+                ui.horizontal_wrapped(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(text)
+                            .hint_text("예: 09:00-18:00")
+                            .desired_width(140.0),
+                    );
+                    if ui
+                        .add_enabled(parsed.is_some(), egui::Button::new("시간대 추가"))
+                        .clicked()
+                    {
+                        if let Some((days, start, end)) = &parsed {
+                            let days: String =
+                                days.iter().map(|day| char::from(b'0' + day)).collect();
+                            let time = format!(
+                                "{days} {}-{}",
+                                start.format("%H:%M"),
+                                end.format("%H:%M")
+                            );
+                            if !hours.times.contains(&time) {
+                                hours.times.push(time);
+                            }
+                            text.clear();
+                        }
+                    }
+                    if !text.trim().is_empty() && parsed.is_none() {
+                        ui.colored_label(
+                            RED,
+                            "요일을 하나 이상 고르고, \"시작-끝\"을 24시간제로 적으세요. 끝이 시작보다 \
+                             이르면 다음 날 끝납니다(예: 22:00-07:00).",
+                        );
+                    }
+                });
+            }
+        }
+        self.block_bar(ui, &STRICT_HOURS, snapshot, protected);
+    }
+
     /// Cheat time (the owner: "엄격모드에서 치팅시간을 설정할 수 있도록 해줄래?"): how it is
     /// given, a daily or weekly budget the user starts with a button, or times of the day that
     /// start by themselves. More of it is scheduled in strict mode; less applies at once.
@@ -1823,8 +1954,7 @@ impl SettingsTab {
         crate::style::section(ui, "비상 사용");
         ui.label(
             "비상 사용은 AI의 창 검사와 AI가 건 차단이 쉬는 시간입니다. 그동안 하던 일은 일시 정지했다가 \
-             비상 사용이 끝나면 다시 시작하고, 엄격 모드에서도 화면을 덮지 않습니다. 항상 막을 \
-             프로그램과 웹사이트는 그대로 막힙니다. AI에게 묻지 않고, 여기서 정한 시간이 한도입니다.",
+             비상 사용이 끝나면 다시 시작하고, 엄격 모드에서도 화면을 덮지 않습니다. AI에게 묻지 않고, 여기서 정한 시간이 한도입니다.",
         );
         if let Some(cheat_now) = cheat_now {
             self.cheat_now_ui(ui, &cheat_now);
@@ -2020,41 +2150,6 @@ impl SettingsTab {
     // --- blocking -----------------------------------------------------------------------
 
     fn blocking_ui(&mut self, ui: &mut egui::Ui, snapshot: &SettingsSnapshot, protected: bool) {
-        crate::style::section(ui, "항상 막을 프로그램");
-        ui.small(
-            "목록의 프로그램은 켜질 때마다 꺼집니다. 이름은 정규식으로도 적을 수 있습니다(대소문자 \
-             무시, 이름 전체가 맞아야 함). 예: steam.exe, .*game.*\\.exe. 넣기는 바로 적용되고, \
-             빼기는 예약됩니다. Windows가 돌아가는 데 꼭 필요한 프로그램은 정규식에 걸려도 끄지 \
-             않습니다.",
-        );
-        if let Some(drafts) = &mut self.drafts {
-            set_ui(
-                ui,
-                "blacklist",
-                &mut drafts.policy.blacklist,
-                &mut self.adding,
-                "예: steam.exe",
-            );
-        }
-        self.block_bar(ui, &BLACKLIST, snapshot, protected);
-
-        crate::style::section(ui, "항상 막을 웹사이트");
-        ui.small(
-            "브라우저 탭의 제목에 이 말이 들어 있으면, 데일리 웰빙이 꺼져 있어도 AI에게 묻지 않고 \
-             그 탭을 닫습니다. 정규식으로도 적을 수 있습니다(대소문자 무시, 제목의 일부와 맞으면 \
-             됨). 예: youtube, reddit|twitter. 넣기는 바로 적용되고, 빼기는 예약됩니다.",
-        );
-        if let Some(drafts) = &mut self.drafts {
-            set_ui(
-                ui,
-                "always_blocked_sites",
-                &mut drafts.ai_focus.always_blocked_sites,
-                &mut self.adding,
-                "예: youtube",
-            );
-        }
-        self.block_bar(ui, &BLOCKED_SITES, snapshot, protected);
-
         crate::style::section(ui, "걸린 차단");
         ui.small(
             "AI가 만든 차단은 지금 할 일에만 붙어 있습니다. 새 할 일을 받거나 지금 할 일의 단계를 \
@@ -3041,17 +3136,16 @@ fn file_view(snapshot: &SettingsSnapshot, name: &str) -> Value {
     machine::settings::normalize(name, &file).unwrap_or(file)
 }
 
-/// The three files as [`file_view`] shows them, through the typed settings (as the drafts are
+/// The two files as [`file_view`] shows them, through the typed settings (as the drafts are
 /// compared).
-fn loaded_values(snapshot: &SettingsSnapshot) -> [Value; 3] {
-    let policy: ListConfig = from_value(&file_view(snapshot, "policy"));
+fn loaded_values(snapshot: &SettingsSnapshot) -> [Value; 2] {
     let ai_focus: AiFocusConfig = from_value(&file_view(snapshot, "ai_focus"));
     let planner: PlannerConfig = from_value(&file_view(snapshot, "planner"));
-    [to_value(&policy), to_value(&ai_focus), to_value(&planner)]
+    [to_value(&ai_focus), to_value(&planner)]
 }
 
 /// `values` without `updated_at`, which a file that lacks it gets anew on every read.
-fn without_timestamps(mut values: [Value; 3]) -> [Value; 3] {
+fn without_timestamps(mut values: [Value; 2]) -> [Value; 2] {
     for value in &mut values {
         if let Some(fields) = value.as_object_mut() {
             fields.remove("updated_at");
@@ -3060,7 +3154,7 @@ fn without_timestamps(mut values: [Value; 3]) -> [Value; 3] {
     values
 }
 
-/// Editable copies of the three files as [`file_view`] shows them, with `pending` (the user's
+/// Editable copies of the two files as [`file_view`] shows them, with `pending` (the user's
 /// edits not yet applied) on top.
 fn drafts_from(snapshot: &SettingsSnapshot, pending: &PendingEdits) -> Drafts {
     let loaded = loaded_values(snapshot);
@@ -3071,7 +3165,6 @@ fn drafts_from(snapshot: &SettingsSnapshot, pending: &PendingEdits) -> Drafts {
         }
     }
     let mut drafts = Drafts {
-        policy: ListConfig::default(),
         ai_focus: AiFocusConfig::default(),
         planner: PlannerConfig::default(),
         loaded,
@@ -3128,10 +3221,9 @@ fn file_index(name: &str) -> usize {
         .expect("a block names an editable file")
 }
 
-/// The program's defaults of the three files, in [`EDITABLE`] order.
-fn default_values() -> [Value; 3] {
+/// The program's defaults of the two files, in [`EDITABLE`] order.
+fn default_values() -> [Value; 2] {
     [
-        to_value(&ListConfig::default()),
         to_value(&AiFocusConfig::default()),
         to_value(&PlannerConfig::default()),
     ]

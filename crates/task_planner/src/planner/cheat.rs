@@ -3,7 +3,7 @@
 //!
 //! During cheat time the current task is paused, the focus check and the blocks the AI made
 //! rest ([`crate::FocusLink::rest`]), and the screen is not covered even in strict mode
-//! (`machine::lockdown`); the always-blocked programs and sites stay blocked. It needs no AI:
+//! (`machine::lockdown`). It needs no AI:
 //! the budget, or the times of day, are the limit, and they change only in the settings.
 
 use super::{PlannerError, TaskPlanner};
@@ -39,6 +39,10 @@ impl TaskPlanner {
         }
         if appointment_running(&state) {
             return Err(PlannerError::CheatDuringAppointment);
+        }
+        // Outside the strict hours everything rests already: the budget is not spent on it.
+        if self.off_strict_hours(now) {
+            return Err(PlannerError::CheatOffStrictHours);
         }
         self.begin_cheat(now, now + Duration::minutes(minutes), false)
     }
@@ -125,14 +129,23 @@ impl TaskPlanner {
             }
         })?;
         info!("cheat time ended");
-        self.focus.rest(false).map_err(super::focus_error)?;
+        // Outside the strict hours the check goes on resting, and the task cheat time paused
+        // waits for them (the strict hours' stretch takes it over).
+        let off_hours = self.off_strict_hours(now);
+        self.focus.rest(off_hours).map_err(super::focus_error)?;
         let paused_by_it = session.paused_task
             && self
                 .state
                 .get()
                 .assignment
                 .is_some_and(|assignment| assignment.paused_since.is_some());
-        if paused_by_it {
+        if paused_by_it && off_hours {
+            self.state.update(|planner_state| {
+                if let Some(off) = planner_state.off_strict_hours.as_mut() {
+                    off.paused_task = true;
+                }
+            })?;
+        } else if paused_by_it {
             self.go_on(end)?;
         }
         Ok(())
@@ -155,6 +168,7 @@ impl TaskPlanner {
             }
             None if config.mode == CheatMode::Times
                 && !appointment_running(&state)
+                && !self.off_strict_hours(now)
                 && state
                     .cheat_declined_until
                     .is_none_or(|declined| now >= declined) =>
@@ -165,9 +179,9 @@ impl TaskPlanner {
             }
             None => {}
         }
-        let cheating = self.state.get().cheat.is_some();
-        if self.focus.resting() != cheating {
-            self.focus.rest(cheating).map_err(super::focus_error)?;
+        let resting = self.state.get().cheat.is_some() || self.off_strict_hours(now);
+        if self.focus.resting() != resting {
+            self.focus.rest(resting).map_err(super::focus_error)?;
         }
         Ok(())
     }

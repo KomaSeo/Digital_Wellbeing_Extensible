@@ -21,7 +21,7 @@ Digital Wellbeing은 한 사람이 정한 할 일에 집중하도록 돕는 Wind
 - 사용자가 할 일을 넣으면, AI가 생활 규칙과 마감을 보고 지금 할 일을 고르고 그 일에 쓸 시간을 정합니다.
 - AI가 열린 창을 보고 지금 할 일과 상관없는 앱은 끄고, 상관없는 탭은 닫습니다. 막는 순간 "맞는 차단인가요?" 창이 떠서, 사용자는 그 자리에서 접근을 요청할 수 있습니다.
 - 할 일을 끝냈거나, 막혔거나, 시간이 더 필요하면 사용자는 변경 요청을 보내고 AI가 생활 규칙에 비추어 정합니다.
-- 항상 막을 프로그램과 웹사이트, 약속(시각이 정해진 일), 일시 정지 같은 기능이 있습니다.
+- 약속(시각이 정해진 일), 일시 정지 같은 기능도 있습니다.
 - 비상 사용은 AI의 검사가 쉬는 시간입니다. 사용자가 하루 예산, 주 예산, 정해진 시간대 가운데 하나로 정하고, 엄격 모드에서도 AI의 허락 없이 씁니다.
 - 시뮬레이션 돌려보기로 생활 규칙을 적용하기 전에 가상의 하루에서 시험할 수 있습니다. 사용자가 일어난 일(일찍 끝냄, 오래 걸림, 일을 안 함, 감을 못 잡음)을 정하면 AI가 실제처럼 답하고, 고치는 중인 규칙과 지금 규칙이 나란히 돕니다.
 - Claude Desktop으로, 말로 이 프로그램을 쓸 수 있습니다.
@@ -32,7 +32,7 @@ Digital Wellbeing은 한 사람이 정한 할 일에 집중하도록 돕는 Wind
 
 1. 작업에 쓰는 Windows 계정을 표준 사용자로 바꿉니다. 작업 계정이 관리자이면 이 프로그램이 막는 것을 모두 풀 수 있습니다.
 2. [릴리스 페이지](https://github.com/KomaSeo/Digital_Wellbeing_Extensible/releases)에서 `DigitalWellbeing-Setup-<버전>.exe`를 내려받아 실행하고, 관리자 비밀번호를 넣습니다.
-3. 작업 계정으로 로그인하면 Focus 앱이 뜹니다. 설정 탭에서 Anthropic API 키를 넣고, 생활 규칙과 항상 막을 프로그램을 정하고, 할 일 탭에서 할 일을 넣습니다.
+3. 작업 계정으로 로그인하면 Focus 앱이 뜹니다. 설정 탭에서 Anthropic API 키를 넣고, 생활 규칙을 정하고, 할 일 탭에서 할 일을 넣습니다.
 4. 며칠 써 보고 원하는 대로 동작하면, 설정 탭 맨 위에서 끄는 방법을 골라 엄격 모드를 켭니다.
 
 설치와 우회 막기의 자세한 방법은 Focus 앱의 도움말 탭과 [`docs/multi_account.md`](docs/multi_account.md)에 있습니다. 이번 버전에서 바뀐 것은 [`installer/RELEASE_NOTES.md`](installer/RELEASE_NOTES.md)에 있고, 예전 버전에서 바뀐 것은 [릴리스 페이지](https://github.com/KomaSeo/Digital_Wellbeing_Extensible/releases)의 각 릴리스에 있습니다.
@@ -63,7 +63,6 @@ Digital Wellbeing은 한 사람이 정한 할 일에 집중하도록 돕는 Wind
 | `apps/mcp` | `digital-wellbeing-mcp.exe`. Claude Desktop이 쓰는 MCP 서버 |
 | `apps/phone` | 휴대폰 앱의 네이티브 라이브러리(`libdigital_wellbeing_phone.so`). 휴대폰 자신의 agent와 동기화이고, `android/`의 안드로이드 앱이 부릅니다 |
 | `crates/enforcer` | 프로세스를 살펴보고, 규칙이 막으라는 프로그램과 그 도우미를 끕니다 |
-| `crates/list_based_rule` | 항상 막을 프로그램(블랙리스트와 화이트리스트) |
 | `crates/ai_window_check` | AI 창 검사, 차단, 접근 요청 |
 | `crates/task_planner` | 할 일 목록과 지금 할 일, 변경 요청과 그 AI 심사. AI 검사와는 `FocusLink` trait으로만 이어집니다 |
 | `crates/machine` | 데이터 폴더와 경로, 설정과 엄격 모드(`settings`), 모든 앱 잠금(`lockdown`), 로그인, 세션 |

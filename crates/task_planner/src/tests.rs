@@ -4346,3 +4346,178 @@ fn graph_positions_are_kept_without_review_and_forgotten_with_their_to_do() {
     assert!(!status.graph_positions.contains_key("a"));
     assert_eq!(status.graph_positions.get("b"), Some(&place(5.0, 6.0)));
 }
+
+/// `year-month-day hour:minute` in local time, as UTC.
+fn local_at(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> chrono::DateTime<Utc> {
+    use chrono::TimeZone;
+    chrono::Local
+        .with_ymd_and_hms(year, month, day, hour, minute, 0)
+        .earliest()
+        .unwrap()
+        .with_timezone(&Utc)
+}
+
+#[test]
+fn strict_hours_hold_on_their_weekdays_and_over_midnight() {
+    // The owner: "이 시간부터 이 시간까지는 엄격하게 행동".
+    assert_eq!(
+        crate::parse_strict_span("01234 09:00-18:00").map(|(days, _, _)| days),
+        Some(vec![0, 1, 2, 3, 4])
+    );
+    for malformed in [
+        "09:00-18:00",
+        "7 09:00-18:00",
+        " 09:00-09:00",
+        "0 9-18",
+        "x 09:00-18:00",
+    ] {
+        assert!(crate::parse_strict_span(malformed).is_none(), "{malformed}");
+    }
+    // Not limited: strict all day, nothing changes.
+    let always = crate::StrictHours::default();
+    assert!(always.holds_at(Utc::now()) && always.next_change(Utc::now()).is_none());
+    // 2026-12-21 is a Monday.
+    let weekdays = crate::StrictHours {
+        limited: true,
+        times: vec!["01234 09:00-18:00".into()],
+    };
+    assert!(weekdays.holds_at(local_at(2026, 12, 21, 9, 0)));
+    assert!(!weekdays.holds_at(local_at(2026, 12, 21, 18, 0)));
+    assert!(
+        !weekdays.holds_at(local_at(2026, 12, 26, 12, 0)),
+        "Saturday"
+    );
+    assert_eq!(
+        weekdays.next_change(local_at(2026, 12, 21, 12, 0)),
+        Some(local_at(2026, 12, 21, 18, 0))
+    );
+    // Friday evening: the next start is Monday morning.
+    assert_eq!(
+        weekdays.next_change(local_at(2026, 12, 25, 19, 0)),
+        Some(local_at(2026, 12, 28, 9, 0))
+    );
+    // A night over midnight belongs to the day it starts on (Sunday night only).
+    let nights = crate::StrictHours {
+        limited: true,
+        times: vec!["6 22:00-07:00".into()],
+    };
+    assert!(nights.holds_at(local_at(2026, 12, 27, 23, 0)));
+    assert!(
+        nights.holds_at(local_at(2026, 12, 28, 6, 59)),
+        "Monday morning"
+    );
+    assert!(!nights.holds_at(local_at(2026, 12, 28, 7, 0)));
+    assert!(
+        !nights.holds_at(local_at(2026, 12, 28, 23, 0)),
+        "Monday night"
+    );
+    // Limited without any hours: never strict.
+    let none = crate::StrictHours {
+        limited: true,
+        times: Vec::new(),
+    };
+    assert!(!none.holds_at(Utc::now()) && none.next_change(Utc::now()).is_none());
+}
+
+#[test]
+fn outside_the_strict_hours_the_check_rests_and_the_task_waits_for_them() {
+    let fixture = harness(true, &["a"]);
+    let noon = local_noon();
+    let minutes = |count: i64| noon + chrono::Duration::minutes(count);
+    fixture
+        .planner
+        .config_store()
+        .update(|config| {
+            config.strict_hours = crate::StrictHours {
+                limited: true,
+                times: vec!["0123456 11:00-12:10".into()],
+            };
+            config.cheat = crate::CheatConfig {
+                mode: crate::CheatMode::Daily,
+                daily_minutes: 30,
+                ..Default::default()
+            };
+        })
+        .unwrap();
+    fixture.planner.assign(noon).unwrap();
+    fixture.planner.resume(minutes(1)).unwrap();
+    assert!(!fixture.focus.resting.load(Ordering::SeqCst));
+    assert!(!fixture.planner.off_strict_hours(minutes(1)));
+    // 12:10: the hours end; the task is paused and the check rests (no cheat time is spent).
+    fixture.planner.resume(minutes(11)).unwrap();
+    assert!(fixture.focus.resting.load(Ordering::SeqCst));
+    assert!(fixture.planner.resting(minutes(11)) && !fixture.planner.cheating());
+    let status = fixture.planner.status();
+    assert!(status.assignment.unwrap().paused_since == Some(minutes(11)));
+    assert!(fixture.planner.off_strict_hours(minutes(11)));
+    assert!(matches!(
+        fixture.planner.start_cheat(minutes(12)),
+        Err(PlannerError::CheatOffStrictHours)
+    ));
+    // The next day at 11:00 they start again: the task goes on, the check works.
+    let tomorrow = noon + chrono::Duration::hours(23);
+    fixture.planner.resume(tomorrow).unwrap();
+    assert!(!fixture.focus.resting.load(Ordering::SeqCst));
+    assert!(fixture
+        .planner
+        .status()
+        .assignment
+        .unwrap()
+        .paused_since
+        .is_none());
+    assert!(fixture
+        .planner
+        .state_store_for_tests()
+        .get()
+        .off_strict_hours
+        .is_none());
+}
+
+#[test]
+fn more_strict_hours_are_stricter_and_fewer_are_scheduled() {
+    use setting_edits::{Direction, Edit};
+    let in_force = serde_json::json!({
+        "strict_hours": { "limited": true, "times": ["01234 09:00-18:00"] },
+    });
+    let direction =
+        |path: &[&str], edit: Edit| (crate::SETTINGS_FILE.direction)(path, &edit, &in_force);
+    let set = |field: &str, value: serde_json::Value| Edit::Set {
+        path: vec!["strict_hours".into(), field.into()],
+        value,
+    };
+    let items = |items: &[&str]| items.iter().map(|item| serde_json::json!(item)).collect();
+    assert_eq!(
+        direction(
+            &["strict_hours", "limited"],
+            set("limited", serde_json::json!(false))
+        ),
+        Direction::Stricter
+    );
+    assert_eq!(
+        direction(
+            &["strict_hours", "limited"],
+            set("limited", serde_json::json!(true))
+        ),
+        Direction::Looser
+    );
+    assert_eq!(
+        direction(
+            &["strict_hours", "times"],
+            Edit::AddItems {
+                path: vec!["strict_hours".into(), "times".into()],
+                items: items(&["56 10:00-12:00"]),
+            }
+        ),
+        Direction::Stricter
+    );
+    assert_eq!(
+        direction(
+            &["strict_hours", "times"],
+            Edit::RemoveItems {
+                path: vec!["strict_hours".into(), "times".into()],
+                items: items(&["01234 09:00-18:00"]),
+            }
+        ),
+        Direction::Looser
+    );
+}

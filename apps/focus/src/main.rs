@@ -540,7 +540,7 @@ impl FocusApp {
                 None => ui.label("곧 첫 AI 검사를 합니다…"),
             };
         } else {
-            ui.label("AI 검사가 멈춰 있습니다(항상 막을 프로그램과 웹사이트는 그대로 막습니다).");
+            ui.label("AI 검사가 멈춰 있습니다.");
         }
         if let Some(error) = &status.last_error {
             ui.colored_label(RED, format!("AI 검사가 실패했습니다: {error}"));
@@ -570,7 +570,7 @@ impl FocusApp {
         .default_open(false)
         .show(ui, |ui| {
             ui.small(
-                "항상 막을 프로그램, AI 차단, 잠금 때문에 끈 프로그램입니다. 창이 없는 \
+                "AI 차단과 잠금 때문에 끈 프로그램입니다. 창이 없는 \
                      백그라운드 프로그램도 들어갑니다. 끄지 못한 프로그램은 빨간 글로 나오고, \
                      몇 초마다 다시 시도합니다.",
             );

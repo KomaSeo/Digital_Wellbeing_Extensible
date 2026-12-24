@@ -36,7 +36,6 @@ use ai_window_check::{
     claude_judge_provider, AiFocusStore, AiWindowCheckHandle, FocusMonitor, SavedBlocks,
 };
 use enforcer::Enforcer;
-use list_based_rule::{FileListPersistence, ListBasedRuleHandle, ListStore};
 use machine::lockdown::LockdownRule;
 use machine::session::process_session_id;
 use std::path::Path;
@@ -90,10 +89,6 @@ pub fn start(setup: AgentSetup) -> anyhow::Result<RunningAgent> {
         serves_tcp,
         on_login_change,
     } = setup;
-    let list_store =
-        ListStore::with_persistence(Arc::new(FileListPersistence::new(machine::policy_path())))?;
-    let list_rule = ListBasedRuleHandle::new(list_store.clone());
-
     let ai_store = AiFocusStore::open_read_only(machine::ai_focus_path())?;
     // With sync logins, the files of the login this account used (the same on every PC);
     // after logging in or out the agent starts again to switch.
@@ -142,7 +137,6 @@ pub fn start(setup: AgentSetup) -> anyhow::Result<RunningAgent> {
         enforcer.set_process_filter(Arc::new(move |process_id| {
             process_session_id(process_id) == Some(session)
         }));
-        enforcer.register_rule(list_rule.rule());
         enforcer.register_rule(window_check.rule());
         // Protected settings and a broken AI connection: every app but the browsers (Claude pages
         // only, see the monitor) is closed until the key works again. The other locks close
@@ -197,16 +191,7 @@ pub fn start(setup: AgentSetup) -> anyhow::Result<RunningAgent> {
     let access_log = monitor.access_log().clone();
     let reload_monitor = Arc::clone(&monitor);
     let login = (user.clone(), profile.clone());
-    thread::spawn(move || {
-        reload_loop(
-            list_store,
-            ai_store,
-            planner_config,
-            access_log,
-            reload_monitor,
-            login,
-        )
-    });
+    thread::spawn(move || reload_loop(ai_store, planner_config, access_log, reload_monitor, login));
 
     Ok(RunningAgent {
         api,
@@ -414,7 +399,6 @@ fn states_from_old_grants(
 
 /// Pick up edits to the config files (made through any agent's `settings_put`).
 fn reload_loop(
-    list_store: ListStore,
     ai_store: AiFocusStore,
     planner_config: JsonStore<PlannerConfig>,
     access_log: JsonStore<GrantState>,
@@ -423,14 +407,9 @@ fn reload_loop(
 ) {
     let data_directory = machine::data_dir();
     let mut was_protected = machine::settings::is_protected(&data_directory);
-    let policy_path = machine::policy_path();
     let ai_focus_path = machine::ai_focus_path();
     let planner_path = machine::planner_path();
-    let mut seen = (
-        modified(&policy_path),
-        modified(&ai_focus_path),
-        modified(&planner_path),
-    );
+    let mut seen = (modified(&ai_focus_path), modified(&planner_path));
     loop {
         thread::sleep(RELOAD_INTERVAL);
         // The protection was turned off (here, in another session, or by an administrator):
@@ -446,27 +425,14 @@ fn reload_loop(
         if machine::login::profile_for(&data_directory, &windows_user) != profile {
             machine::login::changed();
         }
-        let now = (
-            modified(&policy_path),
-            modified(&ai_focus_path),
-            modified(&planner_path),
-        );
+        let now = (modified(&ai_focus_path), modified(&planner_path));
         // A change counts as seen only once its reload worked; a file that was
         // locked or half-written (e.g. saved in place by an editor) is retried.
         if now.0 != seen.0 {
-            match list_store.reload() {
-                Ok(()) => {
-                    info!("reloaded {}", policy_path.display());
-                    seen.0 = now.0;
-                }
-                Err(error) => warn!("reload {}: {error}; retrying", policy_path.display()),
-            }
-        }
-        if now.1 != seen.1 {
             match ai_store.reload_keeping_session() {
                 Ok(()) => {
                     info!("reloaded {}", ai_focus_path.display());
-                    seen.1 = now.1;
+                    seen.0 = now.0;
                     follow_state_limit(&ai_store);
                     follow_ended_states(&ai_store);
                 }
@@ -485,11 +451,11 @@ fn reload_loop(
         if temporary_states::reload_if_changed() {
             info!("took in changed temporary states");
         }
-        if now.2 != seen.2 {
+        if now.1 != seen.1 {
             match planner_config.reload() {
                 Ok(()) => {
                     info!("reloaded {}", planner_path.display());
-                    seen.2 = now.2;
+                    seen.1 = now.1;
                 }
                 Err(error) => warn!("reload {}: {error}; retrying", planner_path.display()),
             }

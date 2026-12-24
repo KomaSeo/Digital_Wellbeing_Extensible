@@ -9,7 +9,6 @@
 //! ```text
 //! C:\Program Files\DigitalWellbeing\     binaries (admin-only write)
 //! C:\ProgramData\DigitalWellbeing\       config + logs (SYSTEM/Administrators only)
-//!     policy.json      list-based rule
 //!     ai_focus.json    AI focus settings
 //!     machine.json     which Windows accounts are managed
 //!     planner.json     to-do list for the task planner (admin)
@@ -53,10 +52,6 @@ pub fn data_dir() -> PathBuf {
     } else {
         PathBuf::from("/var/lib/digital-wellbeing")
     }
-}
-
-pub fn policy_path() -> PathBuf {
-    data_dir().join("policy.json")
 }
 
 pub fn ai_focus_path() -> PathBuf {

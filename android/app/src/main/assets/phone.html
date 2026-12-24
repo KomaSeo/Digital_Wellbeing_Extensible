@@ -582,6 +582,7 @@ function renderWorkMain() {
   renderScreenReader();
   const plan = planner();
   if (plan) renderCheat(plan);
+  if (plan) renderOffStrictHours(plan);
   if (plan && plan.extension_offer) renderExtensionOffer(plan.extension_offer);
   if (!plan || (!plan.active && !plan.assignment)) {
     main.append(el("p", { text: "할 일 목록이 비어 있습니다. 할 일 탭의 \"+ 할 일\"로 할 일을 넣으세요. 쉬기와 놀기도 할 일로 넣을 수 있습니다. 할 일이 생기면 AI가 생활 규칙에 맞춰 지금 할 일을 고릅니다." }));
@@ -615,6 +616,19 @@ function renderCheat(plan) {
   ]));
 }
 
+// Outside the strict hours (set on a PC's settings tab): the window check and the AI's blocks
+// rest until they start again.
+function renderOffStrictHours(plan) {
+  const view = plan.strict_hours;
+  if (!view || !view.limited || view.strict_now) return;
+  const weekdays = ["일", "월", "화", "수", "목", "금", "토"];
+  const next = view.next_change ? new Date(view.next_change) : null;
+  main.append(notice("지금은 엄격 시간대 밖입니다. AI의 창 검사와 AI가 건 차단이 쉬고, 하던 일이 있으면 일시 정지해 두었다가 엄격 시간대가 다시 시작할 때 이어서 합니다. " +
+    (next
+      ? "엄격 시간대는 " + two(next.getMonth() + 1) + "-" + two(next.getDate()) + " (" + weekdays[next.getDay()] + ") " + clock(view.next_change) + "에 다시 시작합니다."
+      : "앞으로 일주일 안에 엄격 시간대가 없습니다.")));
+}
+
 // An appointment ran past its end: keep it going a while (the AI approves a fitting reason).
 function renderExtensionOffer(offer) {
   const form = ui.appointmentExtension || (ui.appointmentExtension = { minutes: 30, reason: "" });
@@ -645,7 +659,8 @@ function renderAsk(plan) {
     ]));
   }
   main.append(notice(WAITING_TEXT));
-  if (protectedNow() && !(plan.cheat && plan.cheat.running)) {
+  const offHours = plan.strict_hours && plan.strict_hours.limited && !plan.strict_hours.strict_now;
+  if (protectedNow() && !(plan.cheat && plan.cheat.running) && !offHours) {
     main.append(el("p", { class: "tone-red", text: "할 일을 받기 전까지는 앱이 잠겨 있습니다." }));
   }
   if (ui.situation === null) ui.situation = plan.situation || "";

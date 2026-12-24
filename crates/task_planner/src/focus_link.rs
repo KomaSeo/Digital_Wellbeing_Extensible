@@ -30,7 +30,7 @@ pub trait FocusLink: Send + Sync {
     fn watch(&self, task: Option<WatchedTask>) -> Result<(), String>;
 
     /// Rest the focus check and the blocks the AI made, during cheat time (`true`), or end the
-    /// rest. The always-blocked programs and sites stay blocked either way.
+    /// rest.
     fn rest(&self, resting: bool) -> Result<(), String>;
 
     /// Whether the focus check rests ([`Self::rest`]).

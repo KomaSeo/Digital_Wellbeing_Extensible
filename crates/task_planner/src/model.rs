@@ -320,6 +320,27 @@ pub struct PlannerConfig {
     pub confirmations: Confirmations,
     /// When the user may cheat: the AI check rests and the task waits ([`CheatConfig`]).
     pub cheat: CheatConfig,
+    /// The hours strict mode keeps the user to ([`StrictHours`]).
+    pub strict_hours: StrictHours,
+}
+
+/// Responsibility: Hold the hours in which strict mode keeps the user to their task
+/// (planner.json `strict_hours`; the owner: "엄격 모드 적용 옵션으로 시간표를 둘 수 있나? 이
+/// 시간부터 이 시간까지는 엄격하게 행동").
+///
+/// Outside them the window check and the AI's blocks rest and the task waits, as in cheat
+/// time; the settings stay protected all day. Not limited (the default): strict all day, as
+/// before. Adding hours or turning the limit off is stricter (at once in strict mode); the
+/// rest is scheduled.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StrictHours {
+    /// Strict only in [`Self::times`]; `false`: all day.
+    pub limited: bool,
+    /// `"<weekdays> HH:MM-HH:MM"` in local time: the weekdays as digits (0 = Monday) on which
+    /// it starts, e.g. `"01234 09:00-18:00"`. An end not later than the start is the next
+    /// day's (`"0123456 22:00-07:00"`).
+    pub times: Vec<String>,
 }
 
 impl PlannerConfig {
@@ -391,8 +412,7 @@ impl TodoReviews {
 /// Responsibility: Hold how the owner gives themselves cheat time (planner.json).
 ///
 /// During cheat time the window check and the AI's blocks rest, the current task is paused,
-/// and the screen is not covered even in strict mode; the always-blocked programs and sites
-/// stay blocked. Like every setting, giving more of it is a scheduled update in strict mode
+/// and the screen is not covered even in strict mode. Like every setting, giving more of it is a scheduled update in strict mode
 /// (`settings_file`), giving less applies at once.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -1198,6 +1218,30 @@ pub struct PlannerState {
     /// before this.
     #[serde(default)]
     pub cheat_declined_until: Option<DateTime<Utc>>,
+    /// Outside the strict hours now ([`StrictHours`]): since when, and whether that paused the
+    /// task (it goes on when the strict hours start again).
+    #[serde(default)]
+    pub off_strict_hours: Option<OffStrictHours>,
+}
+
+/// Responsibility: Hold a stretch outside the strict hours that runs now (planner_state.json).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OffStrictHours {
+    pub since: DateTime<Utc>,
+    pub paused_task: bool,
+}
+
+/// Responsibility: Show the strict hours in the Focus app: what is set, whether they hold
+/// now and when that changes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StrictHoursView {
+    pub limited: bool,
+    pub times: Vec<String>,
+    /// Strict now (always, when not limited).
+    pub strict_now: bool,
+    /// When strict starts or ends next, within a week.
+    pub next_change: Option<DateTime<Utc>>,
 }
 
 /// Responsibility: Hold one thing the user waits for from others, until it arrives or the
@@ -1290,4 +1334,7 @@ pub struct PlannerStatus {
     /// Cheat time: how it is given, what is left, and whether it runs.
     #[serde(default)]
     pub cheat: CheatView,
+    /// The strict hours.
+    #[serde(default)]
+    pub strict_hours: StrictHoursView,
 }

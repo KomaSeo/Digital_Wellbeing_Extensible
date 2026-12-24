@@ -85,9 +85,20 @@ fn by_day(entries: &[TimetableEntry]) -> BTreeMap<NaiveDate, Vec<TimetableEntry>
     days
 }
 
-fn weekday_korean(day: NaiveDate) -> &'static str {
+pub(crate) fn weekday_korean(day: NaiveDate) -> &'static str {
     use chrono::Datelike;
     ["월", "화", "수", "목", "금", "토", "일"][day.weekday().num_days_from_monday() as usize]
+}
+
+/// "12-25 (목) 09:00" in local time.
+pub(crate) fn moment_text(moment: DateTime<Utc>) -> String {
+    let local = moment.with_timezone(&Local);
+    format!(
+        "{} ({}) {}",
+        local.format("%m-%d"),
+        weekday_korean(local.date_naive()),
+        local.format("%H:%M")
+    )
 }
 
 /// Minutes from local midnight.

@@ -40,12 +40,15 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-/// Documents every device shares.
+/// Documents no device makes any more, still taken from devices not yet updated so their sync
+/// goes on: `policy.json` held the always-blocked programs until rc.139.
+const RETIRED_DOCUMENTS: [&str; 1] = ["policy.json"];
+
 /// The shared document that holds the strict mode.
 const PROTECTION_DOCUMENT: &str = "settings_protection.json";
 
-pub const SHARED_DOCUMENTS: [&str; 8] = [
-    "policy.json",
+/// Documents every device shares.
+pub const SHARED_DOCUMENTS: [&str; 7] = [
     "ai_focus.json",
     "planner.json",
     "settings_protection.json",
@@ -241,7 +244,7 @@ pub fn allowed_name(name: &str, device_id: Option<&str>) -> bool {
                 .chars()
                 .all(|character| character.is_alphanumeric() || "-_.@ ".contains(character))
     };
-    if SHARED_DOCUMENTS.contains(&name) {
+    if SHARED_DOCUMENTS.contains(&name) || RETIRED_DOCUMENTS.contains(&name) {
         return true;
     }
     if SERVER_DOCUMENTS.contains(&name) {

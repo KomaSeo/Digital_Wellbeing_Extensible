@@ -3,7 +3,7 @@
 //! user confirmed it the number of times set in `planner.json` (`confirmations`; by default
 //! three times, two days apart); and turn the protection on (one way).
 //!
-//! The settings (`policy.json`, `ai_focus.json`, `planner.json` — the last one also holds the
+//! The settings (`ai_focus.json`, `planner.json` — the last one also holds the
 //! planner's AI instructions and the life rules) sit in the data folder, which only SYSTEM and
 //! Administrators can write; the user works in a standard account. The program does not tell
 //! accounts apart. The agent (SYSTEM) reads them for any local user who asks ([`snapshot`])
@@ -41,15 +41,16 @@ use std::path::Path;
 /// The rules whose settings a user may edit. Each rule describes its own file (name, how to
 /// read it, which edits are stricter); this list is the only place that names them.
 /// `machine.json` (which accounts are managed) is not among them.
-pub const SETTINGS_FILES: [&SettingsFile; 3] = [
-    &list_based_rule::SETTINGS_FILE,
+/// (`policy.json`, the always-blocked programs, was one until rc.139: the owner removed it,
+/// "항상 막을 프로그램/웹사이트 기능은 삭제하자".)
+pub const SETTINGS_FILES: [&SettingsFile; 2] = [
     &ai_window_check::SETTINGS_FILE,
     &task_planner::SETTINGS_FILE,
 ];
 
 /// [`SETTINGS_FILES`] as (name, file in the data folder), in the same order.
-pub const EDITABLE: [(&str, &str); 3] = {
-    let mut pairs = [("", ""); 3];
+pub const EDITABLE: [(&str, &str); 2] = {
+    let mut pairs = [("", ""); 2];
     let mut index = 0;
     while index < SETTINGS_FILES.len() {
         pairs[index] = (SETTINGS_FILES[index].name, SETTINGS_FILES[index].file_name);
@@ -1803,7 +1804,6 @@ mod tests {
         .unwrap();
         let settings_snapshot = snapshot(&data_directory).unwrap();
         assert_eq!(settings_snapshot.files["planner"]["enabled"], true);
-        assert!(settings_snapshot.files["policy"].is_null());
         assert!(settings_snapshot.blocks.contains_key("work"));
         assert!(!settings_snapshot.protected);
         // Content that would not load is refused, and so are other files.
@@ -2437,13 +2437,9 @@ mod direction_tests {
             "max_grant_minutes": 120, "max_state_minutes": 1440, "check_interval_secs": 60, "recheck_minutes": 15,
             "send_screenshot": false, "daily_budget_usd": 1.0,
             "updatable_programs": ["Kakao.KakaoTalk"],
-            "ended_states": ["s1"], "always_blocked_sites": ["reddit"], "unblocked": ["b1"],
+            "ended_states": ["s1"], "unblocked": ["b1"],
             "model": "m", "api_key": "k", "browsers": ["chrome.exe"], "updated_at": "t",
             "visible_runs": ["창을 보여 주고 설치: a.exe [v1]"],
-        });
-        let policy = json!({
-            "mode": "blacklist", "blacklist": ["steam.exe"], "whitelist": ["code.exe"],
-            "updated_at": "t",
         });
         let planner = json!({
             "enabled": false, "life_rules": "a", "appointment_rules": "",
@@ -2455,12 +2451,6 @@ mod direction_tests {
         });
         // (file, field, new value, expected); `+x`/`-x` add or remove the list item `x`.
         let rows: Vec<(&str, &str, Value, Direction)> = vec![
-            ("policy", "blacklist", json!("+dota.exe"), Stricter),
-            ("policy", "blacklist", json!("-steam.exe"), Looser),
-            ("policy", "whitelist", json!("+game.exe"), Looser),
-            ("policy", "whitelist", json!("-code.exe"), Looser),
-            ("policy", "mode", json!("whitelist"), Looser),
-            ("policy", "updated_at", json!("u"), Neutral),
             ("ai_focus", "strikes_to_block", json!(1), Stricter),
             ("ai_focus", "strikes_to_block", json!(3), Looser),
             ("ai_focus", "max_grant_minutes", json!(60), Stricter),
@@ -2494,13 +2484,6 @@ mod direction_tests {
             ),
             ("ai_focus", "ended_states", json!("+s2"), Stricter),
             ("ai_focus", "ended_states", json!("-s1"), Looser),
-            (
-                "ai_focus",
-                "always_blocked_sites",
-                json!("+youtube"),
-                Stricter,
-            ),
-            ("ai_focus", "always_blocked_sites", json!("-reddit"), Looser),
             ("ai_focus", "unblocked", json!("+b2"), Looser),
             ("ai_focus", "unblocked", json!("-b1"), Stricter),
             ("ai_focus", "model", json!("cheap"), Looser),
@@ -2563,7 +2546,6 @@ mod direction_tests {
         ];
         for (file, field, new_value, expected) in rows {
             let before = match file {
-                "policy" => policy.clone(),
                 "ai_focus" => ai_focus.clone(),
                 _ => planner.clone(),
             };
@@ -2635,13 +2617,6 @@ mod direction_tests {
         assert_eq!(direction_of(with("unblocked", json!(["b1"]))), Looser);
         assert_eq!(direction_of(with("model", json!("other"))), Looser);
 
-        let policy = json!({ "blacklist": ["game.exe"] });
-        let blacklist = |after: Value| direction("policy", &diff(&policy, &after)[0], &policy);
-        assert_eq!(
-            blacklist(json!({ "blacklist": ["game.exe", "x.exe"] })),
-            Stricter
-        );
-        assert_eq!(blacklist(json!({ "blacklist": [] })), Looser);
         let planner = json!({ "enabled": false, "life_rules": "a" });
         let planner_direction =
             |after: Value| direction("planner", &diff(&planner, &after)[0], &planner);

@@ -52,7 +52,7 @@ const MAX_SITE_CHARS: usize = 60;
 
 /// `title` without a trailing browser name whose last part *contains* a name of
 /// [`TITLE_NAMES`] (`… — Mozilla Firefox Private Browsing` too). Used where a missed name
-/// would match too much (always-blocked sites, the lockdown's allowed pages).
+/// would match too much (the lockdown's allowed pages).
 pub fn without_browser_name(title: &str) -> &str {
     for separator in NAME_SEPARATORS {
         if let Some((page, last)) = title.rsplit_once(separator) {

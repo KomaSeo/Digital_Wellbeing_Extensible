@@ -324,7 +324,7 @@ fn array_at<'a>(fields: &'a mut Map<String, Value>, key: &str) -> &'a mut Vec<Va
 
 /// Responsibility: Describe one rule's settings file to the settings code.
 pub struct SettingsFile {
-    /// The name edits and scheduled updates use ("policy", "ai_focus", "planner").
+    /// The name edits and scheduled updates use ("ai_focus", "planner").
     pub name: &'static str,
     /// The file in the data folder.
     pub file_name: &'static str,

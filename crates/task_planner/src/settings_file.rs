@@ -4,8 +4,8 @@
 use crate::{PlannerConfig, TodoListWrite};
 use serde_json::Value;
 use setting_edits::{
-    larger_is_stricter, removing_is_stricter, round_trip, smaller_is_stricter, true_is_stricter,
-    Direction, Edit, SettingsFile,
+    adding_is_stricter, larger_is_stricter, removing_is_stricter, round_trip, smaller_is_stricter,
+    true_is_stricter, Direction, Edit, SettingsFile,
 };
 
 /// The task planner's settings file (to-dos, appointments, life rules, instructions).
@@ -31,6 +31,13 @@ fn direction(path: &[&str], edit: &Edit, in_force: &Value) -> Direction {
         },
         ["cheat", "daily_minutes" | "weekly_minutes"] => smaller_is_stricter(edit, in_force),
         ["cheat", "times"] => removing_is_stricter(edit),
+        // Strict all day, or more strict hours, is stricter (at once); limiting them, or
+        // fewer, is scheduled.
+        ["strict_hours", "limited"] => match edit {
+            Edit::Set { value, .. } if value.as_bool() == Some(false) => Direction::Stricter,
+            _ => Direction::Looser,
+        },
+        ["strict_hours", "times"] => adding_is_stricter(edit),
         _ => Direction::Looser,
     }
 }

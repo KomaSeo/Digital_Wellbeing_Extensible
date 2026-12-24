@@ -69,7 +69,7 @@ fn direction(path: &[&str], edit: &Edit, in_force: &Value) -> Direction {
         // nothing.
         ["api_key"] => Neutral,
         // Ending a temporary state takes back what it allowed.
-        ["ended_states"] | ["always_blocked_sites"] => adding_is_stricter(edit),
+        ["ended_states"] => adding_is_stricter(edit),
         // A program shown with administrator rights can open other programs with them (the
         // owner: "나는 장기적으로 엄격모드를 쓸 수 있도록 만들고 싶은데"): allowing one is
         // scheduled; the service takes it out once used.

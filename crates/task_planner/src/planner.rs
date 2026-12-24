@@ -41,6 +41,7 @@ use tracing::info;
 
 pub(crate) mod cheat;
 pub(crate) mod simulation;
+pub(crate) mod strict_hours;
 pub use cheat::parse_time_of_day;
 
 const REQUEST_LOG_CAPACITY: usize = 50;
@@ -111,6 +112,8 @@ pub enum PlannerError {
     NoCheatLeft,
     #[error("약속 중에는 비상 사용을 시작할 수 없습니다")]
     CheatDuringAppointment,
+    #[error("지금은 엄격 시간대 밖이라서 창 검사와 차단이 이미 쉬고 있습니다")]
+    CheatOffStrictHours,
     #[error("약속은 시각이 정해져 있어서 일시 정지할 수 없습니다")]
     AppointmentCannotPause,
     #[error("약속에 제목(2~{MAX_TITLE_CHARS}글자)과 시간을 적어 주세요. 끝은 시작보다 늦고 지금보다 뒤여야 하며, 약속은 24시간을 넘지 못합니다")]
@@ -559,6 +562,7 @@ impl TaskPlanner {
             todo_reviews: self.config.get().todo_reviews,
             waiting: state.waiting.clone(),
             cheat: self.cheat_view(&state, now),
+            strict_hours: self.strict_hours_view(now),
             open_todos,
         }
     }
@@ -1757,6 +1761,7 @@ impl TaskPlanner {
         }
         self.follow_assignment()?;
         self.keep_appointments(now)?;
+        self.keep_strict_hours(now)?;
         self.keep_cheat(now)?;
         Ok(())
     }

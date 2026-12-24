@@ -380,9 +380,12 @@ impl TaskPlanner {
             .map(|(label, rules)| {
                 let mut sandbox_config = config.clone();
                 rules.apply_to(&mut sandbox_config);
+                // The simulation tries the rules, not the strict hours: strict all day.
+                sandbox_config.strict_hours = Default::default();
                 let mut state: PlannerState = self.state.get();
                 state.assignment = None;
                 state.cheat = None;
+                state.off_strict_hours = None;
                 state.situation = situation.clone();
                 let calls = Arc::new(AtomicUsize::new(0));
                 let counted = Arc::clone(&calls);

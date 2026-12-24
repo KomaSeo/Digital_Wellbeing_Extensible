@@ -21,7 +21,7 @@ Digital Wellbeing is a Windows program that helps one person stay on the to-dos 
 - When the user adds to-dos, the AI looks at the life rules and the deadlines, picks the current task and decides how much time to give it.
 - The AI looks at the open windows and closes apps and tabs that are unrelated to the current task. The moment it blocks one, an "Is this block right?" (맞는 차단인가요?) window appears, where the user can request access on the spot.
 - When the user has finished the task, is stuck or needs more time, they send a change request, and the AI decides in light of the life rules.
-- There are also always-blocked programs and websites, appointments (to-dos at a fixed time), pausing and more.
+- There are also appointments (to-dos at a fixed time), pausing and more.
 - Emergency use (비상 사용) is time when the AI checks rest. The user gives it as a daily budget, a weekly budget or fixed times of day, and uses it without the AI's approval, in strict mode too.
 - A rule simulation (시뮬레이션 돌려보기) lets the user try the life rules on a virtual day before applying them: the user plays what happens (finishing early, taking longer, not doing the task, being stuck) and the AI answers as it would, with the rules being edited and the rules in force side by side.
 - The program can be used by talking to it through Claude Desktop.
@@ -32,7 +32,7 @@ Digital Wellbeing is a Windows program that helps one person stay on the to-dos 
 
 1. Change the Windows account you work in to a standard user. If the work account is an administrator, it can undo everything this program blocks.
 2. Download `DigitalWellbeing-Setup-<version>.exe` from the [releases page](https://github.com/KomaSeo/Digital_Wellbeing_Extensible/releases), run it and enter the administrator password.
-3. Sign in to the work account, and the Focus app appears. In the Settings tab, enter an Anthropic API key and set your life rules and always-blocked programs. Add to-dos in the To-dos tab.
+3. Sign in to the work account, and the Focus app appears. In the Settings tab, enter an Anthropic API key and set your life rules. Add to-dos in the To-dos tab.
 4. Use it for a few days. When it behaves the way you want, choose how strict mode can be turned off at the top of the Settings tab and turn strict mode on.
 
 The detailed steps for installing and for preventing bypasses are in the Focus app's Help tab and in [`docs/multi_account.md`](docs/multi_account.md). What changed in this version is in [`installer/RELEASE_NOTES.md`](installer/RELEASE_NOTES.md), and what changed in older versions is on each release on the [releases page](https://github.com/KomaSeo/Digital_Wellbeing_Extensible/releases).
@@ -63,7 +63,6 @@ This repository is a Rust workspace.
 | `apps/mcp` | `digital-wellbeing-mcp.exe`. The MCP server Claude Desktop uses |
 | `apps/phone` | The phone app's native library (`libdigital_wellbeing_phone.so`): the phone's own agent and sync, called by the Android app in `android/` |
 | `crates/enforcer` | Watches the processes and closes the programs the rules say to block, together with their helpers |
-| `crates/list_based_rule` | Always-blocked programs (blacklist and whitelist) |
 | `crates/ai_window_check` | The AI window check, blocks, access requests |
 | `crates/task_planner` | The to-do list and the current task, change requests and their AI review. It is connected to the AI check only through the `FocusLink` trait |
 | `crates/machine` | The data folder and paths, settings and strict mode (`settings`), locking all apps (`lockdown`), signing in, sessions |

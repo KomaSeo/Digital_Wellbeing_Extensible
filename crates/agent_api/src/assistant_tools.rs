@@ -122,7 +122,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "request_access",
-            "description": "Ask the app's AI to allow a blocked app or website for a purpose (the same as the Blocking tab of the app). The AI checks the purpose against the current task and the owner's life rules. When approved, the blocks of that app or site are lifted and the purpose becomes a temporary state (at most a day): for that time any app or website used for the purpose is allowed, and the window check ends the state if the user uses it for something else. Always-blocked programs and websites are never allowed. Only works while daily wellbeing (the AI checks) is on.",
+            "description": "Ask the app's AI to allow a blocked app or website for a purpose (the same as the Blocking tab of the app). The AI checks the purpose against the current task and the owner's life rules. When approved, the blocks of that app or site are lifted and the purpose becomes a temporary state (at most a day): for that time any app or website used for the purpose is allowed, and the window check ends the state if the user uses it for something else. Only works while daily wellbeing (the AI checks) is on.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -155,7 +155,7 @@ pub fn tools() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "name": { "type": "string", "enum": ["policy", "ai_focus", "planner"] },
+                    "name": { "type": "string", "enum": ["ai_focus", "planner"] },
                     "content": { "type": "object", "description": "The whole new file" }
                 },
                 "required": ["name", "content"]

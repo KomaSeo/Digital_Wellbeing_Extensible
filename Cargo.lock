@@ -155,7 +155,6 @@ dependencies = [
  "app_identity",
  "chrono",
  "enforcer",
- "list_based_rule",
  "machine",
  "serde_json",
  "sync",
@@ -1134,7 +1133,6 @@ dependencies = [
  "directories",
  "eframe",
  "egui",
- "list_based_rule",
  "machine",
  "parking_lot",
  "qrcode",
@@ -1168,7 +1166,6 @@ dependencies = [
  "app_identity",
  "chrono",
  "enforcer",
- "list_based_rule",
  "machine",
  "rpassword",
  "serde_json",
@@ -2558,21 +2555,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
-name = "list_based_rule"
-version = "0.1.0"
-dependencies = [
- "app_identity",
- "chrono",
- "enforcer",
- "parking_lot",
- "serde",
- "serde_json",
- "setting_edits",
- "thiserror 2.0.19",
- "tracing",
-]
-
-[[package]]
 name = "litemap"
 version = "0.8.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2610,7 +2592,6 @@ dependencies = [
  "chrono",
  "enforcer",
  "getrandom 0.2.17",
- "list_based_rule",
  "parking_lot",
  "pbkdf2",
  "serde",

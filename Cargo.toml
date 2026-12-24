@@ -9,7 +9,6 @@ members = [
     "crates/system_care",
     "crates/agent_api",
     "crates/agent_runtime",
-    "crates/list_based_rule",
     "crates/enforcer",
     "crates/ai_window_check",
     "crates/task_planner",
@@ -42,7 +41,6 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "net"] }
 directories = "6"
 egui = "0.31"
-list_based_rule = { path = "crates/list_based_rule" }
 enforcer = { path = "crates/enforcer" }
 app_identity = { path = "crates/app_identity" }
 ai_client = { path = "crates/ai_client" }

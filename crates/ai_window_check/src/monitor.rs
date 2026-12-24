@@ -1008,13 +1008,13 @@ impl FocusMonitor {
     /// One sample; asks the judge too when a check is due.
     pub fn step(&self, now: DateTime<Utc>) {
         let config = self.store.get();
-        // Always-blocked websites (and, during a lockdown, every website but Claude's): closed
-        // whether or not daily wellbeing is on, without the AI.
-        if self.close_always_blocked_sites(now, &config) {
+        // During a lockdown, every website but Claude's: closed whether or not daily wellbeing
+        // is on, without the AI. (The always-blocked websites were removed in rc.140, the
+        // owner: "항상 막을 프로그램/웹사이트 기능은 삭제하자".)
+        if self.close_lockdown_pages(now, &config) {
             return;
         }
-        // Cheat time: no window checks, and the AI's blocked tabs stay open (the always-blocked
-        // sites above are still closed).
+        // Cheat time: no window checks, and the AI's blocked tabs stay open.
         if config.cheat_active {
             return;
         }
@@ -1167,22 +1167,19 @@ impl FocusMonitor {
         }
     }
 
-    /// Close the front tab when its title matches an always-blocked website, and hide other
+    /// During a lockdown, close the front tab when it is not a Claude page, and hide other
     /// browser windows that show one (they are closed once they come to the front). Returns
     /// whether a tab was closed.
-    fn close_always_blocked_sites(&self, now: DateTime<Utc>, config: &AiFocusConfig) -> bool {
+    fn close_lockdown_pages(&self, now: DateTime<Utc>, config: &AiFocusConfig) -> bool {
         let locked = self.lockdown.as_ref().is_some_and(|locked| locked());
-        if config.always_blocked_sites.is_empty() && !locked {
+        if !locked {
             return false;
         }
         let blocked_reason = |process_name: &str, title: &str| -> Option<String> {
             if !config.is_browser(process_name) {
                 return None;
             }
-            if let Some(pattern) = config.always_blocked_site(title) {
-                return Some(format!("항상 막을 웹사이트(\"{pattern}\")"));
-            }
-            (locked && !browser_pages::lockdown_allows_page(title))
+            (!browser_pages::lockdown_allows_page(title))
                 .then(|| "AI 연결이 끊겨 Claude와 Anthropic 사이트만 열 수 있습니다".to_string())
         };
         let foreground = self.desktop.foreground();
@@ -1781,27 +1778,26 @@ mod tests {
     }
 
     #[test]
-    fn always_blocked_websites_are_closed_without_the_ai_and_without_daily_wellbeing() {
-        let config = AiFocusConfig {
-            always_blocked_sites: ["youtube".to_string(), "reddit|twitter".to_string()]
-                .into_iter()
-                .collect(),
-            ..Default::default()
-        };
+    fn during_a_lockdown_only_claude_pages_stay_open_without_the_ai() {
         // Daily wellbeing is off (no session).
         let fixture = harness(
             Verdict::OnTask,
             foreground("chrome.exe", "Funny cats - YouTube - Google Chrome"),
-            config,
+            AiFocusConfig::default(),
         );
         fixture.open.lock().push(OpenWindow {
             window: 7,
             pid: 99,
             process_name: "msedge.exe".into(),
-            title: "Home / Twitter - Microsoft Edge".into(),
+            title: "Home / X - Microsoft Edge".into(),
             minimized: false,
         });
+        // No lockdown: no website is closed without the AI (there is no list of always
+        // blocked websites any more).
         fixture.monitor.step(Utc::now());
+        assert_eq!(fixture.tabs_closed.load(Ordering::SeqCst), 0);
+        let monitor = fixture.monitor.with_lockdown(Arc::new(|| true));
+        monitor.step(Utc::now());
         assert_eq!(fixture.tabs_closed.load(Ordering::SeqCst), 1);
         assert_eq!(
             fixture.calls.load(Ordering::SeqCst),
@@ -1813,26 +1809,16 @@ mod tests {
             [7],
             "a background window is hidden"
         );
-        assert!(fixture
-            .monitor
+        assert!(monitor
             .state()
             .verdicts
             .back()
-            .is_some_and(|entry| entry.action == "tab closed" && entry.reason.contains("youtube")));
-        // The browser's own name does not count: "google" does not match every Chrome tab.
-        *fixture.current.lock() = Some(foreground("chrome.exe", "Rust docs - Google Chrome"));
-        fixture
-            .monitor
-            .store()
-            .update(|stored| {
-                stored.always_blocked_sites.insert("google".into());
-            })
-            .unwrap();
-        fixture.monitor.step(Utc::now());
-        assert_eq!(fixture.tabs_closed.load(Ordering::SeqCst), 1);
-        // Not a browser: never closed as a website.
+            .is_some_and(|entry| entry.action == "tab closed"));
+        // Claude's own pages stay open; a program that is not a browser is not a website.
+        *fixture.current.lock() = Some(foreground("chrome.exe", "Claude - Google Chrome"));
+        monitor.step(Utc::now());
         *fixture.current.lock() = Some(foreground("code.exe", "youtube.rs - Visual Studio Code"));
-        fixture.monitor.step(Utc::now());
+        monitor.step(Utc::now());
         assert_eq!(fixture.tabs_closed.load(Ordering::SeqCst), 1);
     }
 

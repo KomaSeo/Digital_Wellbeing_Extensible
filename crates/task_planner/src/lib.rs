@@ -37,16 +37,18 @@ pub use model::{
     occurrence_day, series_id, weekdays_korean, Appointment, AppointmentInput, Assignment,
     AssignmentSource, AssignmentSpan, ChangeKind, ChangeRecord, CheatConfig, CheatMode,
     CheatSession, CheatSpan, CheatView, Confirmations, DoneRecord, EstimateMiss, ExtensionOffer,
-    GraphPlace, IdleSpan, ListedAppointment, MissCause, PlannerConfig, PlannerInstructions,
-    PlannerState, PlannerStatus, ProposalInput, ProposalRecord, SplitPart, TaskNotes, TaskStep,
-    TimetableEntry, TimetableKind, TodoChange, TodoChangeRecord, TodoItem, TodoListWrite,
-    TodoReviewKind, TodoReviews, UsageRule, WaitingItem, WhenTimeIsUp, APPOINTMENT_GRACE_MINUTES,
+    GraphPlace, IdleSpan, ListedAppointment, MissCause, OffStrictHours, PlannerConfig,
+    PlannerInstructions, PlannerState, PlannerStatus, ProposalInput, ProposalRecord, SplitPart,
+    StrictHours, StrictHoursView, TaskNotes, TaskStep, TimetableEntry, TimetableKind, TodoChange,
+    TodoChangeRecord, TodoItem, TodoListWrite, TodoReviewKind, TodoReviews, UsageRule, WaitingItem,
+    WhenTimeIsUp, APPOINTMENT_GRACE_MINUTES,
 };
 pub use phone_list::phone_list;
 pub use planner::simulation::{
     LogEntry, LogKind, RuleSet, SandboxView, Simulation, SimulationAction, SimulationEvent,
     SimulationSetup, SimulationView, Variability, MAX_AUTO_DAYS, MAX_AUTO_STEPS,
 };
+pub use planner::strict_hours::parse_strict_span;
 pub use planner::{needs_no_review, parse_time_of_day, PlannerError, TaskPlanner};
 
 #[cfg(test)]

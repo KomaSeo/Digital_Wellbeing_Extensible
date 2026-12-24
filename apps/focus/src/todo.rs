@@ -350,6 +350,7 @@ impl FocusApp {
         self.split_window_ui(ui.ctx());
         if let Some(planner) = &planner {
             self.cheat_ui(ui, planner);
+            off_strict_hours_ui(ui, planner);
         }
         // An appointment runs even when the list is empty.
         match planner
@@ -386,8 +387,7 @@ impl FocusApp {
                 crate::style::Tone::Information,
                 format!(
                     "비상 사용 중입니다. {}에 끝납니다({} 남음). 비상 사용 중에는 AI의 창 검사와 AI가 건 \
-                     차단이 쉬고, 엄격 모드에서도 화면을 덮지 않습니다. 항상 막을 프로그램과 \
-                     웹사이트는 그대로 막힙니다.{}",
+                     차단이 쉬고, 엄격 모드에서도 화면을 덮지 않습니다.{}",
                     local_time(running.until),
                     minutes_text(minutes_left),
                     if running.paused_task {
@@ -461,7 +461,8 @@ impl FocusApp {
             .filter(|assignment| status.session_active || assignment.paused_since.is_some());
         let Some(assignment) = assignment else {
             crate::style::notice(ui, crate::style::Tone::Information, WAITING_TEXT);
-            if status.settings_protected && planner.cheat.running.is_none() {
+            let off_strict_hours = planner.strict_hours.limited && !planner.strict_hours.strict_now;
+            if status.settings_protected && planner.cheat.running.is_none() && !off_strict_hours {
                 ui.colored_label(
                     RED,
                     "할 일을 받기 전까지는 이 앱이 화면을 덮습니다. 다른 앱은 닫지 않고 그대로 둡니다.",
@@ -608,6 +609,21 @@ impl FocusApp {
                         );
                         if ui
                             .add_enabled(ready, egui::Button::new("비상 사용 끝내고 다시 시작"))
+                            .clicked()
+                        {
+                            self.send("unpause_task", json!({}));
+                        }
+                    }
+                    Some(_)
+                        if planner.strict_hours.limited && !planner.strict_hours.strict_now =>
+                    {
+                        ui.colored_label(
+                            YELLOW,
+                            "엄격 시간대 밖이라서 일시 정지했습니다. 엄격 시간대가 다시 시작하면 \
+                             저절로 다시 시작하고, 멈춘 만큼 끝나는 시각이 늦춰집니다.",
+                        );
+                        if ui
+                            .add_enabled(ready, egui::Button::new("지금 다시 시작"))
                             .clicked()
                         {
                             self.send("unpause_task", json!({}));
@@ -2949,4 +2965,28 @@ fn usage_rules_rows_ui(ui: &mut egui::Ui, form: &mut TodoForm, rules: &[task_pla
         }
     });
     ui.end_row();
+}
+
+/// Outside the strict hours: the window check and the AI's blocks rest until they start again
+/// (set in the Settings tab's strict mode section).
+fn off_strict_hours_ui(ui: &mut egui::Ui, planner: &PlannerStatus) {
+    let view = &planner.strict_hours;
+    if !view.limited || view.strict_now {
+        return;
+    }
+    crate::style::notice(
+        ui,
+        crate::style::Tone::Information,
+        match view.next_change {
+            Some(next) => format!(
+                "지금은 엄격 시간대 밖입니다. AI의 창 검사와 AI가 건 차단이 쉬고, 하던 일이 있으면 \
+                 일시 정지해 두었다가 엄격 시간대가 다시 시작할 때 이어서 합니다. 엄격 시간대는 \
+                 {}에 다시 시작합니다.",
+                crate::timetable::moment_text(next)
+            ),
+            None => "지금은 엄격 시간대 밖입니다. AI의 창 검사와 AI가 건 차단이 쉽니다. 앞으로 \
+                     일주일 안에 엄격 시간대가 없습니다."
+                .to_string(),
+        },
+    );
 }

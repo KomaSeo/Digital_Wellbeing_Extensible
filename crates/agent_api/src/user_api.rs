@@ -40,7 +40,7 @@
 //! | `cheat_start` | `{}` (cheat time with a daily or weekly budget; no AI) | [`Status`] |
 //! | `cheat_end` | `{}` (ends cheat time early) | [`Status`] |
 //! | `settings_get`   | `{}`                                     | [`machine::settings::SettingsSnapshot`] |
-//! | `settings_put`   | `{ "name": "policy"\|"ai_focus"\|"planner", "content": {…}, "via": "…" }` | [`machine::settings::PutOutcome`] (what is in force now, what was scheduled) |
+//! | `settings_put`   | `{ "name": "ai_focus"\|"planner", "content": {…}, "via": "…" }` | [`machine::settings::PutOutcome`] (what is in force now, what was scheduled) |
 //! | `settings_answer` | `{ "id": "…", "approve": true\|false }` (once the question is due) | [`machine::settings::AnswerOutcome`] |
 //! | `settings_withdraw` | `{ "id": "…" }`                        | `{ "ok": true }` |
 //! | `timetable` | `{ "from": "YYYY-MM-DD", "to": "YYYY-MM-DD" }` | [`task_planner::TimetableEntry`] list |
@@ -176,8 +176,8 @@ pub struct Status {
     /// The block the AI made last: the Focus app asks at once what to do about it.
     #[serde(default)]
     pub last_block: Option<ai_window_check::NewBlock>,
-    /// Programs the enforcer closed (or could not close) lately, newest first: blacklisted
-    /// ones, AI blocks and the lockdown alike, windowless background programs included.
+    /// Programs the enforcer closed (or could not close) lately, newest first: AI blocks and
+    /// the lockdown alike, windowless background programs included.
     #[serde(default)]
     pub recent_kills: Vec<enforcer::BlockEvent>,
     /// Multi-device sync of this PC (`None`: it does not sync). See `docs/sync.md`.
@@ -454,7 +454,8 @@ fn status(api: &AgentApi) -> Status {
 /// the screen, and with no AI check running, no network is no reason to lock either.
 pub fn lockdown_now(planner: Option<&TaskPlanner>) -> Option<machine::lockdown::Lockdown> {
     let unreachable = ai_client::connection::unreachable();
-    let cheating = planner.is_some_and(TaskPlanner::cheating);
+    // Cheat time, or outside the strict hours: nothing is locked for the task.
+    let cheating = planner.is_some_and(|planner| planner.resting(Utc::now()));
     machine::lockdown::lockdown(
         machine::settings::is_protected(&machine::data_dir()),
         &ai_client::connection::current().0,

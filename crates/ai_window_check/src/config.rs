@@ -43,7 +43,7 @@ pub struct AiFocusConfig {
     #[serde(skip)]
     pub task_scope: String,
     /// Cheat time runs (the planner's `CheatSession`): no window checks, and the blocks the
-    /// AI made are not enforced; the always-blocked programs and sites still are. Runtime
+    /// AI made are not enforced. Runtime
     /// only: the planner sets it again after a restart.
     #[serde(skip)]
     pub cheat_active: bool,
@@ -97,10 +97,6 @@ pub struct AiFocusConfig {
     /// them here and each agent drops them from its own blocks file. The panel
     /// forgets an id once no blocks file holds it any more.
     pub unblocked: BTreeSet<String>,
-    /// Websites that are always blocked, as case-insensitive regular expressions searched
-    /// in browser tab titles (an invalid pattern is matched as plain text). A matching tab is
-    /// closed whether or not daily wellbeing is on, without asking the AI.
-    pub always_blocked_sites: BTreeSet<String>,
     /// Programs the service may update as administrator, by their winget id
     /// (`Kakao.KakaoTalk`). The user asks in the Focus app, or the service updates them once
     /// a day; the user never gets administrator rights. See `machine::system_care`.
@@ -144,7 +140,6 @@ impl Default for AiFocusConfig {
             daily_budget_usd: 0.0,
             ended_states: BTreeSet::new(),
             unblocked: BTreeSet::new(),
-            always_blocked_sites: BTreeSet::new(),
             updatable_programs: BTreeSet::new(),
             auto_update_programs: true,
             time_zone: String::new(),
@@ -166,17 +161,6 @@ impl AiFocusConfig {
 
     pub fn is_browser(&self, process_name: &str) -> bool {
         listed(&self.browsers, process_name)
-    }
-
-    /// The always-blocked website pattern a browser tab title matches, if any. The browser's
-    /// own name at the end of the title ("… - Google Chrome") is left out, so a pattern such
-    /// as "google" does not match every tab.
-    pub fn always_blocked_site(&self, title: &str) -> Option<&str> {
-        let page = browser_pages::without_browser_name(title);
-        self.always_blocked_sites
-            .iter()
-            .find(|pattern| enforcer::pattern::matches_part(pattern, page))
-            .map(String::as_str)
     }
 
     /// The effort of window checks; an unknown value counts as "low".

@@ -9,7 +9,7 @@
 //! - `sync_base/<name>.json`: each document as the server last had it, the base of a merge.
 //!
 //! Which local file is which document:
-//! - `policy.json`, `ai_focus.json`, `planner.json`, `planner_state.json`,
+//! - `ai_focus.json`, `planner.json`, `planner_state.json`,
 //!   `settings_protection.json`, `settings_reservations.json`: the same name.
 //! - `grants/<user>.json`, `blocks/<user>.json`, `states/<user>.json`: the same name.
 //! - `usage/<user>.json` (this device's): `usage/<device>/<user>.json`. Another device's usage
