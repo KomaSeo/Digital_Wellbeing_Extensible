@@ -10,6 +10,7 @@
 //! two hours apart). Notes and steps
 //! change nothing the rules depend on and are saved at once (`task_notes_put`).
 
+mod appointment_calendar;
 mod graph;
 mod outline_list;
 mod split;
@@ -116,6 +117,14 @@ pub struct TodoUiState {
     waiting_check_on: String,
     /// The "할 일로 나누기" window, while it is open.
     split: Option<split::SplitWindow>,
+    /// The appointments' calendar: its grid, its first day (`None`: today), and the
+    /// appointment clicked in it; or the list instead.
+    appointment_grid: crate::week_grid::WeekGrid,
+    appointment_first_day: Option<NaiveDate>,
+    appointment_opened: Option<String>,
+    appointment_list_view: bool,
+    /// The form was just opened from the calendar: scroll to it once.
+    appointment_scroll_to_form: bool,
 }
 
 /// Responsibility: Hold the fields of an appointment as the user types them.
@@ -2041,6 +2050,33 @@ impl FocusApp {
              두어서, 약속은 AI 심사 없이 바로 추가됩니다. 반복하는 약속은 다음 번 날짜로 한 줄만 \
              보입니다."
         });
+        // A calendar of seven days (the owner: "이왕이면 나 약속 정하는 것도 그렇게
+        // 바꾸었으면 좋겠어"), or the list of every appointment once.
+        ui.horizontal(|ui| {
+            ui.selectable_value(
+                &mut self.todo_ui.appointment_list_view,
+                false,
+                "달력으로 보기",
+            );
+            ui.selectable_value(
+                &mut self.todo_ui.appointment_list_view,
+                true,
+                "목록으로 보기",
+            );
+        });
+        if !self.todo_ui.appointment_list_view {
+            ui.small(
+                "빈 곳을 끌거나 누르면 그 시간으로 약속 양식이 열립니다. 약속의 위나 아래 가장자리를 \
+                 끌면 시작이나 끝이, 가운데를 끌면 날짜와 시각이 바뀝니다(고치기와 같이 심사됩니다). \
+                 약속을 누르면 고치기, 이번만 빼기, 지우기를 할 수 있습니다.",
+            );
+            self.appointment_calendar_ui(ui, planner);
+        }
+        let appointments = if self.todo_ui.appointment_list_view {
+            appointments
+        } else {
+            Vec::new()
+        };
         for appointment in appointments {
             let series = task_planner::series_id(&appointment.id).to_string();
             ui.horizontal_wrapped(|ui| {
@@ -2158,6 +2194,9 @@ impl FocusApp {
             || (editing.is_some() && self.todo_ui.without_review);
         ui.group(|ui| {
             ui.set_width(ui.available_width());
+            if std::mem::take(&mut self.todo_ui.appointment_scroll_to_form) {
+                ui.scroll_to_cursor(Some(egui::Align::Center));
+            }
             // Only the heading, as the to-do form (the owner: "굳이 이런 말을 붙여서 오해하지
             // 않게").
             ui.strong(if editing.is_some() {

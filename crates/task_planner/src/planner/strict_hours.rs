@@ -13,7 +13,8 @@ use tracing::info;
 const NEXT_CHANGE_DAYS: i64 = 8;
 
 /// One entry of [`StrictHours::times`]: the weekdays it starts on (0 = Monday), its start, and
-/// its end (the next day's when not later than the start). `None` when malformed.
+/// its end (the next day's when not later than the start: "00:00-00:00" is the whole day).
+/// `None` when malformed.
 pub fn parse_strict_span(text: &str) -> Option<(Vec<u8>, NaiveTime, NaiveTime)> {
     let (weekdays, clock) = text.trim().split_once(' ')?;
     let mut days: Vec<u8> = weekdays
@@ -30,7 +31,7 @@ pub fn parse_strict_span(text: &str) -> Option<(Vec<u8>, NaiveTime, NaiveTime)> 
     let (start, end) = clock.trim().split_once('-')?;
     let start = NaiveTime::parse_from_str(start.trim(), "%H:%M").ok()?;
     let end = NaiveTime::parse_from_str(end.trim(), "%H:%M").ok()?;
-    (!days.is_empty() && start != end).then_some((days, start, end))
+    (!days.is_empty()).then_some((days, start, end))
 }
 
 /// `day` at `time` in local time, as UTC (the earlier one in a fold; a time skipped by a

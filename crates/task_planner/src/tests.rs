@@ -4411,6 +4411,13 @@ fn strict_hours_hold_on_their_weekdays_and_over_midnight() {
         !nights.holds_at(local_at(2026, 12, 28, 23, 0)),
         "Monday night"
     );
+    // The same start and end: the whole day.
+    let whole_day = crate::StrictHours {
+        limited: true,
+        times: vec!["0 00:00-00:00".into()],
+    };
+    assert!(whole_day.holds_at(local_at(2026, 12, 21, 23, 59)));
+    assert!(!whole_day.holds_at(local_at(2026, 12, 22, 0, 0)));
     // Limited without any hours: never strict.
     let none = crate::StrictHours {
         limited: true,

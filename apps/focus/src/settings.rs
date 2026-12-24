@@ -44,6 +44,7 @@ use task_planner::{
 
 mod devices;
 mod programs;
+mod strict_hours;
 mod usage_views;
 
 use devices::{device_label, sync_ui};
@@ -417,8 +418,8 @@ pub struct SettingsTab {
     key_check: Arc<Mutex<String>>,
     /// Text typed into the "add" fields of the lists, by list.
     adding: HashMap<&'static str, String>,
-    /// The weekdays chosen for the next strict hours to add (Monday first).
-    strict_days: [bool; 7],
+    /// The strict hours' week grid and its window.
+    strict_hours_editor: strict_hours::StrictHoursEditor,
     /// Settings whose edits take effect at once during a lockdown (the API key).
     fix_now: Vec<Vec<String>>,
     /// The last `system_care_status` answer, and when it was fetched.
@@ -528,7 +529,7 @@ impl SettingsTab {
             new_key: String::new(),
             key_check: Arc::new(Mutex::new(String::new())),
             adding: HashMap::new(),
-            strict_days: [true, true, true, true, true, false, false],
+            strict_hours_editor: Default::default(),
             fix_now: Vec::new(),
             care: None,
             care_fetched_at: None,
@@ -1869,73 +1870,26 @@ impl SettingsTab {
             ui.radio_value(&mut hours.limited, false, "하루 종일 엄격하게");
             ui.radio_value(&mut hours.limited, true, "아래 시간대에만 엄격하게");
             if hours.limited {
-                let mut remove = None;
-                ui.horizontal_wrapped(|ui| {
-                    for (index, time) in hours.times.iter().enumerate() {
-                        if ui
-                            .small_button(format!("{}  x", strict_span_text(time)))
-                            .clicked()
-                        {
-                            remove = Some(index);
-                        }
-                    }
-                    if hours.times.is_empty() {
-                        ui.colored_label(
-                            RED,
-                            "정한 시간대가 없어서, 지금 적용하면 엄격 시간대가 전혀 없습니다.",
-                        );
-                    }
-                });
-                if let Some(index) = remove {
-                    hours.times.remove(index);
-                }
-                ui.horizontal_wrapped(|ui| {
-                    for (index, name) in ["월", "화", "수", "목", "금", "토", "일"]
-                        .iter()
-                        .enumerate()
-                    {
-                        ui.checkbox(&mut self.strict_days[index], *name);
-                    }
-                });
-                let text = self.adding.entry("strict_hours").or_default();
-                let days: String = (0..7)
-                    .filter(|index| self.strict_days[*index])
-                    .map(|index| char::from(b'0' + index as u8))
-                    .collect();
-                let entry = format!("{days} {}", text.trim());
-                let parsed = task_planner::parse_strict_span(&entry);
-                ui.horizontal_wrapped(|ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(text)
-                            .hint_text("예: 09:00-18:00")
-                            .desired_width(140.0),
+                ui.small(
+                    "요일 칸에서 끌면 그 시간이 엄격 시간대가 됩니다. 칸의 위나 아래 가장자리를 끌면 \
+                     시작이나 끝이 바뀌고, 가운데를 끌면 다른 시각이나 요일로 옮겨집니다. 칸을 누르면 \
+                     시각을 적어서 고치거나, 같은 시간을 다른 요일에도 넣거나, 지울 수 있습니다. 시각은 \
+                     15분 단위로 맞춰집니다.",
+                );
+                self.strict_hours_editor.ui(ui, hours);
+                if hours.times.is_empty() {
+                    ui.colored_label(
+                        RED,
+                        "정한 시간대가 없어서, 지금 적용하면 엄격 시간대가 전혀 없습니다.",
                     );
-                    if ui
-                        .add_enabled(parsed.is_some(), egui::Button::new("시간대 추가"))
-                        .clicked()
-                    {
-                        if let Some((days, start, end)) = &parsed {
-                            let days: String =
-                                days.iter().map(|day| char::from(b'0' + day)).collect();
-                            let time = format!(
-                                "{days} {}-{}",
-                                start.format("%H:%M"),
-                                end.format("%H:%M")
-                            );
-                            if !hours.times.contains(&time) {
-                                hours.times.push(time);
-                            }
-                            text.clear();
-                        }
-                    }
-                    if !text.trim().is_empty() && parsed.is_none() {
-                        ui.colored_label(
-                            RED,
-                            "요일을 하나 이상 고르고, \"시작-끝\"을 24시간제로 적으세요. 끝이 시작보다 \
-                             이르면 다음 날 끝납니다(예: 22:00-07:00).",
-                        );
-                    }
-                });
+                } else {
+                    let entries: Vec<String> = hours
+                        .times
+                        .iter()
+                        .map(|time| strict_span_text(time))
+                        .collect();
+                    ui.small(format!("정한 시간대: {}", entries.join(", ")));
+                }
             }
         }
         self.block_bar(ui, &STRICT_HOURS, snapshot, protected);

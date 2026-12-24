@@ -36,6 +36,7 @@ mod style;
 mod timetable;
 mod todo;
 mod tray;
+mod week_grid;
 
 use agent_api::user_api::grants::{GrantEvent, GrantLogEntry};
 use agent_api::user_api::{call, Status};
