@@ -102,7 +102,36 @@ impl FocusApp {
                 if !verdict_record.action.is_empty() {
                     ui.strong(format!("[{}]", action_label(&verdict_record.action)));
                 }
+                self.flag_button_ui(
+                    ui,
+                    format!(
+                        "v{}{}",
+                        verdict_record.at.timestamp(),
+                        verdict_record.process_name
+                    ),
+                    task_planner::reflection::ReflectionKind::WindowCheck,
+                    verdict_record.at,
+                    format!(
+                        "{verdict_label}: {} \"{}\"{}",
+                        verdict_record.process_name,
+                        verdict_record.title,
+                        if verdict_record.action.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" ({})", action_label(&verdict_record.action))
+                        }
+                    ),
+                    format!("AI 이유: {}", verdict_record.reason),
+                );
             });
+            self.flag_form_ui(
+                ui,
+                &format!(
+                    "v{}{}",
+                    verdict_record.at.timestamp(),
+                    verdict_record.process_name
+                ),
+            );
         }
     }
 }

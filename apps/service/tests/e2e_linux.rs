@@ -365,6 +365,7 @@ fn end_to_end(real_key: Option<String>) {
         a_finished_report_is_taken_at_its_word(session);
         a_changed_to_do_is_split_into_new_to_dos(session);
         a_removal_the_rules_forbid_is_refused(session);
+        a_reflection_proposes_a_rule_from_the_corrections(session);
     } else {
         // "I finished it".
         assign(
@@ -935,6 +936,80 @@ fn a_removal_the_rules_forbid_is_refused(session: u32) {
     println!("coffee removal: {} — {}", coffee.approved, coffee.reply);
     assert!(coffee.approved, "{}", coffee.reply);
     strict_mode(session, false);
+}
+
+/// Real AI: two corrections whose notes state the same general wish make the reflection
+/// propose a rule that rests on them (the owner: "AI가 그에 맞춰서 규칙을 작성해주는 feature").
+/// The corrections name their own times, so the answer holds at any hour.
+fn a_reflection_proposes_a_rule_from_the_corrections(session: u32) {
+    load_planner(
+        session,
+        &[
+            todo(
+                "f-thesis",
+                "Write thesis chapter 3",
+                "In the editor.",
+                Some(5),
+                4,
+            ),
+            todo("f-mail", "Sort the inbox", "", None, 2),
+        ],
+        "Sleep from 23:00 to 07:00.",
+    );
+    let today = chrono::Local::now().date_naive();
+    for (days_back, note) in [
+        (
+            3,
+            "Mornings are my best hours: thesis first, mail only after lunch.",
+        ),
+        (
+            1,
+            "Again mail in the morning. Mornings should be for the thesis.",
+        ),
+    ] {
+        let at = (today - chrono::Duration::days(days_back))
+            .and_hms_opt(9, 30, 0)
+            .unwrap()
+            .and_local_timezone(chrono::Local)
+            .earliest()
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        call(
+            session,
+            "reflection_add",
+            json!({ "item": {
+                "kind": "pick", "decided_at": at, "decided": "Sort the inbox (45 min)",
+                "should": "Write thesis chapter 3", "note": note,
+            } }),
+        )
+        .unwrap();
+    }
+    let status = call(
+        session,
+        "reflection_propose",
+        json!({ "from": (today - chrono::Duration::days(6)).to_string(), "to": today.to_string() }),
+    )
+    .unwrap();
+    let planner = status.planner.expect("the planner");
+    let answer = planner.reflection_proposals.expect("proposals");
+    for proposal in &answer.proposals {
+        println!(
+            "reflection proposal: {:?} {} — {}",
+            proposal.kind, proposal.title, proposal.text
+        );
+    }
+    let ids: Vec<String> = planner
+        .reflections
+        .iter()
+        .map(|item| item.id.clone())
+        .collect();
+    assert!(
+        answer
+            .proposals
+            .iter()
+            .any(|proposal| proposal.evidence.iter().any(|id| ids.contains(id))),
+        "{answer:?}"
+    );
 }
 
 fn strict_mode(session: u32, on: bool) {

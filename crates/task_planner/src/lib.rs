@@ -20,6 +20,7 @@ mod model;
 pub mod outline;
 mod phone_list;
 mod planner;
+pub mod reflection;
 mod settings_file;
 pub mod time;
 

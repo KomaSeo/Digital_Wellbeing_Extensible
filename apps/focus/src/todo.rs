@@ -349,6 +349,7 @@ impl FocusApp {
         crate::style::section(ui, "데일리 웰빙");
         self.split_window_ui(ui.ctx());
         if let Some(planner) = &planner {
+            self.reflection_banner_ui(ui, planner);
             self.cheat_ui(ui, planner);
             off_strict_hours_ui(ui, planner);
         }
@@ -508,11 +509,30 @@ impl FocusApp {
                 }
             }
             ui.strong(&assignment.task);
-            ui.small(format!(
-                "{} — {}부터",
-                assignment.why,
-                local_time(assignment.at)
-            ));
+            let assignment_key = format!("a{}", assignment.at.timestamp());
+            ui.horizontal_wrapped(|ui| {
+                ui.small(format!(
+                    "{} — {}부터",
+                    assignment.why,
+                    local_time(assignment.at)
+                ));
+                self.flag_button_ui(
+                    ui,
+                    assignment_key.clone(),
+                    task_planner::reflection::ReflectionKind::Pick,
+                    assignment.at,
+                    match assignment.until {
+                        Some(until) => format!(
+                            "{} ({}분)",
+                            assignment.task,
+                            (until - assignment.at).num_minutes()
+                        ),
+                        None => assignment.task.clone(),
+                    },
+                    format!("AI 이유: {}", assignment.why),
+                );
+            });
+            self.flag_form_ui(ui, &assignment_key);
             // The to-do as the user wrote it, under what the AI made of it (the owner: "일 하기
             // 창에서 AI 지시문 및 판단 결과만 나오는 데 할 일의 원문도 뜨게 만들어줘").
             if let Some(todo) = assignment.todo_id.as_deref().and_then(|todo_id| {
@@ -1522,16 +1542,27 @@ impl FocusApp {
                         "4글자 이상 적어야 보낼 수 있습니다."
                     });
                 }
-                if let Some(decision) = &self.shared.lock().decision {
+                let decision = self.shared.lock().decision.clone();
+                if let Some(decision) = &decision {
                     let (color, label) = if decision.approved {
                         (GREEN, "승인")
                     } else {
                         (RED, "거절")
                     };
+                    let decision_key = format!("d{}", decision.at.timestamp());
                     ui.horizontal_wrapped(|ui| {
                         ui.colored_label(color, label);
                         ui.label(&decision.reply);
+                        self.flag_button_ui(
+                            ui,
+                            decision_key.clone(),
+                            task_planner::reflection::ReflectionKind::ChangeReview,
+                            decision.at,
+                            format!("{label}: {:?} (하던 일: {})", decision.request, decision.from_task),
+                            format!("이유: {} / AI 답: {}", decision.reason, decision.reply),
+                        );
                     });
+                    self.flag_form_ui(ui, &decision_key);
                     // What the AI changed in the list with it.
                     for line in &decision.list_summary {
                         ui.small(format!("할 일 목록: {line}"));
@@ -1972,7 +2003,28 @@ impl FocusApp {
             };
             ui.colored_label(color, label);
             ui.label(format!("{summary}: {}", record.reply));
+            if !record.ai_failed && record.via != "reflection" {
+                let kind = if matches!(
+                    record.change,
+                    TodoChange::AddAppointment { .. }
+                        | TodoChange::EditAppointment { .. }
+                        | TodoChange::RemoveAppointment { .. }
+                ) {
+                    task_planner::reflection::ReflectionKind::Appointment
+                } else {
+                    task_planner::reflection::ReflectionKind::TodoChange
+                };
+                self.flag_button_ui(
+                    ui,
+                    format!("c{}", record.id),
+                    kind,
+                    record.at,
+                    format!("{label}: {summary}"),
+                    format!("이유: {} / AI 답: {}", record.reason, record.reply),
+                );
+            }
         });
+        self.flag_form_ui(ui, &format!("c{}", record.id));
         if record.approved {
             return;
         }

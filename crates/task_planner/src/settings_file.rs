@@ -38,6 +38,8 @@ fn direction(path: &[&str], edit: &Edit, in_force: &Value) -> Direction {
             _ => Direction::Looser,
         },
         ["strict_hours", "times"] => adding_is_stricter(edit),
+        // Only when the reminder comes: neither stricter nor looser.
+        ["reflection_reminder", ..] => Direction::Neutral,
         _ => Direction::Looser,
     }
 }

@@ -591,6 +591,15 @@ pub trait Advisor: Send + Sync {
         &self,
         request: &AppointmentRequest,
     ) -> Result<AppointmentReview, JudgeError>;
+    /// Rule changes for the reflection box (`돌아보기`). Not every advisor proposes them.
+    fn propose_rules(
+        &self,
+        _request: &crate::reflection::RulesRequest,
+    ) -> Result<crate::reflection::RulesAnswer, JudgeError> {
+        Err(JudgeError::BadResponse(
+            "this advisor proposes no rules".into(),
+        ))
+    }
 }
 
 pub type AdvisorProvider =
@@ -723,6 +732,25 @@ impl Advisor for ClaudeAdvisor {
             request.instructions,
             question(request.life_rules, request.open, appointment_text(request)),
             appointment_review_schema(),
+            &self.effort,
+        )
+    }
+
+    fn propose_rules(
+        &self,
+        request: &crate::reflection::RulesRequest,
+    ) -> Result<crate::reflection::RulesAnswer, JudgeError> {
+        // A rare call that weighs many corrections at once: the decision effort, no states
+        // (it changes no decision of the moment).
+        self.client.structured(
+            &self.purpose("reflection rules"),
+            crate::reflection::RULES_PROMPT,
+            uncached(question(
+                request.life_rules,
+                request.open,
+                crate::reflection::rules_text(request),
+            )),
+            crate::reflection::rules_schema(),
             &self.effort,
         )
     }

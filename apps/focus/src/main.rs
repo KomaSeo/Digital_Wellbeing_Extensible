@@ -27,6 +27,7 @@ mod fonts;
 mod help;
 mod login;
 mod path_picker;
+mod reflection;
 mod relay_window;
 mod reopen;
 mod settings;
@@ -147,6 +148,8 @@ enum Tab {
     Blocking,
     Settings,
     Statistics,
+    /// "돌아보기": the reflection box and the AI's rule proposals.
+    Reflection,
     Help,
 }
 
@@ -157,6 +160,8 @@ struct FocusApp {
     /// Set by the tray thread: switch to the Settings tab on the next frame.
     open_settings: Arc<AtomicBool>,
     settings: settings::SettingsTab,
+    /// The reflection's screens and its "틀렸어요" forms.
+    reflection: reflection::ReflectionState,
     session: u32,
     context: egui::Context,
     shared: Arc<Mutex<Shared>>,
@@ -262,6 +267,7 @@ impl FocusApp {
             tab: Tab::Work,
             open_settings,
             settings: settings::SettingsTab::new(session),
+            reflection: Default::default(),
             session,
             context,
             shared,
@@ -288,6 +294,11 @@ impl FocusApp {
     }
 
     /// Send a request on a background thread; the reply replaces the status.
+    /// Show the 돌아보기 tab next (from the Work tab's reminder).
+    pub(crate) fn open_reflection_tab(&mut self) {
+        self.tab = Tab::Reflection;
+    }
+
     fn send(&self, method: &'static str, params: Value) {
         if self.pending.swap(true, Ordering::SeqCst) {
             return;
@@ -428,7 +439,8 @@ impl FocusApp {
                 ui.spinner();
             }
         });
-        if let Some(entry) = &self.shared.lock().access {
+        let access = self.shared.lock().access.clone();
+        if let Some(entry) = &access {
             let approved = matches!(entry.event, GrantEvent::Requested { approved: true, .. });
             let granted = match entry.event {
                 GrantEvent::Requested {
@@ -444,10 +456,20 @@ impl FocusApp {
             } else {
                 (RED, "거절됨")
             };
+            let access_key = format!("g{}", entry.at.timestamp());
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(color, label);
                 ui.label(&entry.message);
+                self.flag_button_ui(
+                    ui,
+                    access_key.clone(),
+                    task_planner::reflection::ReflectionKind::AccessReview,
+                    entry.at,
+                    format!("{label}: {} ({})", entry.target.label(), entry.purpose),
+                    format!("AI 답: {}", entry.message),
+                );
             });
+            self.flag_form_ui(ui, &access_key);
         }
     }
 
@@ -740,6 +762,20 @@ impl eframe::App for FocusApp {
                 ui.selectable_value(&mut self.tab, Tab::Blocking, "차단");
                 ui.selectable_value(&mut self.tab, Tab::Settings, "설정");
                 ui.selectable_value(&mut self.tab, Tab::Statistics, "통계");
+                // The box's count, so a full one is seen.
+                let in_box = match &status {
+                    Some(Ok(status)) => status
+                        .planner
+                        .as_ref()
+                        .map_or(0, |planner| planner.reflections.len()),
+                    _ => 0,
+                };
+                let label = if in_box > 0 {
+                    format!("돌아보기 ({in_box})")
+                } else {
+                    "돌아보기".to_string()
+                };
+                ui.selectable_value(&mut self.tab, Tab::Reflection, label);
                 ui.selectable_value(&mut self.tab, Tab::Help, "도움말");
             });
         });
@@ -883,6 +919,7 @@ impl eframe::App for FocusApp {
                         }
                     }
                     Tab::Statistics => self.statistics_tab(ui, &status),
+                    Tab::Reflection => self.reflection_tab(ui, &status),
                     Tab::Help => {
                         if help::help_tab(ui) {
                             self.tab = Tab::Settings;

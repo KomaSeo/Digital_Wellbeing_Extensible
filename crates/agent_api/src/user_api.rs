@@ -481,6 +481,207 @@ pub fn lockdown_now(planner: Option<&TaskPlanner>) -> Option<machine::lockdown::
     )
 }
 
+/// Apply the chosen reflection proposals: the rule texts and usage rules through the settings
+/// like any edit (in strict mode a looser one is a scheduled update), a to-do edit as a to-do
+/// change (reviewed as the owner set it). Returns one line per proposal for the screen.
+fn apply_reflection(
+    planner: &TaskPlanner,
+    data_directory: &std::path::Path,
+    chosen: &Value,
+) -> Result<Vec<String>, String> {
+    use machine::setting_edits::Edit;
+    use task_planner::reflection::{instruction_in_force, with_sentence, ProposalKind};
+    let proposals = planner
+        .status()
+        .reflection_proposals
+        .ok_or("돌아보기 제안이 없습니다. 먼저 제안을 받으세요")?
+        .proposals;
+    let chosen: Vec<(String, Option<String>)> = chosen
+        .as_array()
+        .ok_or("params.chosen: a list")?
+        .iter()
+        .filter_map(|entry| {
+            let id = entry["id"].as_str()?.to_string();
+            let text = entry["text"].as_str().map(str::to_string);
+            Some((id, text))
+        })
+        .collect();
+    let config = planner.config_store().get();
+    let mut life_rules = config.life_rules.clone();
+    let mut appointment_rules = config.appointment_rules.clone();
+    let mut edits: Vec<Edit> = Vec::new();
+    // Each proposal's line, and the edit path it waits on (to tell applied from scheduled).
+    let mut lines: Vec<(String, Option<Vec<String>>)> = Vec::new();
+    let now = Utc::now();
+    for (index, (id, own_text)) in chosen.iter().enumerate() {
+        let Some(proposal) = proposals.iter().find(|proposal| &proposal.id == id) else {
+            continue;
+        };
+        let text = own_text
+            .clone()
+            .filter(|text| !text.trim().is_empty())
+            .unwrap_or_else(|| proposal.text.clone());
+        let path = |keys: &[&str]| keys.iter().map(|key| key.to_string()).collect::<Vec<_>>();
+        match proposal.kind {
+            ProposalKind::LifeRules => {
+                life_rules = with_sentence(&life_rules, &text);
+                lines.push((proposal.title.clone(), Some(path(&["life_rules"]))));
+            }
+            ProposalKind::AppointmentRules => {
+                appointment_rules = with_sentence(&appointment_rules, &text);
+                lines.push((proposal.title.clone(), Some(path(&["appointment_rules"]))));
+            }
+            ProposalKind::UsageRule => {
+                let rule_id = format!("u{}{index}", now.timestamp_millis());
+                edits.push(Edit::PutListItem {
+                    path: path(&["usage_rules"]),
+                    id: rule_id.clone(),
+                    item: Some(json!({ "id": rule_id, "when": proposal.when, "rule": text })),
+                });
+                lines.push((proposal.title.clone(), Some(path(&["usage_rules"]))));
+            }
+            ProposalKind::Instruction => {
+                let Some(in_force) = instruction_in_force(&config.instructions, &proposal.which)
+                else {
+                    continue;
+                };
+                edits.push(Edit::Set {
+                    path: path(&["instructions", &proposal.which]),
+                    value: json!(with_sentence(&in_force, &text)),
+                });
+                lines.push((
+                    proposal.title.clone(),
+                    Some(path(&["instructions", &proposal.which])),
+                ));
+            }
+            ProposalKind::TodoEdit => {
+                let change = TodoChange::Edit {
+                    todo_id: proposal.todo_id.clone(),
+                    todo: ProposalInput {
+                        constraints: if text.trim().is_empty() {
+                            proposal.constraints.clone()
+                        } else {
+                            text.clone()
+                        },
+                        estimate_minutes: (proposal.estimate_minutes > 0)
+                            .then_some(proposal.estimate_minutes),
+                        priority: (proposal.priority > 0).then_some(proposal.priority),
+                        ..Default::default()
+                    },
+                };
+                let line = match run_todo_change(
+                    planner,
+                    data_directory,
+                    change,
+                    &format!("돌아보기: {}", proposal.why),
+                    "reflection",
+                ) {
+                    Ok(record) if record.approved => format!("{}: 적용됨", proposal.title),
+                    Ok(record) => {
+                        format!("{}: 받아들여지지 않음 ({})", proposal.title, record.reply)
+                    }
+                    Err(error) => format!("{}: 적용하지 못함 ({error})", proposal.title),
+                };
+                lines.push((line, None));
+            }
+        }
+    }
+    if life_rules != config.life_rules {
+        edits.push(Edit::Set {
+            path: vec!["life_rules".into()],
+            value: json!(life_rules),
+        });
+    }
+    if appointment_rules != config.appointment_rules {
+        edits.push(Edit::Set {
+            path: vec!["appointment_rules".into()],
+            value: json!(appointment_rules),
+        });
+    }
+    // The scheduled edits as described ("instructions.pick = …"), by their paths.
+    let scheduled: Vec<String> = if edits.is_empty() {
+        Vec::new()
+    } else {
+        let outcome = machine::settings::put_separately(
+            data_directory,
+            now,
+            task_planner::SETTINGS_FILE.name,
+            &edits,
+            "reflection",
+            "돌아보기에서 고른 규칙 제안",
+        )?;
+        planner
+            .config_store()
+            .reload()
+            .map_err(|error| error.to_string())?;
+        outcome
+            .scheduled
+            .map(|update| update.edits)
+            .unwrap_or_default()
+    };
+    Ok(lines
+        .into_iter()
+        .map(|(line, waits_on)| match waits_on {
+            None => line,
+            Some(path)
+                if scheduled
+                    .iter()
+                    .any(|described| described.starts_with(&path.join("."))) =>
+            {
+                format!("{line}: 예약됨 (확인 질문에 답하면 적용됩니다)")
+            }
+            Some(_) => format!("{line}: 적용됨"),
+        })
+        .collect())
+}
+
+/// A to-do change as the To-do tab sends it, reviewed as the protection says, and put in force
+/// when approved (also for the reflection's to-do edits).
+fn run_todo_change(
+    planner: &TaskPlanner,
+    data_directory: &std::path::Path,
+    change: TodoChange,
+    reason: &str,
+    via: &str,
+) -> Result<task_planner::TodoChangeRecord, String> {
+    // In the setup stage anyone may change anything at once, so editing and removing
+    // a to-do needs no AI there (the owner's request); additions still go to the AI,
+    // which also fills in the new to-do.
+    let record = if machine::settings::is_protected(data_directory) {
+        planner.review_todo_change(Utc::now(), change, reason, via)
+    } else {
+        planner.todo_change_without_review(Utc::now(), change, reason, via)
+    }
+    .map_err(|error| error.to_string())?;
+    if record.approved {
+        // Approved (by the AI, or in the setup stage): in force at once.
+        // Skipping one day of a repeating appointment writes nothing to the list.
+        let writes = planner.writes_for(&record);
+        if !writes.is_empty() {
+            machine::settings::apply_now(
+                data_directory,
+                task_planner::SETTINGS_FILE.name,
+                &todo_list_edits(&writes),
+            )?;
+            planner
+                .config_store()
+                .reload()
+                .map_err(|error| error.to_string())?;
+        }
+        // An edited appointment that runs now starts again on its new times.
+        if let TodoChange::EditAppointment { appointment_id, .. } = &record.change {
+            planner
+                .appointment_edited(Utc::now(), appointment_id)
+                .map_err(|error| error.to_string())?;
+        }
+        // The steps go with their parts; the current task may go on as a new to-do.
+        planner
+            .split_applied(Utc::now(), &record)
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(record)
+}
+
 /// The settings edits that write `writes` to `planner.json`.
 /// Put `writes` into `planner.json` at once (they come from the user's own decisions, like a
 /// to-do from the waiting list) and reload it.
@@ -1181,41 +1382,7 @@ pub fn dispatch(api: &AgentApi, method: &str, params: &Value) -> Result<Value, S
             };
             let via = params["via"].as_str().unwrap_or("to-do tab");
             let reason = params["reason"].as_str().unwrap_or_default();
-            // In the setup stage anyone may change anything at once, so editing and removing
-            // a to-do needs no AI there (the owner's request); additions still go to the AI,
-            // which also fills in the new to-do.
-            let record = if machine::settings::is_protected(&data_directory) {
-                planner.review_todo_change(Utc::now(), change, reason, via)
-            } else {
-                planner.todo_change_without_review(Utc::now(), change, reason, via)
-            }
-            .map_err(|error| error.to_string())?;
-            if record.approved {
-                // Approved (by the AI, or in the setup stage): in force at once.
-                // Skipping one day of a repeating appointment writes nothing to the list.
-                let writes = planner.writes_for(&record);
-                if !writes.is_empty() {
-                    machine::settings::apply_now(
-                        &data_directory,
-                        task_planner::SETTINGS_FILE.name,
-                        &todo_list_edits(&writes),
-                    )?;
-                    planner
-                        .config_store()
-                        .reload()
-                        .map_err(|error| error.to_string())?;
-                }
-                // An edited appointment that runs now starts again on its new times.
-                if let TodoChange::EditAppointment { appointment_id, .. } = &record.change {
-                    planner
-                        .appointment_edited(Utc::now(), appointment_id)
-                        .map_err(|error| error.to_string())?;
-                }
-                // The steps go with their parts; the current task may go on as a new to-do.
-                planner
-                    .split_applied(Utc::now(), &record)
-                    .map_err(|error| error.to_string())?;
-            }
+            let record = run_todo_change(planner, &data_directory, change, reason, via)?;
             last_proposal = Some(ProposalRecord {
                 at: record.at,
                 item: record
@@ -1228,6 +1395,50 @@ pub fn dispatch(api: &AgentApi, method: &str, params: &Value) -> Result<Value, S
                 reply: record.reply.clone(),
             });
             last_todo_change = Some(record);
+        }
+        // The reflection (돌아보기): the box, the AI's proposals, applying the ones chosen.
+        "reflection_add" => {
+            let planner = api.planner.as_ref().ok_or("no task planner")?;
+            let input: task_planner::reflection::ReflectionInput =
+                serde_json::from_value(params["item"].clone())
+                    .map_err(|error| format!("params.item: {error}"))?;
+            planner
+                .add_reflection(Utc::now(), input)
+                .map_err(|error| error.to_string())?;
+        }
+        "reflection_remove" => {
+            let planner = api.planner.as_ref().ok_or("no task planner")?;
+            let id = params["id"].as_str().ok_or("params.id required")?;
+            planner
+                .remove_reflection(id)
+                .map_err(|error| error.to_string())?;
+        }
+        "reflection_put_off" => {
+            let planner = api.planner.as_ref().ok_or("no task planner")?;
+            planner
+                .put_off_reflection(Utc::now())
+                .map_err(|error| error.to_string())?;
+        }
+        "reflection_propose" => {
+            let planner = api.planner.as_ref().ok_or("no task planner")?;
+            let date = |key: &str| -> Result<chrono::NaiveDate, String> {
+                params[key]
+                    .as_str()
+                    .and_then(|text| text.parse().ok())
+                    .ok_or(format!("params.{key}: a date like 2026-11-03"))
+            };
+            planner
+                .propose_rules(Utc::now(), date("from")?, date("to")?)
+                .map_err(|error| error.to_string())?;
+        }
+        // `{ "chosen": [{ "id": "p1", "text": "…" }] }`: the proposals to apply, with the
+        // user's own wording when they changed it.
+        "reflection_apply" => {
+            let planner = api.planner.as_ref().ok_or("no task planner")?;
+            let result = apply_reflection(planner, &data_directory, &params["chosen"])?;
+            planner
+                .finish_reflection(Utc::now(), result)
+                .map_err(|error| error.to_string())?;
         }
         "task_notes_put" => {
             let planner = api.planner.as_ref().ok_or("no task planner")?;

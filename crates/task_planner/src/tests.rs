@@ -81,6 +81,31 @@ impl Advisor for FakeAdvisor {
         })
     }
 
+    fn propose_rules(
+        &self,
+        request: &crate::reflection::RulesRequest,
+    ) -> Result<crate::reflection::RulesAnswer, JudgeError> {
+        // One proposal from every item, one about a to-do that is not on the list (dropped),
+        // and the last item made no rule of.
+        let ids: Vec<String> = request.items.iter().map(|item| item.id.clone()).collect();
+        *self.saw_rules.lock() = crate::reflection::rules_text(request);
+        Ok(serde_json::from_value(serde_json::json!({
+            "proposals": [
+                { "kind": "life_rules", "title": "오전엔 논문", "text": "오전에는 논문을 먼저 한다.",
+                  "which": "", "todo_id": "", "constraints": "", "estimate_minutes": 0, "priority": 0,
+                  "when": "", "evidence": ids[..ids.len() - 1].to_vec(), "why": "두 번" },
+                { "kind": "todo_edit", "title": "없는 할 일", "text": "", "which": "", "todo_id": "nope",
+                  "constraints": "x", "estimate_minutes": 0, "priority": 0, "when": "",
+                  "evidence": [], "why": "" },
+                { "kind": "instruction", "title": "없는 지시문", "text": "y", "which": "nope",
+                  "todo_id": "", "constraints": "", "estimate_minutes": 0, "priority": 0, "when": "",
+                  "evidence": [], "why": "" }
+            ],
+            "not_ruled": [{ "evidence": [ids.last().unwrap(), "unknown"], "why": "한 번뿐" }]
+        }))
+        .unwrap())
+    }
+
     fn review_appointment(
         &self,
         request: &AppointmentRequest,
@@ -4599,4 +4624,177 @@ fn a_deadline_may_have_a_time_of_day() {
     let older: TodoItem =
         serde_json::from_value(serde_json::json!({ "id": "x", "title": "x" })).unwrap();
     assert_eq!(older.deadline_time, None);
+}
+
+#[test]
+fn the_reflection_reminder_comes_at_the_chosen_interval() {
+    // The owner: "돌아보기 알림이 오는 시간과 간격도 설정할 수 있도록".
+    use crate::reflection::{ReflectionReminder, ReminderInterval};
+    // 2026-12-27 is a Sunday.
+    let weekly = ReflectionReminder::default();
+    assert_eq!(
+        weekly.last_due(local_at(2026, 12, 27, 20, 59)),
+        Some(local_at(2026, 12, 20, 21, 0))
+    );
+    assert_eq!(
+        weekly.last_due(local_at(2026, 12, 27, 21, 0)),
+        Some(local_at(2026, 12, 27, 21, 0))
+    );
+    assert_eq!(
+        weekly.next_due(local_at(2026, 12, 27, 21, 0)),
+        Some(local_at(2027, 1, 3, 21, 0))
+    );
+    let daily = ReflectionReminder {
+        interval: ReminderInterval::Daily,
+        time: "08:30".into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        daily.next_due(local_at(2026, 12, 23, 9, 0)),
+        Some(local_at(2026, 12, 24, 8, 30))
+    );
+    // Every second week from the week of the anchor.
+    let biweekly = ReflectionReminder {
+        interval: ReminderInterval::Biweekly,
+        weekday: 4,
+        anchor: chrono::NaiveDate::from_ymd_opt(2026, 12, 21),
+        ..Default::default()
+    };
+    assert_eq!(
+        biweekly.next_due(local_at(2026, 12, 21, 0, 0)),
+        Some(local_at(2026, 12, 25, 21, 0))
+    );
+    assert_eq!(
+        biweekly.next_due(local_at(2026, 12, 26, 0, 0)),
+        Some(local_at(2027, 1, 8, 21, 0))
+    );
+    // The 31st in a shorter month is its last day.
+    let monthly = ReflectionReminder {
+        interval: ReminderInterval::Monthly,
+        day_of_month: 31,
+        ..Default::default()
+    };
+    assert_eq!(
+        monthly.next_due(local_at(2027, 2, 1, 0, 0)),
+        Some(local_at(2027, 2, 28, 21, 0))
+    );
+    let off = ReflectionReminder {
+        interval: ReminderInterval::Off,
+        ..Default::default()
+    };
+    assert!(off.next_due(Utc::now()).is_none() && off.last_due(Utc::now()).is_none());
+}
+
+#[test]
+fn a_reflection_turns_the_box_into_proposals_and_empties_what_they_used() {
+    // The owner: "각 AI 판단에 대해서 사용자가 생각하는 \"잘못된 판단\"을 그 즉시 기록하고 이후에
+    // 처리할 수 있는 기능 + … 달라졌어야 하는 할 일을 체크 … AI가 그에 맞춰서 규칙을 작성".
+    use crate::reflection::{ProposalKind, ReflectionInput, ReflectionKind};
+    let fixture = harness(true, &["a"]);
+    let now = local_at(2026, 12, 27, 21, 30);
+    // Nothing to remind of while the box is empty.
+    assert!(fixture.planner.reflection_due(now).is_none());
+    let input = |kind, decided: &str, should: &str| ReflectionInput {
+        decided_at: Some(now - chrono::Duration::days(2)),
+        kind: Some(kind),
+        decided: decided.into(),
+        should: should.into(),
+        note: "오전엔 집중이 잘 됨".into(),
+        ..Default::default()
+    };
+    // What should have happened is needed.
+    assert!(fixture
+        .planner
+        .add_reflection(now, input(ReflectionKind::Pick, "메일 정리", ""))
+        .is_err());
+    let first = fixture
+        .planner
+        .add_reflection(
+            now,
+            input(ReflectionKind::Pick, "메일 정리 45분", "3장 초안 쓰기"),
+        )
+        .unwrap();
+    let second = fixture
+        .planner
+        .add_reflection(
+            now + chrono::Duration::milliseconds(1),
+            input(
+                ReflectionKind::Timetable,
+                "월 10:00 메일 정리",
+                "3장 초안 쓰기",
+            ),
+        )
+        .unwrap();
+    let third = fixture
+        .planner
+        .add_reflection(
+            now + chrono::Duration::milliseconds(2),
+            input(ReflectionKind::WindowCheck, "YouTube 강의 차단", "허용"),
+        )
+        .unwrap();
+    // The weekly reminder (Sunday 21:00) came and the box has something.
+    assert_eq!(
+        fixture.planner.reflection_due(now),
+        Some(local_at(2026, 12, 27, 21, 0))
+    );
+    let today = now.with_timezone(&chrono::Local).date_naive();
+    assert!(fixture
+        .planner
+        .propose_rules(now, today, today - chrono::Duration::days(1))
+        .is_err());
+    let answer = fixture
+        .planner
+        .propose_rules(now, today - chrono::Duration::days(6), today)
+        .unwrap();
+    // The question showed the corrections with their ids and notes.
+    let asked = fixture.advisor.saw_rules.lock().clone();
+    assert!(
+        asked.contains(&format!("[{}] choice of the next task", first.id)),
+        "{asked}"
+    );
+    assert!(
+        asked.contains("owner's note: \"오전엔 집중이 잘 됨\""),
+        "{asked}"
+    );
+    // Proposals about a to-do or an instruction that do not exist are dropped; evidence that
+    // is not in the box too.
+    assert_eq!(answer.proposals.len(), 1);
+    assert_eq!(answer.proposals[0].kind, ProposalKind::LifeRules);
+    assert_eq!(
+        answer.proposals[0].evidence,
+        vec![first.id.clone(), second.id.clone()]
+    );
+    assert_eq!(answer.not_ruled[0].evidence, vec![third.id.clone()]);
+    // Done: the items the proposals rested on leave the box; the one made no rule of stays.
+    fixture
+        .planner
+        .finish_reflection(now, vec!["오전엔 논문: 적용됨".into()])
+        .unwrap();
+    let status = fixture.planner.status();
+    let left: Vec<String> = status
+        .reflections
+        .iter()
+        .map(|item| item.id.clone())
+        .collect();
+    assert_eq!(left, vec![third.id]);
+    assert!(status.reflection_proposals.is_none());
+    assert_eq!(
+        status.reflection_result,
+        vec!["오전엔 논문: 적용됨".to_string()]
+    );
+    // And the reminder waits for its next time.
+    assert!(fixture.planner.reflection_due(now).is_none());
+}
+
+#[test]
+fn a_sentence_goes_on_its_own_line_and_the_instruction_in_force_is_extended() {
+    use crate::reflection::{instruction_in_force, with_sentence};
+    assert_eq!(with_sentence("", " 첫 규칙 "), "첫 규칙");
+    assert_eq!(with_sentence("하나.\n", "둘."), "하나.\n둘.");
+    let instructions = crate::PlannerInstructions::default();
+    assert_eq!(
+        instruction_in_force(&instructions, "pick").unwrap(),
+        crate::advisor::PICK_PROMPT
+    );
+    assert!(instruction_in_force(&instructions, "week_plan").is_none());
 }

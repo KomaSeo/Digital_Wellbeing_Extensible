@@ -40,6 +40,7 @@ use thiserror::Error;
 use tracing::info;
 
 pub(crate) mod cheat;
+pub(crate) mod reflection;
 pub(crate) mod simulation;
 pub(crate) mod strict_hours;
 pub use cheat::parse_time_of_day;
@@ -112,6 +113,8 @@ pub enum PlannerError {
     NoCheatLeft,
     #[error("약속 중에는 비상 사용을 시작할 수 없습니다")]
     CheatDuringAppointment,
+    #[error("{0}")]
+    Reflection(String),
     #[error("지금은 엄격 시간대 밖이라서 창 검사와 차단이 이미 쉬고 있습니다")]
     CheatOffStrictHours,
     #[error("약속은 시각이 정해져 있어서 일시 정지할 수 없습니다")]
@@ -563,6 +566,12 @@ impl TaskPlanner {
             waiting: state.waiting.clone(),
             cheat: self.cheat_view(&state, now),
             strict_hours: self.strict_hours_view(now),
+            reflections: state.reflections.clone(),
+            reflection_proposals: state.reflection_proposals.clone(),
+            reflection_result: state.reflection_result.clone(),
+            reflection_reminder: self.config.get().reflection_reminder,
+            reflection_due: self.reflection_due(now),
+            reflection_next: self.config.get().reflection_reminder.next_due(now),
             open_todos,
         }
     }
@@ -3426,6 +3435,16 @@ fn content_changed(draft: &ProposalInput) -> bool {
 }
 
 /// `now` in local time as the AI reads it (the real time, or a simulation's).
+/// The start of `day` in local time, as UTC.
+fn local_midnight_for(day: NaiveDate) -> DateTime<Utc> {
+    day.and_hms_opt(0, 0, 0)
+        .and_then(|midnight| midnight.and_local_timezone(Local).earliest())
+        .map_or_else(
+            || day.and_time(chrono::NaiveTime::MIN).and_utc(),
+            |midnight| midnight.with_timezone(&Utc),
+        )
+}
+
 fn local_now_text(now: DateTime<Utc>) -> String {
     now.with_timezone(&Local)
         .format("%Y-%m-%d %A %H:%M")

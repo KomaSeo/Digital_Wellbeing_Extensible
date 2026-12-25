@@ -200,6 +200,12 @@ const USAGE_RULES: Block = Block {
     paths: &[&["usage_rules"]],
     has_default: false,
 };
+const REFLECTION_REMINDER: Block = Block {
+    id: "reflection_reminder",
+    file: "planner",
+    paths: &[&["reflection_reminder"]],
+    has_default: false,
+};
 const STRICT_HOURS: Block = Block {
     id: "strict_hours",
     file: "planner",
@@ -301,7 +307,7 @@ const TIME_ZONE: Block = Block {
     has_default: false,
 };
 /// Every group; an edit outside them (such as a timestamp) is not the user's.
-const BLOCKS: [&Block; 31] = [
+const BLOCKS: [&Block; 32] = [
     &API_KEY,
     &MODEL,
     &BUDGET,
@@ -333,6 +339,7 @@ const BLOCKS: [&Block; 31] = [
     &CONFIRMATIONS,
     &TIME_ZONE,
     &STRICT_HOURS,
+    &REFLECTION_REMINDER,
 ];
 
 /// `"01234 09:00-18:00"` as the user reads it: "평일 09:00~18:00".
@@ -1819,6 +1826,8 @@ impl SettingsTab {
                 });
         }
 
+        self.reflection_reminder_ui(ui, snapshot, protected);
+
         // Try the rules on a virtual day (the owner: "AI규칙창 아래에 시뮬레이션 돌려보기를
         // 하나 만들어줄래?").
         let in_force: Option<PlannerConfig> = snapshot
@@ -1828,6 +1837,93 @@ impl SettingsTab {
         let draft = self.drafts.as_ref().map(|drafts| drafts.planner.clone());
         self.simulation
             .ui(ui, self.session, draft.as_ref(), in_force.as_ref());
+    }
+
+    /// When the reflection reminder comes (the owner: "돌아보기 알림이 오는 시간과 간격도
+    /// 설정할 수 있도록"): every day, week, second week or month, on a weekday or day of the
+    /// month, at a time. Only a reminder: it applies at once in strict mode too.
+    fn reflection_reminder_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        snapshot: &SettingsSnapshot,
+        protected: bool,
+    ) {
+        use task_planner::reflection::ReminderInterval;
+        crate::style::section(ui, "돌아보기 알림");
+        ui.label(
+            "돌아보기 함에 담긴 것이 있으면, 정한 때에 일하기 탭에 \"돌아보기 할 때입니다\"가 나옵니다. \
+             함이 비어 있으면 알리지 않습니다. 알림은 규칙이 아니라서 엄격 모드에서도 바로 바뀝니다.",
+        );
+        if let Some(drafts) = &mut self.drafts {
+            let reminder = &mut drafts.planner.reflection_reminder;
+            const WEEKDAYS: [&str; 7] = [
+                "월요일",
+                "화요일",
+                "수요일",
+                "목요일",
+                "금요일",
+                "토요일",
+                "일요일",
+            ];
+            ui.horizontal_wrapped(|ui| {
+                ui.label("간격");
+                for (interval, label) in [
+                    (ReminderInterval::Off, "끄기"),
+                    (ReminderInterval::Daily, "매일"),
+                    (ReminderInterval::Weekly, "매주"),
+                    (ReminderInterval::Biweekly, "2주마다"),
+                    (ReminderInterval::Monthly, "매달"),
+                ] {
+                    if ui
+                        .radio_value(&mut reminder.interval, interval, label)
+                        .clicked()
+                        && interval == ReminderInterval::Biweekly
+                        && reminder.anchor.is_none()
+                    {
+                        // Every second week counts from this week.
+                        reminder.anchor = Some(Local::now().date_naive());
+                    }
+                }
+            });
+            if reminder.interval != ReminderInterval::Off {
+                ui.horizontal_wrapped(|ui| {
+                    match reminder.interval {
+                        ReminderInterval::Weekly | ReminderInterval::Biweekly => {
+                            let index = usize::from(reminder.weekday.min(6));
+                            egui::ComboBox::from_id_salt("reflection_weekday")
+                                .selected_text(WEEKDAYS[index])
+                                .show_ui(ui, |ui| {
+                                    for (day, name) in WEEKDAYS.iter().enumerate() {
+                                        ui.selectable_value(
+                                            &mut reminder.weekday,
+                                            day as u8,
+                                            *name,
+                                        );
+                                    }
+                                });
+                        }
+                        ReminderInterval::Monthly => {
+                            ui.label("매달");
+                            ui.add(
+                                egui::DragValue::new(&mut reminder.day_of_month)
+                                    .range(1..=31)
+                                    .suffix("일"),
+                            );
+                        }
+                        _ => {}
+                    }
+                    ui.label("시각");
+                    ui.add(egui::TextEdit::singleline(&mut reminder.time).desired_width(60.0));
+                    if chrono::NaiveTime::parse_from_str(reminder.time.trim(), "%H:%M").is_err() {
+                        ui.colored_label(RED, "시각은 21:00처럼 적으세요");
+                    }
+                });
+                if reminder.interval == ReminderInterval::Monthly && reminder.day_of_month > 28 {
+                    ui.small("그 날이 없는 달에는 그 달의 마지막 날에 알립니다.");
+                }
+            }
+        }
+        self.block_bar(ui, &REFLECTION_REMINDER, snapshot, protected);
     }
 
     /// The strict hours (the owner: "엄격 모드 적용 옵션으로 시간표를 둘 수 있나? 이 시간부터 이

@@ -327,6 +327,8 @@ pub struct PlannerConfig {
     pub cheat: CheatConfig,
     /// The hours strict mode keeps the user to ([`StrictHours`]).
     pub strict_hours: StrictHours,
+    /// When the reflection reminder comes ([`crate::reflection::ReflectionReminder`]).
+    pub reflection_reminder: crate::reflection::ReflectionReminder,
 }
 
 /// Responsibility: Hold the hours in which strict mode keeps the user to their task
@@ -1230,6 +1232,18 @@ pub struct PlannerState {
     /// task (it goes on when the strict hours start again).
     #[serde(default)]
     pub off_strict_hours: Option<OffStrictHours>,
+    /// The reflection box: what the user wants the rules to do otherwise, oldest first.
+    #[serde(default)]
+    pub reflections: Vec<crate::reflection::ReflectionItem>,
+    /// The AI's last proposals for the box, until applied or asked again.
+    #[serde(default)]
+    pub reflection_proposals: Option<crate::reflection::ReflectionProposals>,
+    /// When the user last finished a reflection (or put the reminder off).
+    #[serde(default)]
+    pub reflection_done_at: Option<DateTime<Utc>>,
+    /// What the last applied reflection did, one line per proposal, for the screen.
+    #[serde(default)]
+    pub reflection_result: Vec<String>,
 }
 
 /// Responsibility: Hold a stretch outside the strict hours that runs now (planner_state.json).
@@ -1345,4 +1359,19 @@ pub struct PlannerStatus {
     /// The strict hours.
     #[serde(default)]
     pub strict_hours: StrictHoursView,
+    /// The reflection box, the AI's last proposals and what the last applied ones did.
+    #[serde(default)]
+    pub reflections: Vec<crate::reflection::ReflectionItem>,
+    #[serde(default)]
+    pub reflection_proposals: Option<crate::reflection::ReflectionProposals>,
+    #[serde(default)]
+    pub reflection_result: Vec<String>,
+    #[serde(default)]
+    pub reflection_reminder: crate::reflection::ReflectionReminder,
+    /// The reminder came and the box has something: since when (`None`: nothing to remind).
+    #[serde(default)]
+    pub reflection_due: Option<DateTime<Utc>>,
+    /// When the reminder comes next.
+    #[serde(default)]
+    pub reflection_next: Option<DateTime<Utc>>,
 }
