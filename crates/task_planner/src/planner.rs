@@ -2644,7 +2644,7 @@ impl TaskPlanner {
     fn watched_task(&self, assignment: &Assignment) -> WatchedTask {
         // During an appointment the window checks ask whether a window has to do with it
         // (messages, a map, a booking), not whether it is "the task".
-        let task = if assignment.appointment_id.is_some() {
+        let mut task = if assignment.appointment_id.is_some() {
             format!(
                 "{} (약속 시간입니다. 약속과 관계된 일은 할 일로 봅니다: 약속 상대와의 연락과 메시지, \
                  지도와 길 찾기, 교통편, 예약과 일정 확인, 약속에 필요한 자료. 약속과 관계없는 일은 \
@@ -2684,17 +2684,23 @@ impl TaskPlanner {
             if !steps_left.is_empty() {
                 task.push_str(&format!("\n(남은 단계: {})", steps_left.join(", ")));
             }
-            // The program usage rules the to-do names: the window check follows them (the
-            // owner: "금지 여부를 판단하는 프롬프트에 … 프로그램 사용 규칙을 넣는 방식으로").
-            let rules = self.usage_rules_of(assignment);
-            if !rules.is_empty() {
-                task.push_str(&format!(
-                    "\n(프로그램 사용 규칙, 이 할 일을 하는 동안 꼭 따릅니다: {})",
-                    rules.join("; ")
-                ));
-            }
             task
         };
+        // The program usage rules chosen for it: the window check follows them (the owner:
+        // "금지 여부를 판단하는 프롬프트에 … 프로그램 사용 규칙을 넣는 방식으로"), during an
+        // appointment too ("프로그램 사용 규칙 적용을 약속에도 적용해줄래?").
+        let rules = self.usage_rules_of(assignment);
+        if !rules.is_empty() {
+            let when = if assignment.appointment_id.is_some() {
+                "이 약속 동안 꼭 따르고, 약속과 관계가 있는지보다 먼저 봅니다"
+            } else {
+                "이 할 일을 하는 동안 꼭 따릅니다"
+            };
+            task.push_str(&format!(
+                "\n(프로그램 사용 규칙, {when}: {})",
+                rules.join("; ")
+            ));
+        }
         let scope = assignment
             .todo_id
             .clone()
@@ -2702,8 +2708,8 @@ impl TaskPlanner {
         WatchedTask { task, scope }
     }
 
-    /// What the program usage rules of the to-do `todo_id` say, in the owner's order.
-    /// The texts of the rules chosen for `assignment` that are still on the owner's list.
+    /// The texts of the rules chosen for `assignment` that are still on the owner's list, in
+    /// its order.
     fn usage_rules_of(&self, assignment: &Assignment) -> Vec<String> {
         let Some(chosen) = &assignment.usage_rules else {
             return Vec::new();

@@ -369,6 +369,7 @@ fn end_to_end(real_key: Option<String>) {
         the_usage_rules_are_chosen_when_the_task_starts(session);
         filling_the_blanks_suggests_what_was_left_empty(session);
         one_or_several_to_dos_are_offered(session);
+        the_window_check_follows_the_usage_rules_during_an_appointment(session);
     } else {
         // "I finished it".
         assign(
@@ -1168,6 +1169,72 @@ fn one_or_several_to_dos_are_offered(session: u32) {
         let assignment = status.planner.unwrap().assignment.expect("the picked task");
         assert_eq!(assignment.todo_id, Some(last));
     }
+}
+
+/// Real AI: during an appointment a window that has nothing to do with it is allowed when a
+/// program usage rule for that kind of appointment allows it, and only then (the owner:
+/// "프로그램 사용 규칙 적용을 약속에도 적용해줄래?"). The appointment runs from now, so it holds
+/// at any hour.
+fn the_window_check_follows_the_usage_rules_during_an_appointment(session: u32) {
+    let (connection, screen) = x11rb::connect(None).unwrap();
+    let root = connection.setup().roots[screen].root;
+    let title = "Evening news highlights - YouTube";
+    let news = window(&connection, root, title);
+    let rule = json!({ "id": "u-news", "when": "운동 약속일 경우", "rule": "유튜브에서 뉴스 영상 보는 걸 허용" });
+    for (id, rules, allowed) in [
+        ("e-plain", json!([]), false),
+        ("e-ruled", json!([rule]), true),
+    ] {
+        // Nothing left over from the step before.
+        let _ = call(
+            session,
+            "request_change",
+            json!({ "request": { "kind": "not_finished" }, "reason": "stopping here" }),
+        );
+        let began = chrono::Utc::now();
+        call_value(
+            session,
+            "settings_put",
+            json!({ "name": "planner", "content": { "enabled": true,
+                "todos": [todo("w-1", "Write a report", "", None, 3)], "life_rules": "",
+                "usage_rules": rules,
+                "appointments": [{ "id": id, "title": "헬스장에서 PT 받기", "notes": "",
+                    "start": began - chrono::Duration::minutes(1),
+                    "end": began + chrono::Duration::minutes(60) }] } }),
+        )
+        .unwrap();
+        let assignment = wait_for(Duration::from_secs(60), || {
+            let planner = call(session, "status", json!({})).ok()?.planner?;
+            planner.assignment.filter(|assignment| {
+                assignment.appointment_id.as_deref() == Some(id) && assignment.usage_rules.is_some()
+            })
+        })
+        .expect("the appointment started");
+        println!(
+            "usage rules for the appointment: {:?}",
+            assignment.usage_rules
+        );
+        assert_eq!(assignment.usage_rules.unwrap().is_empty(), !allowed);
+        connection
+            .set_input_focus(InputFocus::PARENT, news, 0u32)
+            .unwrap();
+        connection.sync().unwrap();
+        let record = wait_for(Duration::from_secs(120), || {
+            let status: Status = call(session, "status", json!({})).ok()?;
+            status
+                .verdicts
+                .into_iter()
+                .find(|record| record.at > assignment.at && record.title == title)
+        })
+        .expect("the window was judged during the appointment");
+        println!(
+            "during the appointment: {:?} ({})",
+            record.verdict, record.reason
+        );
+        let off_task = record.verdict == ai_window_check::Verdict::OffTask;
+        assert_eq!(off_task, !allowed, "{record:?}");
+    }
+    load_planner(session, &[todo("w-2", "Write a report", "", None, 3)], "");
 }
 
 fn strict_mode(session: u32, on: bool) {

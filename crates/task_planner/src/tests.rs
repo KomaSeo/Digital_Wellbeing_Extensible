@@ -4984,3 +4984,35 @@ fn the_pick_question_says_when_to_offer_one_or_several() {
     });
     assert!(question.contains("Offer exactly one when"), "{question}");
 }
+
+#[test]
+fn the_window_check_follows_the_usage_rules_during_an_appointment() {
+    // The owner: "프로그램 사용 규칙 적용을 약속에도 적용해줄래?" (up to rc.147 the rules were
+    // chosen and shown for an appointment, but the window check never got them).
+    let fixture = harness_with_usage_rules(&["a"]);
+    *fixture.advisor.usage_rules.lock() = vec!["u-music".into()];
+    let now = Utc::now();
+    let start = now + chrono::Duration::minutes(20);
+    add_appointment(
+        &fixture,
+        now,
+        appointment_change("guitar club", start, 60, Some(true)),
+    )
+    .unwrap();
+    fixture
+        .planner
+        .resume(start + chrono::Duration::seconds(5))
+        .unwrap();
+    let asked = fixture.advisor.saw_rules_task.lock().clone();
+    assert!(
+        asked.contains("It is the appointment \"guitar club"),
+        "{asked}"
+    );
+    let watched = fixture.focus.state().task;
+    assert!(watched.contains("약속과 관계된 일"), "{watched}");
+    assert!(
+        watched.contains("프로그램 사용 규칙") && watched.contains("노래 듣는 걸 허용"),
+        "{watched}"
+    );
+    assert!(!watched.contains("공식 문서"), "{watched}");
+}
