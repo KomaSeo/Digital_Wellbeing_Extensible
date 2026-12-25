@@ -19,6 +19,7 @@
 //! | `uninstall_program` | `{ program }` (a winget id from the service's list, uninstalled by the service) | `system_care::CareStatus` |
 //! | `program_visible` | `{ "action": "install", path, kind, mode? }` or `{ "action": "uninstall", program, mode? }`. `mode` `"shown"` (default): run with its windows on this screen as administrator, once allowed: at once during setup, after the confirmations in strict mode (`system_care::visible`). `"relayed"`: hidden, the Focus app answers a copy of its windows; at once (`system_care::relay`) | `{ status: system_care::CareStatus, permission: machine::settings::PutOutcome \| null }` |
 //! | `relay_answer` | `system_care::relay::RelayAnswer` (the answer to the window shown now) | `system_care::CareStatus` |
+//! | `program_visible_cancel` | `{ "id": "…" }` (give up a waiting install or uninstall) | `{}` |
 //! | `program_stop` | `{}` (stop the installer or uninstaller the service runs now) | `{}` |
 //! | `relay_status` | `{}` | `system_care::relay::RelayState` or `null` (no relayed run going on) |
 //! | `estimate_miss` | `{ todo_id, cause }` (why a to-do went over its estimate: `not_split`, `not_known`, `other`) | [`Status`] |
@@ -389,6 +390,22 @@ impl AgentApi {
             .as_ref()
             .is_some_and(|planner| planner.is_active())
     }
+}
+
+/// Withdraw the scheduled permissions of the visible runs `labels`, which will not run: their
+/// confirmation questions would be asked for nothing.
+fn withdraw_permissions(data_directory: &std::path::Path, labels: &[String]) -> Result<(), String> {
+    if labels.is_empty() {
+        return Ok(());
+    }
+    machine::settings::withdraw_unwanted_additions(
+        data_directory,
+        Utc::now(),
+        ai_window_check::SETTINGS_FILE.name,
+        &[system_care::visible::FIELD],
+        &|item| !labels.iter().any(|label| item == &json!(label)),
+    )
+    .map(|_| ())
 }
 
 fn status(api: &AgentApi) -> Status {
@@ -853,6 +870,18 @@ pub fn dispatch(api: &AgentApi, method: &str, params: &Value) -> Result<Value, S
             system_care::stop::request(&data_directory)?;
             return Ok(json!({}));
         }
+        // Give up an install or uninstall that waits for its turn or its permission.
+        "program_visible_cancel" => {
+            let id = params["id"].as_str().ok_or("params.id required")?;
+            let (_, request) = system_care::visible::pending(&data_directory)
+                .into_iter()
+                .find(|(_, request)| request.id == id)
+                .ok_or("이미 시작했거나 없는 요청입니다")?;
+            system_care::visible::cancel(&data_directory, &request);
+            withdraw_permissions(&data_directory, &[request.label.clone()])?;
+            tracing::info!("visible run given up: {}", request.label);
+            return Ok(json!({}));
+        }
         "program_visible" => {
             let user = machine::session::session_user(machine::session::current_session_id())
                 .unwrap_or_default();
@@ -863,6 +892,10 @@ pub fn dispatch(api: &AgentApi, method: &str, params: &Value) -> Result<Value, S
                 serde_json::from_value(params["mode"].clone())
                     .map_err(|error| format!("params.mode: {error}"))?
             };
+            let waited: Vec<String> = system_care::visible::pending(&data_directory)
+                .into_iter()
+                .map(|(_, request)| request.label)
+                .collect();
             let request = match params["action"].as_str() {
                 Some("install") => {
                     let path = params["path"]
@@ -894,6 +927,17 @@ pub fn dispatch(api: &AgentApi, method: &str, params: &Value) -> Result<Value, S
                 )?,
                 _ => return Err("params.action is \"install\" or \"uninstall\"".into()),
             };
+            // The request may have taken the place of one that waited for its permission.
+            let still_waiting = system_care::visible::pending(&data_directory);
+            let replaced: Vec<String> = waited
+                .into_iter()
+                .filter(|label| {
+                    !still_waiting
+                        .iter()
+                        .any(|(_, request)| &request.label == label)
+                })
+                .collect();
+            withdraw_permissions(&data_directory, &replaced)?;
             // Relayed: the user never gets the program's windows, so nothing to allow.
             if mode == system_care::visible::VisibleMode::Relayed {
                 tracing::info!("relayed run requested by {user}: {}", request.label);

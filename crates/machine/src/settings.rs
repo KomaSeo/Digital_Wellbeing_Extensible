@@ -1075,6 +1075,46 @@ pub fn scheduled_additions(data_directory: &Path, name: &str, path: &[&str]) -> 
         .collect()
 }
 
+/// Withdraw the scheduled updates that do nothing but add items to the list at `path` of
+/// settings file `name`, when `wanted` holds for none of those items any more (the program a
+/// permission was asked for is not going to run). How many were withdrawn.
+pub fn withdraw_unwanted_additions(
+    data_directory: &Path,
+    now: DateTime<Utc>,
+    name: &str,
+    path: &[&str],
+    wanted: &dyn Fn(&Value) -> bool,
+) -> Result<usize, String> {
+    let _write = write_lock();
+    let mut reservations = read_reservations(data_directory);
+    let (unwanted, kept): (Vec<Reservation>, Vec<Reservation>) =
+        std::mem::take(&mut reservations.scheduled)
+            .into_iter()
+            .partition(|reservation| {
+                reservation.name == name
+                    && !reservation.edits.is_empty()
+                    && reservation.edits.iter().all(|edit| {
+                        matches!(edit, Edit::AddItems { path: edit_path, items }
+                            if edit_path.iter().map(String::as_str).eq(path.iter().copied())
+                                && !items.iter().any(wanted))
+                    })
+            });
+    reservations.scheduled = kept;
+    if unwanted.is_empty() {
+        return Ok(0);
+    }
+    for reservation in &unwanted {
+        record(
+            &mut reservations,
+            reservation,
+            ReservationOutcome::Withdrawn,
+            now,
+        );
+    }
+    write_reservations(data_directory, &reservations)?;
+    Ok(unwanted.len())
+}
+
 /// Schedule `edits` of `name` as their own update (a to-do change the AI did not approve),
 /// confirmed as the to-do change numbers in force say. Returns the update.
 pub fn schedule(
@@ -2210,6 +2250,34 @@ mod tests {
             .iter()
             .any(|reservation| reservation.id == scheduled.id
                 && reservation.origin == ReservationOrigin::Separate));
+        // A permission nobody waits for is withdrawn; the wanted one and other updates stay.
+        put_separately(
+            &data_directory,
+            start,
+            "ai_focus",
+            &add("창을 보여 주고 지우기: 꿀뷰 (Bandisoft.Honeyview) [v3]"),
+            "Focus 앱",
+            "",
+        )
+        .unwrap();
+        for expected in [1, 0] {
+            let withdrawn = withdraw_unwanted_additions(
+                &data_directory,
+                start,
+                "ai_focus",
+                &["visible_runs"],
+                &|item| item == &json!(label),
+            );
+            assert_eq!(withdrawn, Ok(expected));
+        }
+        assert_eq!(
+            snapshot(&data_directory)
+                .unwrap()
+                .reservations
+                .scheduled
+                .len(),
+            2
+        );
         let numbers = confirmations(&data_directory);
         let interval = Duration::seconds(numbers.settings_interval_seconds());
         for time in 1..=numbers.settings_times() as i32 {

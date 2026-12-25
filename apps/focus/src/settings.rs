@@ -447,6 +447,8 @@ pub struct SettingsTab {
     uninstall_confirm: Option<(String, String)>,
     /// What the last "지우기" request did.
     uninstall_message: String,
+    /// What "멈추기" or "그만두기" of an install or uninstall with windows did.
+    visible_message: String,
     /// The last `self_update_status` answer (this program's own update).
     self_update: Option<Result<system_care::self_update::UpdateStatus, String>>,
     /// What the last "업데이트 확인" / "지금 업데이트" request did.
@@ -548,6 +550,7 @@ impl SettingsTab {
             install_message: String::new(),
             uninstall_confirm: None,
             uninstall_message: String::new(),
+            visible_message: String::new(),
             self_update: None,
             self_update_message: String::new(),
             confirming_install: false,
@@ -2693,6 +2696,7 @@ impl SettingsTab {
         }
         if let Some(care) = &care {
             programs::interrupted_ui(ui, care);
+            self.visible_now_ui(ui, care, snapshot);
             self.installed_picker_ui(ui, care, protected);
         }
         self.block_bar(ui, &PROGRAM_UPDATES, snapshot, protected);
@@ -2759,7 +2763,7 @@ impl SettingsTab {
         }
 
         if let Some(care) = &care {
-            self.installer_ui(ui, care, snapshot, protected);
+            self.installer_ui(ui, care, protected);
         }
 
         crate::style::section(ui, "시간대 지키기");

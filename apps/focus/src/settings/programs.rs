@@ -272,17 +272,7 @@ impl SettingsTab {
                 });
             });
         }
-        if let Some(name) = &care.state.uninstalling {
-            ui.horizontal_wrapped(|ui| {
-                ui.spinner();
-                if let Some(message) = stop_button(ui, self.session) {
-                    self.uninstall_message = message;
-                }
-                ui.small(format!(
-                    "{name} 창 없이 지우는 중(최대 30분). 이것이 끝나야 다른 설치·지우기가 시작합니다."
-                ));
-            });
-        } else if !care.pending_uninstalls.is_empty() {
+        if !care.pending_uninstalls.is_empty() {
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.small("지우기를 기다리는 중");
@@ -317,13 +307,7 @@ impl SettingsTab {
 
     /// "설치 파일로 설치하기": a signed installer the service runs with administrator rights
     /// (`system_care::installer`), for programs winget cannot install as wanted.
-    pub(super) fn installer_ui(
-        &mut self,
-        ui: &mut egui::Ui,
-        care: &CareStatus,
-        snapshot: &SettingsSnapshot,
-        protected: bool,
-    ) {
+    pub(super) fn installer_ui(&mut self, ui: &mut egui::Ui, care: &CareStatus, protected: bool) {
         crate::style::section(ui, "설치 파일로 설치하기");
         ui.small(
             "winget으로 설치할 수 없는 프로그램(예: 라이선스가 있는 예전 버전)을 설치 파일로 \
@@ -484,12 +468,13 @@ impl SettingsTab {
                 }
             });
         }
-        self.visible_runs_ui(ui, care, snapshot);
+        self.visible_runs_ui(ui, care);
     }
 
     /// Ask for an install or uninstall with its windows on this screen (`program_visible`):
     /// what to tell the user (in force now, or scheduled in strict mode).
     pub(super) fn request_visible(&mut self, params: serde_json::Value, what: &str) -> String {
+        self.visible_message.clear();
         self.care_fetched_at = None;
         // The scheduled update shows up in the settings snapshot.
         self.fetched_at = None;
@@ -518,64 +503,95 @@ impl SettingsTab {
         }
     }
 
-    /// "창을 보여 주는 설치·지우기": the runs waiting (for their permission or their turn),
-    /// the one going on, and the last ones.
-    pub(super) fn visible_runs_ui(
+    /// What the service does now, and the installs and uninstalls with windows waiting, each
+    /// with a button that stops it or gives it up. Above the folded list, so that what holds a
+    /// new one up is seen.
+    pub(super) fn visible_now_ui(
         &mut self,
         ui: &mut egui::Ui,
         care: &CareStatus,
         snapshot: &SettingsSnapshot,
     ) {
-        use system_care::visible::VisibleOutcome;
-        if care.pending_visible.is_empty()
-            && care.state.visible_running.is_none()
-            && care.state.visible_runs.is_empty()
-        {
+        let going_on = care.state.going_on();
+        if care.pending_visible.is_empty() && going_on.is_empty() {
+            // What a button here did is told until the next one starts or waits.
+            if !self.visible_message.is_empty() {
+                ui.small(&self.visible_message);
+            }
             return;
         }
-        ui.add_space(4.0);
-        ui.strong("창을 보여 주거나 대신 눌러 주는 설치·지우기");
+        ui.strong("지금 하거나 기다리는 설치·지우기");
         let allowed: Vec<&str> = snapshot
             .files
             .get("ai_focus")
             .and_then(|settings| settings[system_care::visible::FIELD].as_array())
             .map(|labels| labels.iter().filter_map(|label| label.as_str()).collect())
             .unwrap_or_default();
-        if let Some(running) = &care.state.visible_running {
+        for running in &going_on {
             ui.horizontal_wrapped(|ui| {
                 ui.spinner();
                 if let Some(message) = stop_button(ui, self.session) {
-                    self.uninstall_message = message;
+                    self.visible_message = message;
                 }
                 ui.small(format!("{running}: 진행 중(최대 30분)"));
             });
         }
         for request in &care.pending_visible {
             ui.horizontal_wrapped(|ui| {
+                if ui
+                    .small_button("그만두기")
+                    .on_hover_text("아직 시작하지 않은 이 요청을 없앱니다.")
+                    .clicked()
+                {
+                    self.visible_message = match call_value(
+                        self.session,
+                        "program_visible_cancel",
+                        json!({ "id": request.id }),
+                    ) {
+                        Ok(_) => format!("{} 요청을 없앴습니다.", request.action.describe()),
+                        Err(error) => error,
+                    };
+                    self.care_fetched_at = None;
+                    self.fetched_at = None;
+                }
                 ui.label(request.action.describe());
                 if request.mode == system_care::visible::VisibleMode::Relayed {
                     ui.colored_label(GREEN, "대신 눌러 주기");
-                    ui.small(
-                        if care.state.uninstalling.is_some()
-                            || care.state.installing.is_some()
-                            || care.state.visible_running.is_some()
-                        {
-                            "앞의 작업이 끝나면 시작합니다."
-                        } else if care.installed_waiting {
-                            "설치된 프로그램 목록을 다 읽으면 시작합니다."
-                        } else {
-                            "곧 시작합니다."
-                        },
-                    );
+                    ui.small(if !going_on.is_empty() {
+                        format!(
+                            "지금 하는 작업({})이 끝나면 시작합니다.",
+                            going_on.join(", ")
+                        )
+                    } else if care.installed_waiting {
+                        "서비스가 설치된 프로그램 목록을 읽고 있습니다. 다 읽으면 시작합니다.".into()
+                    } else {
+                        "곧 시작합니다.".to_string()
+                    });
                 } else if allowed.contains(&request.label.as_str()) {
                     ui.colored_label(GREEN, "허락됨");
                     ui.small("이 계정이 화면에 있으면 곧 창이 뜹니다.");
                 } else {
-                    ui.colored_label(YELLOW, "확인 기다리는 중");
-                    ui.small("예약된 업데이트의 확인 질문에 답하면 실행됩니다.");
+                    ui.colored_label(YELLOW, "창을 보여 주기: 확인 기다리는 중");
+                    ui.small(
+                        "엄격 모드라서 \"예약된 업데이트\"의 확인 질문에 답해야 시작합니다. 바로 하려면 \
+                         \"대신 눌러 주며\" 쪽을 누르세요. 그러면 이 요청은 없어집니다.",
+                    );
                 }
             });
         }
+        if !self.visible_message.is_empty() {
+            ui.small(&self.visible_message);
+        }
+    }
+
+    /// The last installs and uninstalls with windows (shown or relayed).
+    pub(super) fn visible_runs_ui(&self, ui: &mut egui::Ui, care: &CareStatus) {
+        use system_care::visible::VisibleOutcome;
+        if care.state.visible_runs.is_empty() {
+            return;
+        }
+        ui.add_space(4.0);
+        ui.strong("최근에 창을 보여 주거나 대신 눌러 준 설치·지우기");
         for run in care.state.visible_runs.iter().rev().take(5) {
             let (color, outcome) = match run.outcome {
                 VisibleOutcome::Done => (GREEN, "끝남"),

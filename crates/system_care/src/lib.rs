@@ -126,6 +126,24 @@ pub struct CareState {
     pub interrupted: Option<Interrupted>,
 }
 
+impl CareState {
+    /// What the service does now, by name: "창 없이 지우기: CLIP STUDIO PAINT 5.1.5".
+    pub fn going_on(&self) -> Vec<String> {
+        let named =
+            |what: &str, name: &Option<String>| name.as_ref().map(|name| format!("{what}: {name}"));
+        [
+            named("업데이트", &self.running),
+            named("창 없이 설치", &self.installing),
+            named("창 없이 지우기", &self.uninstalling),
+            // It says what it is itself.
+            self.visible_running.clone(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+}
+
 /// Responsibility: Record the work the service's end cut off.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Interrupted {
@@ -311,16 +329,7 @@ pub(crate) fn mark_running(data_directory: &Path, mark: impl FnOnce(&mut CareSta
 /// there to stop.
 pub fn forget_interrupted(data_directory: &Path, now: DateTime<Utc>) {
     relay::forget(data_directory);
-    let state = read_state(data_directory);
-    let what: Vec<String> = [
-        state.running.map(|name| format!("업데이트: {name}")),
-        state.installing.map(|name| format!("설치: {name}")),
-        state.uninstalling.map(|name| format!("지우기: {name}")),
-        state.visible_running,
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
+    let what = read_state(data_directory).going_on();
     if what.is_empty() {
         return;
     }
@@ -1552,7 +1561,10 @@ Git                           Git.Git                      < 2.40.0             
         assert_eq!((state.uninstalling, state.visible_running), (None, None));
         assert_eq!(
             state.interrupted.unwrap().what,
-            ["지우기: CLIP STUDIO PAINT 5.1.5", "지우기: Small (Small)"]
+            [
+                "창 없이 지우기: CLIP STUDIO PAINT 5.1.5",
+                "지우기: Small (Small)"
+            ]
         );
         assert!(!data.join(relay::RELAY_FILE).exists());
         // Told until the next program starts.

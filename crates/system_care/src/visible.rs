@@ -201,7 +201,10 @@ pub fn request_install(
 }
 
 /// Ask for `program` (a winget id on the service's list) to be uninstalled with its windows
-/// shown (agent side). The caller then asks for the permission.
+/// shown or relayed (agent side). The caller then asks for the permission. A request for the
+/// same program that waits in the other mode makes way: the user's last choice counts. (One
+/// waiting for strict mode's confirmations kept every later one out: the owner's Clip Studio
+/// Paint, "지우기가 이미 차례를 기다리고 있습니다" with nothing going on.)
 pub fn request_uninstall(
     data_directory: &Path,
     program: &str,
@@ -210,14 +213,40 @@ pub fn request_uninstall(
     now: DateTime<Utc>,
 ) -> Result<VisibleRequest, String> {
     let listed = crate::uninstall::listed_program(data_directory, program)?;
-    if pending(data_directory).iter().any(|(_, request)| {
-        matches!(&request.action, VisibleAction::Uninstall { program, .. }
-            if program.eq_ignore_ascii_case(&listed.id))
-    }) {
-        return Err(format!(
-            "{} 지우기가 이미 차례를 기다리고 있습니다. 앞의 작업이 끝나면 시작합니다",
-            listed.name
-        ));
+    let waiting: Vec<VisibleRequest> = pending(data_directory)
+        .into_iter()
+        .map(|(_, request)| request)
+        .filter(|request| {
+            matches!(&request.action, VisibleAction::Uninstall { program, .. }
+                if program.eq_ignore_ascii_case(&listed.id))
+        })
+        .collect();
+    if waiting.iter().any(|request| request.mode == mode) {
+        return Err(match mode {
+            VisibleMode::Relayed => {
+                let going_on = crate::read_state(data_directory).going_on();
+                if going_on.is_empty() {
+                    format!(
+                        "{} 대신 눌러 주며 지우기를 이미 요청했습니다. 지금 하고 있는 다른 \
+                         설치·지우기는 없으니 곧 시작합니다",
+                        listed.name
+                    )
+                } else {
+                    format!(
+                        "{} 대신 눌러 주며 지우기를 이미 요청했습니다. 지금 하는 작업({})이 끝나면 \
+                         시작합니다",
+                        listed.name,
+                        going_on.join(", ")
+                    )
+                }
+            }
+            VisibleMode::Shown => format!(
+                "{} 창을 보여 주고 지우기를 이미 요청했습니다. 엄격 모드에서는 \"예약된 \
+                 업데이트\"의 확인 질문에 답해야 시작합니다. 바로 지우려면 \"대신 눌러 주며 \
+                 지우기\"를 누르세요",
+                listed.name
+            ),
+        });
     }
     // The uninstall without windows is stuck on it, or the user would not ask again: it makes
     // way for this one.
@@ -238,10 +267,14 @@ pub fn request_uninstall(
         mode,
     };
     write_request(data_directory, &request)?;
+    for replaced in &waiting {
+        cancel(data_directory, replaced);
+    }
     Ok(request)
 }
 
-/// Take back a request whose permission could not even be asked for (agent side).
+/// Take back a request that has not started (agent side): the user gave it up, chose another
+/// way, or its permission could not even be asked for.
 pub fn cancel(data_directory: &Path, request: &VisibleRequest) {
     let folder = data_directory.join(VISIBLE_FOLDER);
     let _ = fs::remove_file(folder.join(format!("{}.json", request.id)));
@@ -318,6 +351,10 @@ pub fn run_visible(data_directory: &Path, now: DateTime<Utc>, runner: &VisibleRu
     }
     let reserved = (runner.reserved)();
     for (path, request) in requests {
+        // Taken back while an earlier one of this pass ran.
+        if !path.exists() {
+            continue;
+        }
         let copy_folder = data_directory.join(VISIBLE_FOLDER).join(&request.id);
         let relayed = request.mode == VisibleMode::Relayed;
         if !relayed && !allowed.contains(&request.label) {
@@ -857,6 +894,48 @@ mod tests {
         assert_eq!(state.visible_runs[0].outcome, VisibleOutcome::Done);
         assert!(pending(&data_directory).is_empty());
         assert_eq!(request.mode, VisibleMode::Relayed);
+        let _ = fs::remove_dir_all(&data_directory);
+    }
+
+    #[test]
+    fn a_relayed_uninstall_takes_the_place_of_one_waiting_for_strict_modes_confirmations() {
+        let data_directory = folder("replaced");
+        with_installed(&data_directory);
+        let now = Utc::now();
+        let asked = std::cell::Cell::new(0);
+        let ask = |mode| {
+            // Each a little later: the time is in the request's id.
+            asked.set(asked.get() + 1);
+            let at = now + chrono::Duration::milliseconds(asked.get());
+            request_uninstall(&data_directory, "Celsys.ClipStudioPaint", mode, "owner", at)
+        };
+        let shown = ask(VisibleMode::Shown).unwrap();
+        // It waits: scheduled, not in force. Nothing runs, however often the service looks.
+        let strict = Fake::new(Vec::new(), vec![shown.label.clone()], true);
+        strict.pass(&data_directory, now, Some(0));
+        assert!(strict.ran.borrow().is_empty());
+        let again = ask(VisibleMode::Shown).unwrap_err();
+        assert!(again.contains("확인 질문"), "{again}");
+        // The relayed one replaces it and runs at once.
+        let relayed = ask(VisibleMode::Relayed).unwrap();
+        let waiting = pending(&data_directory);
+        assert_eq!(waiting.len(), 1);
+        assert_eq!(waiting[0].1.id, relayed.id);
+        // Asked again: told what it waits for, by name.
+        let again = ask(VisibleMode::Relayed).unwrap_err();
+        assert!(again.contains("다른 설치·지우기는 없으니"), "{again}");
+        mark_running(&data_directory, |state| {
+            state.uninstalling = Some("꿀뷰".into());
+        });
+        let again = ask(VisibleMode::Relayed).unwrap_err();
+        assert!(
+            again.contains("지금 하는 작업(창 없이 지우기: 꿀뷰)"),
+            "{again}"
+        );
+        strict.pass(&data_directory, now, Some(0));
+        assert_eq!(strict.ran.borrow().len(), 1);
+        assert!(strict.ran.borrow()[0].1.starts_with("relay "));
+        assert!(pending(&data_directory).is_empty());
         let _ = fs::remove_dir_all(&data_directory);
     }
 
