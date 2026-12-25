@@ -74,11 +74,7 @@ fn two_devices_sync_through_the_real_program() {
     for folder in [&server_folder, &laptop, &desktop] {
         fs::create_dir_all(folder).unwrap();
     }
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let port = free_port();
     let _server = Server(
         Command::new(PROGRAM)
             .args(["sync-serve", "--port", &port.to_string()])
@@ -171,6 +167,21 @@ fn run_with_input(
     child.wait_with_output().unwrap()
 }
 
+/// A port for a test's server that no other test here takes: below the ports the system hands
+/// out by itself. (Asking the system for a free port and letting it go again gave it to
+/// another test's connection now and then, and the server could not start.)
+fn free_port() -> u16 {
+    use std::sync::atomic::{AtomicU16, Ordering};
+    static NEXT: AtomicU16 = AtomicU16::new(0);
+    let first = 20_000 + (std::process::id() % 100) as u16 * 100;
+    loop {
+        let port = first + NEXT.fetch_add(1, Ordering::SeqCst);
+        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
+}
+
 fn start_server(server_folder: &Path, port: u16) -> Server {
     let server = Server(
         Command::new(PROGRAM)
@@ -201,11 +212,7 @@ fn devices_sign_up_and_log_in_and_come_back_after_the_server_is_set_up_again() {
     for folder in [&server_folder, &laptop, &desktop] {
         fs::create_dir_all(folder).unwrap();
     }
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let port = free_port();
     let address = format!("127.0.0.1:{port}");
     let mut server = start_server(&server_folder, port);
 
@@ -412,11 +419,7 @@ fn the_unlock_list_is_pinned_and_shrinks_on_every_computer() {
     for folder in [&server_folder, &laptop, &desktop] {
         fs::create_dir_all(folder).unwrap();
     }
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let port = free_port();
     let address = format!("127.0.0.1:{port}");
     let _server = start_server(&server_folder, port);
     let signed_up = run_with_input(
@@ -519,11 +522,7 @@ fn a_computer_joins_the_unlock_list_after_the_confirmations_when_the_listed_one_
     for folder in [&server_folder, &laptop, &desktop, &new_pc] {
         fs::create_dir_all(folder).unwrap();
     }
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let port = free_port();
     let address = format!("127.0.0.1:{port}");
     let _server = start_server(&server_folder, port);
     let signed_up = run_with_input(
