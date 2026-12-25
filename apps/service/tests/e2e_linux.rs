@@ -367,6 +367,7 @@ fn end_to_end(real_key: Option<String>) {
         a_removal_the_rules_forbid_is_refused(session);
         a_reflection_proposes_a_rule_from_the_corrections(session);
         the_usage_rules_are_chosen_when_the_task_starts(session);
+        filling_the_blanks_suggests_what_was_left_empty(session);
     } else {
         // "I finished it".
         assign(
@@ -551,7 +552,7 @@ fn end_to_end(real_key: Option<String>) {
     }
 
     // 6. To-do changes (stand-in only: it approves unless asked to reject). An approved
-    // addition is in force at once, completed by the AI, even though the settings are
+    // addition is in force at once, as written (the review fills nothing), even though the settings are
     // protected; a rejected one can be scheduled and takes effect after three "yes" answers
     // (two hours apart in real use, two seconds here).
     if !real {
@@ -571,7 +572,11 @@ fn end_to_end(real_key: Option<String>) {
         .unwrap();
         let record = status.last_todo_change.expect("a decision");
         assert!(record.approved);
-        assert_eq!(record.after.unwrap().notes, "filled by the stand-in");
+        assert_eq!(
+            record.after.unwrap().notes,
+            "",
+            "the review filled a field in"
+        );
         assert!(todo_titles().contains(&"Water the plants".to_string()));
 
         let status = call(
@@ -1068,6 +1073,62 @@ fn the_usage_rules_are_chosen_when_the_task_starts(session: u32) {
             !chosen.contains(&"u-docs".to_string()),
             "{title}: {chosen:?}"
         );
+    }
+}
+
+/// Real AI: "빈칸 자동 채우기" suggests the empty fields of a to-do being written and saves
+/// nothing (the owner: "빈칸 자동 채우기 버튼을 추가하기 에서 분리해줘"). The draft names its
+/// own deadline, so the answer holds at any hour.
+fn filling_the_blanks_suggests_what_was_left_empty(session: u32) {
+    let before = call(session, "status", json!({}))
+        .unwrap()
+        .planner
+        .unwrap()
+        .open_todos
+        .len();
+    let filled = call_value(
+        session,
+        "todo_fill",
+        json!({ "todo": { "title": "치과에 전화해서 스케일링 예약하기",
+                          "notes": "2027-03-15 18:00까지 예약해야 함", "priority": 2 } }),
+    )
+    .unwrap();
+    println!("filled: {filled}");
+    assert_eq!(filled["notes"], "", "the owner's notes came back: {filled}");
+    assert_eq!(
+        filled["priority"], 0,
+        "the owner's priority came back: {filled}"
+    );
+    assert!(
+        filled["deadline"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("2027-03-15"),
+        "{filled}"
+    );
+    assert!(
+        filled["estimate_minutes"].as_u64().unwrap_or_default() > 0,
+        "{filled}"
+    );
+    let after = call(session, "status", json!({}))
+        .unwrap()
+        .planner
+        .unwrap()
+        .open_todos
+        .len();
+    assert_eq!(before, after, "filling saved something");
+    // With only a title, several times: an earlier wording made the AI leave everything
+    // blank about half the time.
+    for _ in 0..4 {
+        let filled = call_value(
+            session,
+            "todo_fill",
+            json!({ "todo": { "title": "방 청소" } }),
+        )
+        .unwrap();
+        assert_ne!(filled["notes"], "", "{filled}");
+        assert_ne!(filled["priority"], 0, "{filled}");
+        assert_ne!(filled["estimate_minutes"], 0, "{filled}");
     }
 }
 

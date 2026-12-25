@@ -43,7 +43,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "propose_todo",
-            "description": "Propose a to-do for the user's list. The app's own AI approves or rejects it against the account owner's life rules; only approved to-dos join the list, at once. Leave out fields the user did not give: the app's AI fills them in (notes, deadline, priority, estimate). Use the user's own words for the title; do not inflate deadline or priority.",
+            "description": "Propose a to-do for the user's list. The app's own AI approves or rejects it against the account owner's life rules; only approved to-dos join the list, at once. The to-do is saved as you send it (the app fills nothing in), so give notes, a deadline, a priority and an estimate when the user's words make them clear, and leave them out otherwise. Use the user's own words for the title; do not inflate deadline or priority.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

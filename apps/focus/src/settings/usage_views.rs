@@ -31,6 +31,12 @@ pub(super) fn purpose_label(purpose: &str) -> (&str, &str) {
         "planner pick" => ("할 일 고르기", "\"할 일 받기\"를 누를 때"),
         "planner review" => ("변경 요청 심사", "끝냈다, 다른 일 받기, AI 검사 멈추기"),
         "to-do change review" => ("할 일 변경 심사", "할 일 추가, 고치기, 지우기"),
+        "to-do fill" => ("빈칸 자동 채우기", "할 일 양식의 \"빈칸 자동 채우기\""),
+        "usage rules" => ("프로그램 사용 규칙 고르기", "일을 시작할 때마다"),
+        "reflection rules" => (
+            "돌아보기 규칙 제안",
+            "돌아보기 탭의 \"AI에게 규칙 제안 받기\"",
+        ),
         "appointment review" => ("약속 심사", "약속 추가"),
         "week plan" => (
             "7일 계획(없앤 기능)",
@@ -50,6 +56,10 @@ pub(super) fn purpose_label(purpose: &str) -> (&str, &str) {
         "simulation: planner review" => ("시뮬레이션: 변경 요청 심사", "시뮬레이션 돌려보기"),
         "simulation: to-do change review" => ("시뮬레이션: 할 일 변경 심사", "시뮬레이션 돌려보기"),
         "simulation: appointment review" => ("시뮬레이션: 약속 심사", "시뮬레이션 돌려보기"),
+        "simulation: usage rules" => (
+            "시뮬레이션: 프로그램 사용 규칙 고르기",
+            "시뮬레이션 돌려보기",
+        ),
         "simulation: week plan" => ("시뮬레이션: 7일 계획", "시뮬레이션 돌려보기"),
         other => (other, ""),
     }

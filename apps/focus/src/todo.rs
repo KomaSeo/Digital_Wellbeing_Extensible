@@ -38,9 +38,18 @@ const WAITING_TEXT: &str =
 
 const YELLOW: egui::Color32 = egui::Color32::from_rgb(200, 150, 40);
 
+/// Where the thread asking for "빈칸 자동 채우기" leaves the agent's answer.
+type FillAnswer = std::sync::Arc<parking_lot::Mutex<Option<Result<serde_json::Value, String>>>>;
+
 /// Responsibility: Keep what the user types into the To-do tab's forms.
 #[derive(Default)]
 pub struct TodoUiState {
+    /// "빈칸 자동 채우기": the AI's answer while it is coming (the request runs on its own
+    /// thread so the window keeps drawing), and the last error.
+    fill: Option<FillAnswer>,
+    fill_message: Option<(bool, String)>,
+    /// The to-do whose edit form asked (`None`: the add form): the answer goes nowhere else.
+    fill_for: Option<String>,
     /// What the user writes about their situation next to "할 일 받기"; `None` until it is
     /// filled from the last one the planner kept.
     situation: Option<String>,
@@ -196,18 +205,18 @@ struct DraggedStep {
     index: usize,
 }
 
-/// Responsibility: Hold the fields of a to-do as the user types them; empty ones are filled
-/// in by the AI (adding) or stay as they are (editing).
+/// Responsibility: Hold the fields of a to-do as the user types them; empty ones take the
+/// defaults (adding) or stay as they are (editing). "빈칸 자동 채우기" asks the AI for them.
 #[derive(Default, Clone)]
 struct TodoForm {
     title: String,
     notes: String,
-    /// What matters for picking it (when, where, with what); empty: the AI writes it.
+    /// What matters for picking it (when, where, with what).
     constraints: String,
     deadline: String,
-    /// 0 = let the AI decide (adding) / keep (editing).
+    /// 0 = the default (adding) / keep (editing).
     priority: u8,
-    /// 0 = let the AI decide (adding) / keep (editing).
+    /// 0 = none (adding) / keep (editing).
     estimate_minutes: u32,
     /// A routine: it stays on the list when finished.
     repeat: bool,
@@ -1806,8 +1815,93 @@ impl FocusApp {
 
     /// Adding a to-do (empty fields are filled in by the AI) or editing one (empty fields
     /// stay as they are). The AI reviews both.
+    /// Ask the AI for the empty fields of the form ("빈칸 자동 채우기") on a thread of its own.
+    fn start_fill(&mut self, editing: Option<String>) {
+        let slot = std::sync::Arc::new(parking_lot::Mutex::new(None));
+        let answer = slot.clone();
+        let session = self.session;
+        let params =
+            json!({ "todo": self.todo_ui.form.draft(editing.is_some()), "todo_id": &editing });
+        let context = self.context.clone();
+        std::thread::spawn(move || {
+            *answer.lock() = Some(agent_api::user_api::call_value(
+                session,
+                "todo_fill",
+                params,
+            ));
+            context.request_repaint();
+        });
+        self.todo_ui.fill = Some(slot);
+        self.todo_ui.fill_message = None;
+        self.todo_ui.fill_for = editing;
+    }
+
+    /// The AI's answer to "빈칸 자동 채우기": into the fields that are still empty.
+    fn take_fill(&mut self) {
+        let Some(answer) = self
+            .todo_ui
+            .fill
+            .as_ref()
+            .and_then(|slot| slot.lock().take())
+        else {
+            return;
+        };
+        self.todo_ui.fill = None;
+        let filled = answer.and_then(|value| {
+            serde_json::from_value::<task_planner::ReviewedTodo>(value)
+                .map_err(|error| error.to_string())
+        });
+        let filled = match filled {
+            Ok(filled) => filled,
+            Err(error) => {
+                self.todo_ui.fill_message = Some((false, error));
+                return;
+            }
+        };
+        let form = &mut self.todo_ui.form;
+        let mut names = Vec::new();
+        if form.notes.trim().is_empty() && !filled.notes.is_empty() {
+            form.notes = filled.notes;
+            names.push("메모");
+        }
+        if form.constraints.trim().is_empty() && !filled.constraints.is_empty() {
+            form.constraints = filled.constraints;
+            names.push("조건");
+        }
+        if form.deadline.trim().is_empty() && !filled.deadline.is_empty() {
+            form.deadline = filled.deadline;
+            names.push("마감");
+        }
+        if form.priority == 0 && filled.priority > 0 {
+            form.priority = filled.priority;
+            names.push("중요도");
+        }
+        if form.estimate_minutes == 0 && filled.estimate_minutes > 0 {
+            form.estimate_minutes = filled.estimate_minutes;
+            names.push("예상 시간");
+        }
+        self.todo_ui.fill_message = Some(if names.is_empty() {
+            (true, "AI가 더 채울 칸이 없다고 답했습니다.".to_string())
+        } else {
+            (
+                true,
+                format!(
+                    "AI가 채운 칸: {}. 확인하고 고친 뒤 보내세요.",
+                    names.join(", ")
+                ),
+            )
+        });
+    }
+
     fn form_ui(&mut self, ui: &mut egui::Ui, planner: &PlannerStatus) {
         let idle = !self.pending.load(Ordering::SeqCst);
+        // The form was closed, or shows another to-do now: the answer still coming is dropped.
+        if !self.todo_ui.form_open || self.todo_ui.fill_for != self.todo_ui.editing {
+            self.todo_ui.fill = None;
+            self.todo_ui.fill_message = None;
+            self.todo_ui.fill_for = self.todo_ui.editing.clone();
+        }
+        self.take_fill();
         if !self.todo_ui.form_open {
             self.add_buttons_ui(ui);
             return;
@@ -1822,11 +1916,10 @@ impl FocusApp {
         };
         let setup_stage = self.todo_ui.without_review;
         // What 0 means in the number fields: an edit leaves the field as it is; an addition
-        // lets the AI decide, or, outside strict mode (no AI), takes the default.
-        let (priority_zero, estimate_zero) = match (&editing, form_without_review) {
-            (Some(_), _) => ("1 낮음 … 5 급함, 0 = 그대로", "0 = 그대로"),
-            (None, true) => ("1 낮음 … 5 급함, 0 = 기본값(3)", "0 = 정하지 않음"),
-            (None, false) => ("1 낮음 … 5 급함, 0 = AI가 정함", "0 = AI가 정함"),
+        // takes the default. The AI fills nothing unless asked ("빈칸 자동 채우기").
+        let (priority_zero, estimate_zero) = match &editing {
+            Some(_) => ("1 낮음 … 5 급함, 0 = 그대로", "0 = 그대로"),
+            None => ("1 낮음 … 5 급함, 0 = 기본값(3)", "0 = 정하지 않음"),
         };
         // An edit of only where it sits and what it waits for needs no AI, in strict mode too.
         let place_only = editing.as_ref().is_some_and(|todo_id| {
@@ -1951,23 +2044,44 @@ impl FocusApp {
                 (None, false) if group => "묶음 추가하기",
                 _ => "AI에게 보내기",
             };
+            let filling = self.todo_ui.fill.is_some();
             ui.horizontal(|ui| {
                 if ui
-                    .add_enabled(ready, egui::Button::new(send_label))
+                    .add_enabled(ready && !filling, egui::Button::new(send_label))
                     .clicked()
                 {
                     self.send("todo_change", json!({ "change": change, "reason": reason }));
                     close = true;
                 }
+                // The AI's suggestions for the empty fields, put in the form to check before
+                // sending (the owner: "빈칸 자동 채우기 버튼을 추가하기 에서 분리해줘").
+                if !group
+                    && ui
+                        .add_enabled(!filling, egui::Button::new("빈칸 자동 채우기"))
+                        .on_hover_text(
+                            "비워 둔 메모, 조건, 마감, 중요도, 예상 시간을 AI가 채워 넣습니다. 저장되는 것은 \
+                             없고, 채운 내용을 보고 고친 뒤 보내면 됩니다. 적어 둔 칸은 바꾸지 않습니다.",
+                        )
+                        .clicked()
+                {
+                    self.start_fill(editing.clone());
+                }
                 if ui.button("취소").clicked() {
                     close = true;
                 }
-                if !idle {
+                if !idle || filling {
                     ui.spinner();
                 }
+                if filling {
+                    ui.label("AI가 빈칸을 채우는 중…");
+                }
             });
+            if let Some((ok, message)) = &self.todo_ui.fill_message {
+                ui.colored_label(if *ok { GREEN } else { RED }, message);
+            }
             if close {
                 self.todo_ui.form_open = false;
+                self.todo_ui.fill_message = None;
             }
         });
     }
@@ -2646,7 +2760,7 @@ fn todo_only_rows_ui(
     ui.add(
         egui::TextEdit::singleline(&mut form.constraints)
             .desired_width(320.0)
-            .hint_text("언제, 어디서, 무엇이 있어야 할 수 있는지 (비우면 AI가 적음)"),
+            .hint_text("언제, 어디서, 무엇이 있어야 할 수 있는지"),
     )
     .on_hover_text(
         "AI가 할 일을 고를 때는 메모 대신 이 칸을 봅니다. 12월 1일 이후, 집에서만, \

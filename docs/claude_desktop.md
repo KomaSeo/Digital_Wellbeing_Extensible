@@ -25,7 +25,7 @@ MCP 서버의 코드는 `apps/mcp/src/main.rs`이고, 도구는 `crates/agent_ap
 | **예약된 업데이트** | 엄격 모드를 켠 뒤에 저장하거나 예약한 느슨한 변경의 묶음입니다. agent는 지금의 설정을 그대로 두고 그 변경을 보관합니다. 예약된 업데이트는 확인 질문(바로 아래 줄)을 거쳐야 적용됩니다([`multi_account.md`](multi_account.md) 6.4절). |
 | **확인 질문** | Focus 앱이 예약된 업데이트마다 사용자에게 묻는 "이 업데이트가 정말 맞나요?"라는 질문입니다. 첫 질문은 예약하고 **질문 간격**(설정 탭 → 엄격 모드 → 확인 횟수와 간격에서 정하는 시간, 기본값은 두 시간)이 지난 뒤에 오고, 다음 질문은 앞 질문에 "예"라고 답하고 질문 간격이 지난 뒤에 옵니다. **확인 횟수**(같은 곳에서 정하는 수, 기본값은 3)만큼 연속으로 "예"이면 업데이트가 적용되고, 한 번이라도 "아니요"이면 거절됩니다. 사용자만 Focus 앱에서 답할 수 있습니다. |
 | **생활 규칙** | 사용자가 설정 탭의 **AI 규칙** 영역에 적는, 늘 따라야 하는 규칙입니다. 할 일 고르기, 변경 요청 심사, 할 일 변경 심사가 모두 이 규칙을 따릅니다([`task_planner.md`](task_planner.md) 5.4절). |
-| **할 일 변경** | 할 일 목록에 할 일을 추가하거나, 할 일을 고치거나 지우겠다고 agent의 AI에게 보내는 요청입니다. AI는 생활 규칙에 비추어 심사하고, 승인한 변경은 바로 적용됩니다. 추가할 때 비워 둔 칸(메모, 마감, 중요도, 예상 시간)은 AI가 채웁니다([`task_planner.md`](task_planner.md) 4.6절). |
+| **할 일 변경** | 할 일 목록에 할 일을 추가하거나, 할 일을 고치거나 지우겠다고 agent의 AI에게 보내는 요청입니다. AI는 생활 규칙에 비추어 심사하고, 승인한 변경은 바로 적용됩니다. 할 일은 보낸 그대로 저장되고, 비워 둔 칸을 agent의 AI가 채우지 않습니다([`task_planner.md`](task_planner.md) 4.6절, rc.146부터). |
 | **지시문** | agent의 플래너가 AI에게 질문할 때 함께 보내는, "무엇을 어떤 기준으로 판단하라"는 글입니다. 할 일 고르기, 변경 요청 심사, 할 일 변경 심사에 하나씩 있습니다. 프로그램에 기본 지시문이 들어 있고, 사용자는 설정에서 자기 지시문으로 바꿀 수 있습니다([`task_planner.md`](task_planner.md) 5.6절). |
 | **변경 요청** | 지금 할 일을 끝냈다고 하거나, 다른 일을 받거나, AI 검사를 멈추겠다고 agent의 AI에게 이유를 적어 보내는 요청입니다. AI가 이유를 승인해야 그대로 됩니다([`task_planner.md`](task_planner.md) 4.3절). |
 | **다른 일 받기** | 지금 할 일을 그만두고 다른 일을 받겠다는 변경 요청입니다(`repick`). 사용자는 이유만 말하고, 다음에 무엇을 할지는 고르지 않습니다. AI가 이유를 승인하면, agent의 AI가 그 이유를 보고 다음 할 일을 고릅니다. 사용자도 Claude도 다음 할 일을 고르지 않습니다. 사용자가 고르면 게을러지기 때문입니다. |
@@ -40,7 +40,7 @@ Claude Desktop은 `digital-wellbeing-mcp.exe`를 작업 계정의 권한으로 �
 | Claude가 하려는 것 | 결과 |
 |---|---|
 | 할 일 목록, 지금 할 일, 차단 목록 보기 (`get_status`) | ✅ 할 수 있습니다. |
-| 할 일 추가하기 (`propose_todo`) | agent의 AI가 설정의 지시문과 생활 규칙으로 심사하고, 승인한 것만 목록에 들어갑니다. 승인된 할 일은 바로 목록에 들어갑니다. Claude가 적지 않은 칸은 AI가 채우고, Claude는 AI가 채운 할 일을 돌려받습니다. |
+| 할 일 추가하기 (`propose_todo`) | agent의 AI가 설정의 지시문과 생활 규칙으로 심사하고, 승인한 것만 목록에 들어갑니다. 승인된 할 일은 바로 목록에 들어갑니다. Claude가 적은 그대로 저장되고, 적지 않은 칸은 비어 있습니다. |
 | 할 일 고치기, 지우기 (`change_todo`) | 설정 단계에서는 AI의 심사 없이 바로 적용됩니다. 엄격 모드를 켠 뒤에는 이유를 적어 요청하고, agent의 AI가 심사합니다. 승인된 변경은 바로 적용됩니다. |
 | 거절된 할 일 변경을 AI 없이 하기 | ❌ 그런 도구가 없습니다. 사용자만 Focus 앱의 할 일 탭에서 할 수 있고, 그 변경도 정해진 간격으로 정해진 횟수만큼(기본값: 두 시간 간격으로 세 번) 확인해야 적용됩니다. |
 | 할 일 받기 (`get_my_task`) | ✅ 할 수 있습니다. 어떤 할 일을 줄지는 agent의 AI가 고릅니다. |
@@ -99,7 +99,7 @@ Claude가 느슨한 변경을 보내면, 사용자는 질문 간격(기본값: �
 | 사용자가 Claude에게 하는 말 | Claude가 부르는 도구 |
 |---|---|
 | "지금 할 일이 뭐야?", "남은 할 일 보여 줘" | `get_status` |
-| "'지도교수 메일 답장'을 할 일에 넣어 줘. 금요일까지야." | `propose_todo` (`title`, `deadline`). 메모, 중요도, 예상 시간은 agent의 AI가 채웁니다. |
+| "'지도교수 메일 답장'을 할 일에 넣어 줘. 금요일까지야." | `propose_todo` (`title`, `deadline`). Claude가 적지 않은 메모와 예상 시간은 비어 있고, 중요도는 기본값 3입니다. |
 | "'3장 초안' 마감이 다음 주 수요일로 미뤄졌어. 지도교수님이 그러셨어." | `get_status`로 할 일의 `id`를 본 뒤 `change_todo` (`todo_id`, `deadline`, `reason`) |
 | "'영어 단어 외우기'는 학원에서 이미 끝냈으니 목록에서 빼 줘." | `get_status`로 할 일의 `id`를 본 뒤 `change_todo` (`todo_id`, `remove: true`, `reason`) |
 | "할 일 하나 줘" | `get_my_task` |
@@ -126,7 +126,7 @@ Claude Docs에 적어 둔 할 일을 옮기고 싶다면, Claude에게 "문서�
 | 도구 | 인자 | 하는 일 |
 |---|---|---|
 | `get_status` | 없음 | agent의 `status`를 부르고, 데일리 웰빙이 켜져 있는지(`daily_wellbeing_on`), 지금 할 일(계획된 끝 `until` 포함), 완료 보고를 해야 하는지(`report_due`), 지금 할 일을 일시 정지했는지(`paused`, rc.96부터. 그 전에는 사용 중지 중인지 `stopped_using`), 모든 앱이 잠겼다면 그 이유(`all_apps_locked`), 지금 현지 시각(`now_local`), 받은 약속(`appointments`: id, 제목, 메모, 현지 시각의 시작과 끝), 현재 할 일이 약속인지, 남은 할 일(id, 제목, 메모, 마감, 중요도, 예상 시간 `estimate_minutes`, 지금까지 쓴 시간 `minutes_spent`, 반복하는 할 일인지 `routine`, 사용자가 추가했는지, 묶음인지 `is_group`, 들어 있는 묶음의 경로 `in`, 아직 끝나지 않은 먼저 끝낼 일 `waits_for`; 묶음과 먼저 끝낼 일은 [`task_planner.md`](task_planner.md) 4.16절), 최근 할 일 변경과 AI의 답(`recent_todo_changes`), 최근 변경 요청, 차단 목록만 추려서 돌려줍니다. 판정 기록 같은 긴 내용은 뺍니다. |
-| `propose_todo` | `title`(필수), `notes`, `deadline`(`YYYY-MM-DD`, 시각이 있으면 `YYYY-MM-DD HH:MM`, rc.142부터), `priority`(1~5), `estimate_minutes`, `repeat`(반복하는 할 일인지), `reason`(선택) | agent의 `todo_change`를 할 일 추가(`kind: "add"`)로, `via: "claude desktop"`과 함께 부릅니다. 승인 여부(`approved`), AI의 답(`reply`), AI가 답하지 못했는지(`ai_could_not_review`), AI가 빈 칸을 채운 할 일(`todo`)을 돌려줍니다. 도구 설명은 Claude에게 "사용자가 말하지 않은 칸은 비워 두라. 앱의 AI가 채운다"고 안내합니다. |
+| `propose_todo` | `title`(필수), `notes`, `deadline`(`YYYY-MM-DD`, 시각이 있으면 `YYYY-MM-DD HH:MM`, rc.142부터), `priority`(1~5), `estimate_minutes`, `repeat`(반복하는 할 일인지), `reason`(선택) | agent의 `todo_change`를 할 일 추가(`kind: "add"`)로, `via: "claude desktop"`과 함께 부릅니다. 승인 여부(`approved`), AI의 답(`reply`), AI가 답하지 못했는지(`ai_could_not_review`), 저장된 할 일(`todo`)을 돌려줍니다. 도구 설명은 Claude에게 "할 일은 보낸 그대로 저장된다. 사용자의 말에서 분명한 메모, 마감, 중요도, 예상 시간은 적고, 그렇지 않으면 비워 두라"고 안내합니다. |
 | `change_todo` | `todo_id`(필수), `reason`(필수), `remove`, `title`, `notes`, `deadline`, `priority`, `estimate_minutes`, `repeat` | `remove`가 `true`이면 그 할 일을 지우는 요청(`kind: "remove"`)을, 아니면 준 칸만 바꾸는 요청(`kind: "edit"`)을 agent의 `todo_change`로 보냅니다. `propose_todo`와 같은 모양의 답을 돌려줍니다. 지우기라면 `todo`는 지울 할 일입니다. |
 | `add_appointment` | `title`, `start`, `end`(필수, 현지 시각 `YYYY-MM-DD HH:MM`), `notes`, `reason` | agent의 `todo_change`를 약속 추가(`kind: "add_appointment"`)로 부르고, 승인 여부, AI의 답, 약속을 돌려줍니다. 거절된 약속을 밀어붙이는 방법은 없습니다. |
 | `remove_appointment` | `appointment_id`(필수) | agent의 `todo_change`를 약속 지우기로 부릅니다. 심사 없이 지워집니다. |

@@ -63,7 +63,7 @@ xvfb-run -a cargo test --workspace
    테스트는 확인 질문의 간격도 두 시간 대신 2초로 줄입니다(`DW_SETTINGS_CONFIRM_INTERVAL_SECONDS=2`).
 2. 테스트는 진짜 X11 창 두 개를 만듭니다. 앞에는 "Funny cats - YouTube", 뒤에는 "Rust docs - Google Chrome"입니다. 테스트 프로세스 자신을 브라우저로 등록하므로, 이 창들은 브라우저 탭처럼 다뤄집니다.
 3. 테스트는 사용자 API로 AI 검사를 시작합니다(`start_session`, 할 일은 "write my thesis").
-4. 가짜 Claude 서버는 제목에 "cats"가 있으면 `off_task`, 없으면 `on_task`라고 답합니다. 변경 요청과 할 일 변경은 요청 글에 "please reject"가 있으면 거절하고, 없으면 승인합니다. 할 일 변경을 승인할 때는 빈 칸을 채운 할 일(메모 "filled by the stand-in", 중요도 2, 예상 시간 25분)도 돌려줍니다.
+4. 가짜 Claude 서버는 제목에 "cats"가 있으면 `off_task`, 없으면 `on_task`라고 답합니다. 변경 요청과 할 일 변경은 요청 글에 "please reject"가 있으면 거절하고, 없으면 승인합니다. 답에는 채운 할 일(메모 "filled by the stand-in", 중요도 2, 예상 시간 25분)도 들어 있는데, agent는 이것을 쓰지 않아야 합니다(rc.146부터).
 5. 테스트는 다음을 확인합니다.
    - 앞의 딴짓 탭에 Ctrl+W가 실제로 도착한다.
    - 뒤의 창도 제목으로 판정받는다.
@@ -71,7 +71,7 @@ xvfb-run -a cargo test --workspace
    - 설정 단계에서 설정 읽기와 쓰기, 할 일 추가(`propose_todo`)가 된다.
    - 엄격 모드를 켜면, 저장한 생활 규칙이 바로 적용되지 않고 예약된 업데이트가 된다(답의 `scheduled`에 업데이트 번호가 있다). 질문할 때가 될 때마다 "예"라고 답하면, 첫째와 둘째 답에는 `approved`가, 셋째 답에는 `applied`가 돌아오고, 그때 비로소 생활 규칙이 바뀐다.
    - 다른 업데이트를 예약하고 한 번 "예", 다음 질문에 "아니요"라고 답하면 `rejected`가 돌아오고, 생활 규칙은 앞에서 적용된 것 그대로이다.
-   - (가짜 Claude 서버로 할 때만) 엄격 모드를 켠 뒤에도, AI가 승인한 할 일 추가("Water the plants")는 바로 `planner.json`의 목록에 들어가고, AI가 채운 메모를 가진다.
+   - (가짜 Claude 서버로 할 때만) 엄격 모드를 켠 뒤에도, AI가 승인한 할 일 추가("Water the plants")는 바로 `planner.json`의 목록에 들어가고, 비워 둔 메모는 빈 채로 남는다.
    - "please reject"를 이유로 보낸 할 일 추가("Watch a film")는 거절되어 목록에 들어가지 않는다. 테스트가 `todo_change_schedule`로 그 변경을 AI 없이 하기로 하면, 출처가 `todo_change`인 예약된 업데이트가 생긴다. 질문할 때가 될 때마다 세 번 "예"라고 답하면 그 할 일이 목록에 들어간다. 같은 변경을 다시 예약하려 하면 거부된다.
 
 **진짜 Claude API로 하는 끝에서 끝까지 테스트** (같은 파일의 `agent_end_to_end_on_x11_with_real_claude`): 위와 같은 일을 가짜 Claude 서버 대신 진짜 Claude API로 합니다.

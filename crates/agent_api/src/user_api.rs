@@ -645,8 +645,7 @@ fn run_todo_change(
     via: &str,
 ) -> Result<task_planner::TodoChangeRecord, String> {
     // In the setup stage anyone may change anything at once, so editing and removing
-    // a to-do needs no AI there (the owner's request); additions still go to the AI,
-    // which also fills in the new to-do.
+    // a to-do needs no AI there (the owner's request).
     let record = if machine::settings::is_protected(data_directory) {
         planner.review_todo_change(Utc::now(), change, reason, via)
     } else {
@@ -1369,6 +1368,16 @@ pub fn dispatch(api: &AgentApi, method: &str, params: &Value) -> Result<Value, S
             if !ended {
                 return Err(format!("no temporary state {id} in force"));
             }
+        }
+        // The AI's suggestions for the empty fields of a to-do being written; saves nothing.
+        "todo_fill" => {
+            let planner = api.planner.as_ref().ok_or("no task planner")?;
+            let draft: ProposalInput = serde_json::from_value(params["todo"].clone())
+                .map_err(|error| format!("params.todo: {error}"))?;
+            let filled = planner
+                .fill_todo(Utc::now(), &draft, params["todo_id"].as_str())
+                .map_err(|error| error.to_string())?;
+            return serde_json::to_value(filled).map_err(|error| error.to_string());
         }
         "propose_todo" | "todo_change" => {
             let planner = api.planner.as_ref().ok_or("no task planner")?;

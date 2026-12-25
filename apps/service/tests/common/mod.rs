@@ -208,7 +208,8 @@ fn answer(request: &Value) -> Value {
             "away_from_computer": false,
         })
     } else {
-        // A change review or a to-do review; a to-do review also fills in the to-do.
+        // A change review or a to-do review. The filled-in to-do must not be used: a review
+        // only decides.
         // "please reject" in the request makes it say no.
         let approved = !text.contains("please reject");
         json!({

@@ -313,8 +313,8 @@ function usageRulesText(ids) {
   const rules = (planner() && planner().usage_rules) || [];
   return ids.map((id) => {
     const rule = rules.find((item) => item.id === id);
-    return rule ? rule.when + " → " + rule.what : id;
-  }).join(", ");
+    return rule ? rule.when + " → " + rule.rule : null;
+  }).filter(Boolean).join(", ") || "없음";
 }
 function protectedNow() { return !!(status && status.settings_protected); }
 // Whether the AI reviews this kind of to-do change now: in strict mode, where the owner turned
@@ -679,6 +679,10 @@ function renderAssignment(plan, assignment) {
   if (assignment.todo_id && pathOf(assignment.todo_id)) card.append(el("div", { class: "path", text: pathOf(assignment.todo_id) }));
   card.append(el("div", { class: "what", text: assignment.task }));
   card.append(el("div", { class: "meta", text: (assignment.why || "").replace(/<\/?br\s*\/?>/g, " ").trim() + " — " + clock(assignment.at) + "부터" }));
+  if (((planner() && planner().usage_rules) || []).length) {
+    card.append(el("div", { class: "meta", text: "이 일에 적용되는 프로그램 사용 규칙: "
+      + (assignment.usage_rules ? usageRulesText(assignment.usage_rules) : "AI가 아직 고르지 못해서 어느 규칙도 적용하지 않습니다.") }));
+  }
   if (todo) {
     const time = todoTime(todo);
     const parts = [
@@ -692,7 +696,6 @@ function renderAssignment(plan, assignment) {
       el("summary", { text: "할 일 원문: " + todo.title }),
       todo.notes ? el("div", { class: "notes", text: "메모: " + todo.notes }) : null,
       todo.constraints ? el("div", { class: "meta", text: "조건: " + todo.constraints }) : null,
-      todo.usage_rules && todo.usage_rules.length ? el("div", { class: "meta", text: "프로그램 사용 규칙: " + usageRulesText(todo.usage_rules) }) : null,
       el("div", { class: "meta", text: parts.join(" · ") }),
     ]));
     renderOverEstimate(card, todo, time);
@@ -1094,7 +1097,6 @@ function todoDetails(todo) {
     todo.notes ? el("div", { class: "notes", text: "메모: " + todo.notes }) : null,
     el("div", { class: "meta", text: todo.constraints ? "조건: " + todo.constraints : "조건: 없음 (AI는 할 일을 고를 때 제목, 마감, 중요도, 예상 시간만 봅니다)" }),
     waits.length ? el("div", { class: "meta", text: "먼저 끝낼 일: " + waits.join(", ") }) : null,
-    todo.usage_rules && todo.usage_rules.length ? el("div", { class: "meta", text: "프로그램 사용 규칙: " + usageRulesText(todo.usage_rules) }) : null,
     notes && notes.steps.length ? el("div", { class: "meta", text: "단계: " + notes.steps.map((step) => (step.done ? "✓ " : "") + step.text + (step.minutes ? " (" + step.minutes + "분)" : "")).join(" / ") }) : null,
     el("div", { class: "buttons" }, [
       el("button", { text: "고치기", onclick: () => openTodoForm("edit", todo) }),
@@ -1119,15 +1121,12 @@ function orderButtons(todo) {
 // --- the to-do form ----------------------------------------------------------------------------
 function openTodoForm(kind, todo, group) {
   todo = todo || {};
-  const rules = (planner() && planner().usage_rules) || [];
   ui.form = {
     type: "todo", kind, todo, group: kind === "add" ? !!group : !!todo.group,
     title: todo.title || "", notes: todo.notes || "", constraints: todo.constraints || "",
-    deadline: todo.deadline || "", deadlineTime: String(todo.deadline_time || "").slice(0, 5), priority: String(todo.priority || 3),
+    deadline: todo.deadline || "", deadlineTime: String(todo.deadline_time || "").slice(0, 5), priority: String(todo.priority || ""),
     estimate: todo.estimate_minutes || "", repeat: !!todo.repeat, parent: todo.parent || "",
     after: (todo.after || []).slice(), reason: "",
-    rulesByAi: !(todo.usage_rules && todo.usage_rules.length) || kind === "add",
-    rules: Object.fromEntries(rules.map((rule) => [rule.id, (todo.usage_rules || []).includes(rule.id)])),
   };
   message = null;
   render();
@@ -1136,7 +1135,7 @@ function openTodoForm(kind, todo, group) {
 function reopenForm(record) {
   const change = record.change;
   if (change.kind === "add") {
-    openTodoForm("add", Object.assign({}, change.todo, { priority: change.todo.priority || 3 }), change.todo.group);
+    openTodoForm("add", change.todo, change.todo.group);
   } else {
     const todo = todoById(change.todo_id);
     if (!todo) return;
@@ -1162,9 +1161,10 @@ function renderForm() {
     body.append(el("label", { text: "제목" }), bound("input", form, "title", { maxlength: "200" }));
     body.append(el("label", { text: form.group ? "설명" : "메모" }), bound("textarea", form, "notes", { rows: "3" }));
     if (!form.group) {
-      body.append(el("label", { text: "조건 (비우면 AI가 적음)" }), bound("input", form, "constraints", { maxlength: "300", placeholder: "언제, 어디서, 무엇이 있어야 할 수 있는지" }));
+      body.append(el("label", { text: "조건" }), bound("input", form, "constraints", { maxlength: "300", placeholder: "언제, 어디서, 무엇이 있어야 할 수 있는지" }));
       body.append(el("p", { class: "hint", text: "AI가 할 일을 고를 때는 메모 대신 이 칸을 봅니다. 12월 1일 이후, 집에서만, 컴퓨터 필요처럼 언제 할지 정하는 데 필요한 것만 적습니다." }));
       const priority = bound("select", form, "priority", {});
+      if (form.kind === "add") priority.append(el("option", { value: "", text: "정하지 않음 (3)" }));
       for (const number of [1, 2, 3, 4, 5]) priority.append(el("option", { value: String(number), text: number + (number === 5 ? " (급함)" : number === 1 ? " (낮음)" : "") }));
       priority.value = form.priority;
       body.append(el("div", { class: "inline" }, [
@@ -1172,9 +1172,8 @@ function renderForm() {
         el("div", {}, [el("label", { text: "마감 시각(선택)" }), bound("input", form, "deadlineTime", { type: "time" })]),
         el("div", {}, [el("label", { text: "중요도" }), priority]),
       ]));
-      body.append(el("label", { text: "예상 시간 (분" + (review ? ", 비우면 AI가 정합니다)" : ")") }), bound("input", form, "estimate", { type: "number", min: "1", max: "6000", inputmode: "numeric" }));
+      body.append(el("label", { text: "예상 시간 (분)" }), bound("input", form, "estimate", { type: "number", min: "1", max: "6000", inputmode: "numeric" }));
       body.append(el("label", { class: "check" }, [bound("input", form, "repeat", { type: "checkbox" }), " 반복하는 할 일 (잠자기, 출근 준비, 운동처럼 끝내도 목록에 남음)"]));
-      renderRulesField(body, form);
     }
     const groups = todos().filter((item) => item.group && item.id !== todo.id && !groupAndAbove(item.id).includes(todo.id));
     if (groups.length) {
@@ -1192,23 +1191,34 @@ function renderForm() {
   if (protectedNow() && !review) body.append(el("p", { class: "hint", text: "이 종류의 변경은 AI 심사를 꺼 두어서 바로 적용됩니다." }));
   const send = el("button", { class: "primary", text: review ? "AI에게 보내기" : "바로 적용하기", disabled: !idle() });
   send.addEventListener("click", () => submitTodo(needsReason, review));
+  if (form.kind !== "remove" && !form.group) {
+    body.append(el("div", { class: "buttons" }, [el("button", { class: "chip-button", text: "빈칸 자동 채우기", disabled: !idle(), onclick: fillBlanks })]));
+    body.append(el("p", { class: "hint", text: form.fillNote || "비워 둔 칸에 AI가 제안을 넣습니다. 저장되지 않고, 적어 둔 칸은 바뀌지 않습니다." }));
+  }
   body.append(el("div", { class: "actions" }, [el("button", { text: "취소", onclick: () => { ui.form = null; render(); } }), send]));
   main.append(body);
 }
 
-// The program usage rules: chosen by the AI (the default) or by the user.
-function renderRulesField(body, form) {
-  const rules = (planner() && planner().usage_rules) || [];
-  if (!rules.length) return;
-  body.append(el("label", { text: "프로그램 사용 규칙" }));
-  const byAi = el("input", { type: "radio", name: "rules", checked: form.rulesByAi });
-  byAi.addEventListener("change", () => { form.rulesByAi = true; render(); });
-  const direct = el("input", { type: "radio", name: "rules", checked: !form.rulesByAi });
-  direct.addEventListener("change", () => { form.rulesByAi = false; render(); });
-  body.append(el("div", { class: "choices" }, [el("label", {}, [byAi, "AI가 정함"]), el("label", {}, [direct, "직접 고르기"])]));
-  if (!form.rulesByAi) {
-    for (const rule of rules) body.append(el("label", { class: "check" }, [bound("input", form.rules, rule.id, { type: "checkbox" }), " " + rule.when + " → " + rule.what]));
+// "빈칸 자동 채우기": the AI's suggestions for the empty fields, put in the form to check before
+// sending. Saves nothing; what the user wrote stays.
+async function fillBlanks() {
+  const form = ui.form;
+  const fields = {
+    title: form.title.trim(), notes: form.notes.trim(), constraints: form.constraints.trim(), deadline: form.deadline || null,
+    priority: form.priority ? Number(form.priority) : null, estimate_minutes: form.estimate ? Number(form.estimate) : null,
+  };
+  const filled = await act("todo_fill", { todo: fields, todo_id: form.kind === "edit" ? form.todo.id : null }, "AI가 빈칸을 채우는 중…");
+  if (!filled || ui.form !== form) return;
+  const names = [];
+  if (!form.notes.trim() && filled.notes) { form.notes = filled.notes; names.push("메모"); }
+  if (!form.constraints.trim() && filled.constraints) { form.constraints = filled.constraints; names.push("조건"); }
+  if (!form.deadline && filled.deadline) {
+    form.deadline = filled.deadline.slice(0, 10); form.deadlineTime = filled.deadline.slice(11, 16); names.push("마감");
   }
+  if (!form.priority && filled.priority) { form.priority = String(filled.priority); names.push("중요도"); }
+  if (!form.estimate && filled.estimate_minutes) { form.estimate = String(filled.estimate_minutes); names.push("예상 시간"); }
+  form.fillNote = names.length ? "AI가 채운 칸: " + names.join(", ") + ". 확인하고 고친 뒤 보내세요." : "AI가 더 채울 칸이 없다고 답했습니다.";
+  render();
 }
 
 // "먼저 끝낼 일": the chosen to-dos as buttons that take them off again, and a list to add one.
@@ -1243,16 +1253,14 @@ async function submitTodo(needsReason, review) {
     if (title.length < (form.group ? 1 : 2)) { message = { tone: "error", text: "제목을 적으세요." }; render(); return; }
     const estimate = form.estimate === "" ? null : Number(form.estimate);
     if (estimate !== null && !(estimate >= 1 && estimate <= 6000)) { message = { tone: "error", text: "예상 시간은 1분에서 6000분 사이로 적으세요." }; render(); return; }
-    const rules = form.rulesByAi ? null : Object.entries(form.rules).filter(([, chosen]) => chosen).map(([id]) => id);
     const fields = {
       title, notes: form.notes.trim(), constraints: form.constraints.trim(), deadline: form.deadline || null,
       deadline_time: form.deadline && form.deadlineTime ? form.deadlineTime + ":00" : null,
-      priority: Number(form.priority), estimate_minutes: estimate, repeat: form.repeat, group: form.group,
+      priority: form.priority ? Number(form.priority) : null, estimate_minutes: estimate, repeat: form.repeat, group: form.group,
     };
     if (form.kind === "add") {
       if (form.parent) fields.parent = form.parent;
       if (form.after.length) fields.after = form.after;
-      if (rules) fields.usage_rules = rules;
       change = { kind: "add", todo: fields };
     } else {
       // Editing: only what changed (empty fields stay as they are).
@@ -1271,7 +1279,6 @@ async function submitTodo(needsReason, review) {
       if (form.parent !== (todo.parent || "")) changed.parent = form.parent;
       const before = todo.after || [];
       if (form.after.length !== before.length || form.after.some((id) => !before.includes(id))) changed.after = form.after;
-      if (rules && JSON.stringify(rules.slice().sort()) !== JSON.stringify((todo.usage_rules || []).slice().sort())) changed.usage_rules = rules;
       if (Object.keys(changed).length === 0) { message = { tone: "error", text: "바뀐 것이 없습니다." }; render(); return; }
       change = { kind: "edit", todo_id: todo.id, todo: changed };
     }

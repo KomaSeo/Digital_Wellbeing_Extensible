@@ -779,10 +779,79 @@ impl TaskPlanner {
         self.todo_change_with(now, change, reason, via, TodoChangeReview::ByTheAi)
     }
 
+    /// The AI's suggestions for the empty fields of a to-do the user is writing ("빈칸 자동
+    /// 채우기"; the owner: "빈칸 자동 채우기 버튼을 추가하기 에서 분리해줘"): nothing is saved,
+    /// the form shows them for the user to keep or change. `todo_id` names the to-do being
+    /// edited. Fields the user filled come back empty (or 0).
+    pub fn fill_todo(
+        &self,
+        now: DateTime<Utc>,
+        draft: &ProposalInput,
+        todo_id: Option<&str>,
+    ) -> Result<ReviewedTodo, PlannerError> {
+        let current = todo_id.and_then(|todo_id| {
+            self.open_todos()
+                .into_iter()
+                .find(|todo| todo.id == todo_id)
+        });
+        if draft.title.trim().is_empty() && current.is_none() {
+            return Err(PlannerError::Reflection(
+                "제목을 먼저 적어야 빈칸을 채울 수 있습니다.".into(),
+            ));
+        }
+        let now_local = local_now_text(now);
+        let filled = (self.advisor)(&self.focus.ai_settings())
+            .and_then(|advisor| {
+                advisor.fill_todo(&crate::advisor::FillRequest {
+                    now_local: &now_local,
+                    draft,
+                    current: current.as_ref(),
+                })
+            })
+            .map_err(|error| {
+                PlannerError::Reflection(format!("AI가 빈칸을 채우지 못했습니다: {error}"))
+            })?;
+        // Only what the user left empty, within the limits a saved to-do has.
+        Ok(ReviewedTodo {
+            title: String::new(),
+            notes: if draft.notes.is_empty() {
+                filled.notes.trim().chars().take(MAX_NOTES_CHARS).collect()
+            } else {
+                String::new()
+            },
+            constraints: if draft.constraints.is_empty() {
+                clip(&filled.constraints, MAX_CONSTRAINTS_CHARS)
+            } else {
+                String::new()
+            },
+            deadline: if draft.deadline.is_none() {
+                crate::parse_deadline_value(&filled.deadline)
+                    .map(|(date, time)| match time {
+                        Some(time) => format!("{date} {}", time.format("%H:%M")),
+                        None => date.to_string(),
+                    })
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            },
+            priority: if draft.priority.is_none() {
+                filled.priority.min(5)
+            } else {
+                0
+            },
+            estimate_minutes: if draft.estimate_minutes.is_none() {
+                filled.estimate_minutes.min(6000)
+            } else {
+                0
+            },
+            away_from_computer: false,
+        })
+    }
+
     /// Add, edit or remove a to-do without the AI's review, approved at once and logged like a
     /// reviewed change; the caller puts it in force. Outside strict mode (the settings are not
     /// protected yet), when anyone may change anything anyway. An addition keeps the user's
-    /// fields and the defaults (no AI fills it in). An appointment still goes to the AI
+    /// fields and the defaults (no AI fills it in, here or in a review). An appointment still goes to the AI
     /// ([`Self::review_todo_change`]).
     pub fn todo_change_without_review(
         &self,
@@ -964,7 +1033,7 @@ impl TaskPlanner {
             };
             let after = match &change {
                 // The user's own fields, and the defaults for the empty ones (no AI fills them).
-                TodoChange::Add { todo } => Some(completed_todo(now, todo, None, &outline)),
+                TodoChange::Add { todo } => Some(completed_todo(now, todo, &outline)),
                 TodoChange::Edit { todo, .. } => {
                     target.as_ref().map(|before| edited(before, todo, &outline))
                 }
@@ -1021,35 +1090,27 @@ impl TaskPlanner {
                 history: &history,
             })
         });
-        let (approved, reply, ai_failed, filled) = match review {
-            Ok(review) => (review.approved, review.reply, false, Some(review.todo)),
+        // The review only decides: the to-do is saved as the user wrote it (the AI fills
+        // empty fields only when asked, [`Self::fill_todo`]).
+        let (approved, reply, ai_failed) = match review {
+            Ok(review) => (review.approved, review.reply, false),
             Err(error) => (
                 false,
                 format!("The AI could not review this: {error}"),
                 true,
-                None,
             ),
         };
         let after = match &change {
-            TodoChange::Add { todo } => Some(completed_todo(now, todo, filled.as_ref(), &outline)),
+            TodoChange::Add { todo } => Some(completed_todo(now, todo, &outline)),
             TodoChange::Move { parent, .. } => target
                 .as_ref()
                 .map(|before| moved(before, parent.as_deref())),
             TodoChange::SetAfter { after, .. } => {
                 target.as_ref().map(|before| waiting_for(before, after))
             }
-            TodoChange::Edit { todo, .. } => target.as_ref().map(|before| {
-                let mut after = edited(before, todo, &outline);
-                // A new title or notes may change what matters for picking it: the AI's
-                // constraints replace the old ones, unless the user wrote their own.
-                if todo.constraints.is_empty() && (!todo.title.is_empty() || !todo.notes.is_empty())
-                {
-                    if let Some(filled) = &filled {
-                        after.constraints = clip(&filled.constraints, MAX_CONSTRAINTS_CHARS);
-                    }
-                }
-                after
-            }),
+            TodoChange::Edit { todo, .. } => {
+                target.as_ref().map(|before| edited(before, todo, &outline))
+            }
             _ => None,
         };
         let record = TodoChangeRecord {
@@ -1330,11 +1391,6 @@ impl TaskPlanner {
                 }
                 let mut changed_fields = edited_fields(todo);
                 if let (Some(before), Some(after)) = (&record.before, &record.after) {
-                    // The constraints the review wrote for a new title or notes.
-                    if todo.constraints.is_empty() && before.constraints != after.constraints {
-                        changed_fields
-                            .insert("constraints".into(), json!(after.constraints.clone()));
-                    }
                     // Into another group: at the end of it.
                     if before.rank != after.rank {
                         changed_fields.insert("rank".into(), json!(after.rank));
@@ -3229,40 +3285,15 @@ fn clean_change(change: TodoChange, now: DateTime<Utc>) -> Result<TodoChange, Pl
     }
 }
 
-/// A new to-do: what the user filled in, completed by the AI where the user left a field
-/// empty (and only there).
-fn completed_todo(
-    now: DateTime<Utc>,
-    draft: &ProposalInput,
-    filled: Option<&ReviewedTodo>,
-    outline: &Outline,
-) -> TodoItem {
-    let filled = filled.cloned().unwrap_or_default();
-    // The user's deadline (and its time), else the one the AI read from the title or notes.
-    let (deadline, deadline_time) = match draft.deadline {
-        Some(date) => (Some(date), draft.deadline_time),
-        None => crate::parse_deadline_value(&filled.deadline)
-            .map_or((None, None), |(date, time)| (Some(date), time)),
-    };
-    let notes = if draft.notes.is_empty() {
-        filled.notes.trim().chars().take(MAX_NOTES_CHARS).collect()
-    } else {
-        draft.notes.clone()
-    };
-    let constraints = if draft.constraints.is_empty() {
-        clip(&filled.constraints, MAX_CONSTRAINTS_CHARS)
-    } else {
-        draft.constraints.clone()
-    };
-    let priority = draft
-        .priority
-        .or((filled.priority > 0).then_some(filled.priority))
-        .unwrap_or(3)
-        .clamp(1, 5);
-    let estimate_minutes = draft
-        .estimate_minutes
-        .or((filled.estimate_minutes > 0).then_some(filled.estimate_minutes))
-        .map(|minutes| minutes.min(6000));
+/// A new to-do: what the user filled in, with the defaults for what they left empty (the
+/// owner: "할 일 추가할 때 빈칸 auto fill하는 것이 유저 입장에서는 side effect일 수
+/// 있겠어"; the AI fills empty fields only when asked, [`TaskPlanner::fill_todo`]).
+fn completed_todo(now: DateTime<Utc>, draft: &ProposalInput, outline: &Outline) -> TodoItem {
+    let (deadline, deadline_time) = (draft.deadline, draft.deadline.and(draft.deadline_time));
+    let notes: String = draft.notes.chars().take(MAX_NOTES_CHARS).collect();
+    let constraints = clip(&draft.constraints, MAX_CONSTRAINTS_CHARS);
+    let priority = draft.priority.unwrap_or(3).clamp(1, 5);
+    let estimate_minutes = draft.estimate_minutes.map(|minutes| minutes.min(6000));
     TodoItem {
         id: format!("p{}", now.timestamp_millis()),
         title: draft.title.clone(),
@@ -3271,7 +3302,7 @@ fn completed_todo(
         deadline,
         deadline_time,
         priority,
-        estimate_by_ai: draft.estimate_minutes.is_none() && estimate_minutes.is_some(),
+        estimate_by_ai: false,
         first_estimate_minutes: estimate_minutes,
         estimate_changes: 0,
         estimate_minutes,

@@ -83,6 +83,19 @@ impl Advisor for FakeAdvisor {
         })
     }
 
+    fn fill_todo(&self, request: &crate::advisor::FillRequest) -> Result<ReviewedTodo, JudgeError> {
+        *self.saw_rules_task.lock() = crate::advisor::fill_text(request);
+        Ok(ReviewedTodo {
+            title: "ignored".into(),
+            notes: "filled by the AI".into(),
+            constraints: "AI: needs a computer".into(),
+            deadline: "2030-01-01 18:00".into(),
+            priority: 9,
+            estimate_minutes: 30,
+            away_from_computer: false,
+        })
+    }
+
     fn propose_rules(
         &self,
         request: &crate::reflection::RulesRequest,
@@ -145,16 +158,6 @@ impl Advisor for FakeAdvisor {
         Ok(TodoReview {
             approved,
             reply: if approved { "ok" } else { "no" }.into(),
-            // What the AI fills in; the user's own fields must win.
-            todo: ReviewedTodo {
-                title: "ignored".into(),
-                notes: "filled by the AI".into(),
-                constraints: "AI: needs a computer".into(),
-                deadline: "2030-01-01".into(),
-                priority: 2,
-                estimate_minutes: 30,
-                away_from_computer: self.judges_away.load(Ordering::SeqCst),
-            },
         })
     }
 
@@ -609,7 +612,9 @@ fn add(title: &str) -> TodoChange {
 }
 
 #[test]
-fn an_approved_addition_is_completed_by_the_ai_and_joins_the_list() {
+fn an_approved_addition_is_saved_as_written_and_joins_the_list() {
+    // The owner: "할 일 추가할 때 빈칸 auto fill하는 것이 유저 입장에서는 side effect일 수
+    // 있겠어": the review decides, it fills nothing in.
     let fixture = harness(true, &[]);
     assert!(!fixture.planner.is_active());
     fixture
@@ -627,13 +632,11 @@ fn an_approved_addition_is_completed_by_the_ai_and_joins_the_list() {
     let after = record.after.clone().unwrap();
     assert_eq!(after.title, "Buy groceries");
     assert_eq!(after.priority, 5, "the user's priority, clamped to 1..=5");
-    assert_eq!(after.notes, "filled by the AI");
-    assert_eq!(after.constraints, "AI: needs a computer");
-    assert_eq!(after.deadline.unwrap().to_string(), "2030-01-01");
-    assert_eq!(after.estimate_minutes, Some(30));
-    // The user left the estimate empty: the AI's guess is marked as such.
-    assert!(after.estimate_by_ai);
-    assert_eq!(after.first_estimate_minutes, Some(30));
+    assert_eq!(after.notes, "");
+    assert_eq!(after.constraints, "");
+    assert_eq!(after.deadline, None);
+    assert_eq!(after.estimate_minutes, None);
+    assert!(!after.estimate_by_ai);
     assert!(after.proposed);
 
     // The agent applies it to planner.json.
@@ -934,7 +937,7 @@ fn the_todo_change_question_carries_the_rules_and_the_item() {
         .collect();
     assert!(text.contains("The owner's life rules (binding):\nNo movies before 18:00."));
     assert!(text.contains("\"title\": \"Watch a movie\""));
-    assert!(text.contains("empty fields are for you to fill in"));
+    assert!(text.contains("it is saved as written"));
 }
 
 #[test]
@@ -2394,9 +2397,9 @@ fn a_changed_to_do_is_edited_by_the_ai_and_the_task_ends() {
 }
 
 #[test]
-fn constraints_are_the_users_or_the_reviews_and_follow_new_notes() {
+fn constraints_are_the_users_and_an_edit_of_the_notes_keeps_them() {
     let fixture = harness(true, &["a"]);
-    // The user's own constraints win over the review's.
+    // The user's own constraints are saved.
     let mine = TodoChange::Add {
         todo: ProposalInput {
             title: "Repaint the fence".into(),
@@ -2410,7 +2413,7 @@ fn constraints_are_the_users_or_the_reviews_and_follow_new_notes() {
         .unwrap();
     assert_eq!(record.after.unwrap().constraints, "at home, dry weather");
 
-    // An edit of the notes takes the review's constraints for the edited to-do.
+    // An edit of the notes leaves the constraints as they were (no AI rewrites them).
     let new_notes = TodoChange::Edit {
         todo_id: "a".into(),
         todo: ProposalInput {
@@ -2427,15 +2430,15 @@ fn constraints_are_the_users_or_the_reviews_and_follow_new_notes() {
             "to-do tab",
         )
         .unwrap();
-    assert_eq!(
-        record.after.as_ref().unwrap().constraints,
-        "AI: needs a computer"
-    );
+    assert_eq!(record.after.as_ref().unwrap().constraints, "");
     let writes = fixture.planner.writes_for(&record);
     let TodoListWrite::Merge { changed_fields, .. } = &writes[0] else {
         panic!("{writes:?}");
     };
-    assert_eq!(changed_fields["constraints"], "AI: needs a computer");
+    assert!(
+        changed_fields.get("constraints").is_none(),
+        "{changed_fields:?}"
+    );
     assert_eq!(changed_fields["notes"], "now needs the office printer");
 
     // An edit of the priority only leaves the constraints alone.
@@ -4822,4 +4825,43 @@ fn the_cheat_budget_refills_at_the_chosen_time() {
         budget_period(&old_weekly, local_at(2026, 12, 27, 9, 0)),
         Some((local_at(2026, 12, 21, 0, 0), local_at(2026, 12, 28, 0, 0)))
     );
+}
+
+#[test]
+fn filling_the_blanks_suggests_only_the_empty_fields_and_saves_nothing() {
+    // The owner: "빈칸 자동 채우기 버튼을 추가하기 에서 분리해줘", also for edits.
+    let fixture = harness(true, &["a"]);
+    let draft = ProposalInput {
+        title: "Repaint the fence".into(),
+        notes: "white paint".into(),
+        priority: Some(2),
+        ..Default::default()
+    };
+    let filled = fixture.planner.fill_todo(Utc::now(), &draft, None).unwrap();
+    // What the user wrote comes back empty; the rest is the AI's, within the limits.
+    assert_eq!(filled.title, "");
+    assert_eq!(filled.notes, "");
+    assert_eq!(filled.priority, 0);
+    assert_eq!(filled.constraints, "AI: needs a computer");
+    assert_eq!(filled.deadline, "2030-01-01 18:00");
+    assert_eq!(filled.estimate_minutes, 30);
+    // Nothing changed on the list.
+    assert_eq!(fixture.planner.status().open_todos.len(), 1);
+    // An edit: the to-do as it is goes with the draft.
+    let filled = fixture
+        .planner
+        .fill_todo(Utc::now(), &ProposalInput::default(), Some("a"))
+        .unwrap();
+    assert_eq!(filled.notes, "filled by the AI");
+    assert_eq!(filled.priority, 5, "clamped to 1..=5");
+    assert!(fixture
+        .advisor
+        .saw_rules_task
+        .lock()
+        .contains("The to-do as it is now"));
+    // Nothing to fill from without a title.
+    assert!(fixture
+        .planner
+        .fill_todo(Utc::now(), &ProposalInput::default(), None)
+        .is_err());
 }
