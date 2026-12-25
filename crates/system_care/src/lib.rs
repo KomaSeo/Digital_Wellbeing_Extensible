@@ -1597,6 +1597,9 @@ Git                           Git.Git                      < 2.40.0             
     #[cfg(windows)]
     #[test]
     fn a_stop_ends_a_real_program_and_not_the_next_one() {
+        let _alone = stop::ONE_REAL_PROGRAM
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let data = std::env::temp_dir().join(format!("dw_real_stop_{}", std::process::id()));
         fs::create_dir_all(&data).unwrap();
         let running = stop::begin(&data);

@@ -1190,6 +1190,9 @@ mod tests {
 
     #[test]
     fn the_folder_of_a_real_installer_can_be_changed() {
+        let _alone = crate::stop::ONE_REAL_PROGRAM
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         // Not in the temp folder: that is in a hidden one, which the tree does not show.
         let folder: PathBuf = std::path::absolute("../../target")
             .unwrap()

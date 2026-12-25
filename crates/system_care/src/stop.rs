@@ -123,6 +123,11 @@ pub fn busy() -> bool {
     busy_since().is_some_and(|since| since.elapsed() < STUCK_AFTER)
 }
 
+/// Held by a test that runs a real program: a stop asked by one would stop the other's too (the
+/// service runs one at a time).
+#[cfg(all(test, windows))]
+pub(crate) static ONE_REAL_PROGRAM: Mutex<()> = Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;

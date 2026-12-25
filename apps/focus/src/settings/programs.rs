@@ -18,6 +18,22 @@ fn stop_button(ui: &mut egui::Ui, session: u32) -> Option<String> {
         })
 }
 
+/// What the service could not finish because it was stopped itself, until the next program
+/// starts.
+pub(super) fn interrupted_ui(ui: &mut egui::Ui, care: &CareStatus) {
+    if let Some(interrupted) = &care.state.interrupted {
+        ui.colored_label(
+            YELLOW,
+            format!(
+                "서비스가 꺼져서 끝나지 못했습니다(이 프로그램의 업데이트나 PC 다시 시작): {}. 필요하면 \
+                 다시 눌러 주세요. ({}에 알게 됨)",
+                interrupted.what.join(", "),
+                local(interrupted.noticed_at)
+            ),
+        );
+    }
+}
+
 impl SettingsTab {
     /// "설치된 프로그램에서 고르기": the programs the service sees through winget, each with a
     /// button that puts its winget id on the update list (saved with the section's 적용) and one
@@ -255,17 +271,6 @@ impl SettingsTab {
                     }
                 });
             });
-        }
-        if let Some(interrupted) = &care.state.interrupted {
-            ui.colored_label(
-                YELLOW,
-                format!(
-                    "서비스가 꺼져서 끝나지 못했습니다(이 프로그램의 업데이트나 PC 다시 시작): {}. 필요하면 \
-                     다시 눌러 주세요. ({}에 알게 됨)",
-                    interrupted.what.join(", "),
-                    local(interrupted.noticed_at)
-                ),
-            );
         }
         if let Some(name) = &care.state.uninstalling {
             ui.horizontal_wrapped(|ui| {

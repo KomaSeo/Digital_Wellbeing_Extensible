@@ -2692,6 +2692,7 @@ impl SettingsTab {
             );
         }
         if let Some(care) = &care {
+            programs::interrupted_ui(ui, care);
             self.installed_picker_ui(ui, care, protected);
         }
         self.block_bar(ui, &PROGRAM_UPDATES, snapshot, protected);
