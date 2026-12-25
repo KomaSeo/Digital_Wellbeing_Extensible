@@ -1153,8 +1153,24 @@ pub fn dispatch(api: &AgentApi, method: &str, params: &Value) -> Result<Value, S
                 .waiting_due(Utc::now())
                 .map_err(|error| error.to_string())?;
             apply_list_writes(&data_directory, planner, &due)?;
+            // The user picks from the offer (in the status); `direct` starts the AI's first.
+            if params["direct"].as_bool() == Some(true) {
+                planner.assign(Utc::now()).map(Some)
+            } else {
+                planner.offer(Utc::now())
+            }
+            .map_err(|error| error.to_string())?;
+        }
+        "choose" => {
+            let planner = api.planner.as_ref().ok_or("no task planner")?;
             planner
-                .assign(Utc::now())
+                .choose(Utc::now(), params["todo_id"].as_str())
+                .map_err(|error| error.to_string())?;
+        }
+        "choose_again" => {
+            let planner = api.planner.as_ref().ok_or("no task planner")?;
+            planner
+                .choose_again(Utc::now())
                 .map_err(|error| error.to_string())?;
         }
         "waiting_add" => {
@@ -1341,7 +1357,7 @@ pub fn dispatch(api: &AgentApi, method: &str, params: &Value) -> Result<Value, S
             }
             // "일이 변경되었어요": the next task comes from the list as it is now.
             if record.approved && record.request == ChangeKind::Changed {
-                if let Err(error) = planner.assign(Utc::now()) {
+                if let Err(error) = planner.offer(Utc::now()) {
                     tracing::warn!("no next task after a changed to-do: {error}");
                 }
             }

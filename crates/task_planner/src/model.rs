@@ -706,6 +706,9 @@ pub struct Assignment {
     /// 해당되는지 판단"); `None` while not chosen yet (the planner asks again).
     #[serde(default)]
     pub usage_rules: Option<Vec<String>>,
+    /// The offer it was picked from ("할 일 받기").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choice: Option<crate::choice::Choice>,
 }
 
 impl Assignment {
@@ -1186,6 +1189,9 @@ impl MissCause {
 #[serde(default)]
 pub struct PlannerState {
     pub assignment: Option<Assignment>,
+    /// The to-dos offered by "할 일 받기", until the user picks one.
+    #[serde(default)]
+    pub choice: Option<crate::choice::Choice>,
     pub done: Vec<DoneRecord>,
     /// Newest last, capped.
     pub requests: VecDeque<ChangeRecord>,
@@ -1301,6 +1307,12 @@ pub struct PlannerStatus {
     #[serde(default)]
     pub situation: String,
     pub assignment: Option<Assignment>,
+    /// The offer to pick from now; `None` while a task runs.
+    #[serde(default)]
+    pub choice: Option<crate::choice::Choice>,
+    /// Until when "다시 고르기" works for the running task.
+    #[serde(default)]
+    pub choose_again_until: Option<DateTime<Utc>>,
     pub open_todos: Vec<TodoItem>,
     /// Newest first.
     pub recent_requests: Vec<ChangeRecord>,

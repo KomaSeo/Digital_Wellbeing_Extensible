@@ -192,7 +192,9 @@ fn answer(request: &Value) -> Value {
             .nth(1)
             .and_then(|rest| rest.split(']').next())
             .unwrap_or_default();
-        json!({ "todo_id": first_id, "task": "work on it", "why": "first", "minutes": 30 })
+        json!({ "why": "the only one", "candidates": [
+            { "todo_id": first_id, "task": "work on it", "why": "first", "minutes": 30, "open": [] }
+        ] })
     } else if system.contains("decide whether to accept this one") {
         // An appointment review: the question also lists earlier changes, so only the
         // appointment's own title can ask for a rejection.

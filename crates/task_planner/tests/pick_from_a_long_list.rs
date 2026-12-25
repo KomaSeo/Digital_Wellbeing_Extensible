@@ -332,6 +332,9 @@ fn picking_from_a_long_list() {
             let mut urgent_picked = 0;
             let mut trap_picked = 0;
             let mut picks = Vec::new();
+            // Of every candidate offered: how many, and how many that cannot be done now.
+            let mut offered = Vec::new();
+            let mut unfit = 0;
             for _ in 0..rounds {
                 let mut list = todo_list(size);
                 if let Some((title, kind_constraint, hours)) = scenario.urgent {
@@ -377,7 +380,19 @@ fn picking_from_a_long_list() {
                     claude_advisor_provider(),
                 );
                 let pick = match planner.assign(scenario.at) {
-                    Ok(assignment) => assignment.todo_id.unwrap_or_default(),
+                    Ok(assignment) => {
+                        let candidates = assignment.choice.unwrap().candidates;
+                        offered.push(candidates.len());
+                        unfit += candidates
+                            .iter()
+                            .filter(|candidate| {
+                                !kinds.iter().any(|(id, kind)| {
+                                    *id == candidate.todo_id && fits(*kind, scenario)
+                                })
+                            })
+                            .count();
+                        assignment.todo_id.unwrap_or_default()
+                    }
                     // Picking a to-do that waits for another is refused by the planner.
                     Err(error) => format!("(refused: {error})"),
                 };
@@ -397,7 +412,7 @@ fn picking_from_a_long_list() {
                 picks.push(format!("{pick} ({kind:?})"));
             }
             let line = format!(
-                "{size}개 | {} | 맞는 일 {fitting}/{rounds} | 함정 {trap_picked}/{rounds}{} | {}",
+                "{size}개 | {} | 맞는 일 {fitting}/{rounds} | 함정 {trap_picked}/{rounds}{} | 후보 수 {offered:?}, 안 맞는 후보 {unfit} | {}",
                 scenario.name,
                 if scenario.urgent.is_some() {
                     format!(" | 급한 일 {urgent_picked}/{rounds}")

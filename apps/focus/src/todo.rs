@@ -33,8 +33,8 @@ use task_planner::{
 
 /// Shown while there are to-dos but nothing is assigned.
 const WAITING_TEXT: &str =
-    "지금 할 일이 없습니다. 준비되면 \"할 일 받기\"를 누르세요. AI가 그때 할 일을 \
-     고르고, 그때부터 시간이 갑니다.";
+    "지금 할 일이 없습니다. 준비되면 \"할 일 받기\"를 누르세요. AI가 지금 맞는 할 일을 \
+     하나 또는 여러 개 보여 주고, 하나를 시작할 때부터 시간이 갑니다.";
 
 const YELLOW: egui::Color32 = egui::Color32::from_rgb(200, 150, 40);
 
@@ -453,6 +453,138 @@ impl FocusApp {
         }
     }
 
+    /// What "할 일 받기" offers: a card for each candidate, also when there is only one, with
+    /// the AI's reason (the owner: "해야할 일이 하나일 때도 고르는 창이 나오도록 통일하고,
+    /// 하나만 추천하는 이유 … 가 나오도록 해줘").
+    fn choice_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        status: &Status,
+        planner: &PlannerStatus,
+        choice: &task_planner::choice::Choice,
+    ) {
+        let idle = !self.pending.load(Ordering::SeqCst);
+        let single = choice.candidates.len() == 1;
+        ui.heading(if single {
+            "지금은 이 일을 하세요"
+        } else {
+            "지금은 이 중 하나를 골라 하세요"
+        });
+        if single {
+            crate::style::notice(
+                ui,
+                crate::style::Tone::Warning,
+                format!("하나만 추천하는 이유: {}", choice.why),
+            );
+        } else {
+            ui.label(format!("AI의 말: {}", choice.why));
+        }
+        let outline = Outline::new(&planner.open_todos);
+        let mut picked = None;
+        for candidate in &choice.candidates {
+            let Some(todo) = planner
+                .open_todos
+                .iter()
+                .find(|todo| todo.id == candidate.todo_id)
+            else {
+                continue;
+            };
+            ui.group(|ui| {
+                ui.set_width(ui.available_width());
+                let path = outline.path_text(&todo.id);
+                if !path.is_empty() {
+                    ui.colored_label(outline_list::BLUE, path);
+                }
+                ui.strong(&todo.title);
+                ui.label(&candidate.task);
+                if !single {
+                    ui.small(&candidate.why);
+                }
+                let left = match current_time(planner, todo).remaining {
+                    Some(remaining) => minutes_text(remaining),
+                    None => "없음".into(),
+                };
+                ui.small(format!(
+                    "마감 {} · 중요도 {} · 남은 예상 {left}",
+                    deadline_text(todo).unwrap_or_else(|| "없음".into()),
+                    todo.priority,
+                ));
+                let label = format!("이걸로 하기 ({})", minutes_text(candidate.minutes.into()));
+                if ui
+                    .add_enabled(idle, crate::style::primary(label, idle))
+                    .clicked()
+                {
+                    picked = Some(json!({ "todo_id": candidate.todo_id }));
+                }
+            });
+        }
+        ui.horizontal(|ui| {
+            if !single
+                && ui
+                    .add_enabled(idle, egui::Button::new("AI가 하나 골라 주기"))
+                    .on_hover_text("AI가 가장 먼저 꼽은 맨 위의 일을 시작합니다.")
+                    .clicked()
+            {
+                picked = Some(json!({}));
+            }
+            if !idle {
+                ui.spinner();
+                ui.label("시작하는 중…");
+            }
+        });
+        let covered = status.lockdown.is_some();
+        ui.small(if covered {
+            "고를 때까지 시간은 흐르지 않고, 이 앱이 화면을 덮습니다."
+        } else {
+            "고를 때까지 시간은 흐르지 않습니다."
+        });
+        if let Some(params) = picked {
+            self.send("choose", params);
+        }
+    }
+
+    /// The running task came from an offer of several: who picked it, and "다시 고르기" in the
+    /// first minutes.
+    fn choose_again_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        planner: &PlannerStatus,
+        choice: &task_planner::choice::Choice,
+    ) {
+        let count = choice.candidates.len();
+        if count < 2 {
+            return;
+        }
+        ui.colored_label(
+            GREEN,
+            if choice.by_user {
+                format!("후보 {count}개 가운데 직접 고른 일입니다.")
+            } else {
+                format!("후보 {count}개 가운데 AI가 고른 일입니다.")
+            },
+        );
+        let seconds = planner
+            .choose_again_until
+            .map_or(0, |until| (until - Utc::now()).num_seconds());
+        if seconds <= 0 {
+            return;
+        }
+        let idle = !self.pending.load(Ordering::SeqCst);
+        if ui
+            .add_enabled(
+                idle,
+                egui::Button::new(format!("다시 고르기 ({}분 남음)", (seconds + 59) / 60)),
+            )
+            .on_hover_text(
+                "같은 후보가 다시 나옵니다. 지금까지 이 일에 쓴 시간은 그대로 기록됩니다. 처음 고른 \
+                 뒤 5분 동안만 할 수 있습니다.",
+            )
+            .clicked()
+        {
+            self.send("choose_again", json!({}));
+        }
+    }
+
     /// What the planner assigned, its progress, notes and steps, and asking for a change.
     fn now_ui(&mut self, ui: &mut egui::Ui, status: &Status, planner: &PlannerStatus) {
         let idle = !self.pending.load(Ordering::SeqCst);
@@ -462,6 +594,10 @@ impl FocusApp {
             .as_ref()
             .filter(|assignment| status.session_active || assignment.paused_since.is_some());
         let Some(assignment) = assignment else {
+            if let Some(choice) = &planner.choice {
+                self.choice_ui(ui, status, planner, choice);
+                return;
+            }
             crate::style::notice(ui, crate::style::Tone::Information, WAITING_TEXT);
             let off_strict_hours = planner.strict_hours.limited && !planner.strict_hours.strict_now;
             if status.settings_protected && planner.cheat.running.is_none() && !off_strict_hours {
@@ -534,6 +670,9 @@ impl FocusApp {
                 );
             });
             self.flag_form_ui(ui, &assignment_key);
+            if let Some(choice) = &assignment.choice {
+                self.choose_again_ui(ui, planner, choice);
+            }
             // What the window check follows while this task runs, chosen when it started (the
             // owner: "할 일을 시작할 때 이 프로그램 사용 규칙이 해당되는지 판단").
             if !planner.usage_rules.is_empty() {

@@ -40,6 +40,7 @@ use thiserror::Error;
 use tracing::info;
 
 pub(crate) mod cheat;
+mod choice;
 pub(crate) mod reflection;
 pub(crate) mod simulation;
 pub(crate) mod strict_hours;
@@ -115,6 +116,10 @@ pub enum PlannerError {
     CheatDuringAppointment,
     #[error("{0}")]
     Reflection(String),
+    #[error("고를 할 일이 없습니다. \"할 일 받기\"를 다시 누르세요.")]
+    NothingOffered,
+    #[error("다시 고를 수 있는 시간이 지났습니다. 다른 일이 필요하면 \"다른 일 받기\"로 이유를 보내세요.")]
+    TooLateToChooseAgain,
     #[error("지금은 엄격 시간대 밖이라서 창 검사와 차단이 이미 쉬고 있습니다")]
     CheatOffStrictHours,
     #[error("약속은 시각이 정해져 있어서 일시 정지할 수 없습니다")]
@@ -430,6 +435,7 @@ impl TaskPlanner {
             paused_since: None,
             idle: Vec::new(),
             usage_rules: None,
+            choice: None,
         };
         info!("appointment started: {}", running.title);
         // An appointment is fixed: it ends cheat time.
@@ -532,6 +538,11 @@ impl TaskPlanner {
             situation: state.situation.clone(),
             active: self.is_active_with(&open_todos),
             assignment: state.assignment.clone(),
+            choice: self.standing_choice(&state, Utc::now()),
+            choose_again_until: state
+                .assignment
+                .as_ref()
+                .and_then(|assignment| assignment.choice.as_ref()?.again_until()),
             recent_requests: state.requests.iter().rev().take(10).cloned().collect(),
             recent_proposals: state.proposals.iter().rev().take(10).cloned().collect(),
             recent_todo_changes: state.todo_changes.iter().rev().take(20).cloned().collect(),
@@ -1713,11 +1724,24 @@ impl TaskPlanner {
     /// one the AI picks. A task whose time is up must be reported first.
     pub fn assign(&self, now: DateTime<Utc>) -> Result<Assignment, PlannerError> {
         let _busy = self.busy.lock();
+        if let Some(running) = self.running_task(now)? {
+            return Ok(running);
+        }
+        let choice = match self.standing_choice(&self.state.get(), now) {
+            Some(choice) => choice,
+            None => self.pick(now, None)?,
+        };
+        self.start_candidate(now, choice, None)
+    }
+
+    /// What the user gets without a pick: the appointment whose time it is, or the task that
+    /// runs already. An error when its time is up and it is not reported yet.
+    fn running_task(&self, now: DateTime<Utc>) -> Result<Option<Assignment>, PlannerError> {
         // Asking for work ends cheat time (and the task it paused goes on).
         self.finish_cheat(now, true)?;
         if let Some(appointment) = self.keep_appointments(now)? {
             self.start_focus(&appointment)?;
-            return Ok(appointment);
+            return Ok(Some(appointment));
         }
         if !self.is_active() {
             return Err(PlannerError::NotActive);
@@ -1732,12 +1756,12 @@ impl TaskPlanner {
                     return Err(PlannerError::ReportFirst);
                 }
                 self.start_focus(&previous)?;
-                return Ok(previous);
+                return Ok(Some(previous));
             }
             // Its to-do left the list (removed, or finished elsewhere): pick anew.
             self.end(now)?;
         }
-        self.pick_and_apply(now, None)
+        Ok(None)
     }
 
     /// Run every few seconds by the agent: start an appointment whose time has come and end
@@ -2490,6 +2514,7 @@ impl TaskPlanner {
                     paused_since: None,
                     idle: Vec::new(),
                     usage_rules: None,
+                    choice: None,
                 })?;
             }
             ChangeKind::SwitchFree { task } => {
@@ -2512,13 +2537,16 @@ impl TaskPlanner {
                     paused_since: None,
                     idle: Vec::new(),
                     usage_rules: None,
+                    choice: None,
                 })?;
             }
             ChangeKind::Repick => {
-                if let Err(error) = self.pick_and_apply(now, Some(reason)) {
+                let choice = self.pick(now, Some(reason)).inspect_err(|error| {
                     tracing::warn!("could not pick another task: {error}");
-                    return Err(error);
-                }
+                })?;
+                self.end(now)?;
+                self.state
+                    .update(|planner_state| planner_state.choice = Some(choice.clone()))?;
             }
             ChangeKind::End => self.end(now)?,
             ChangeKind::SetWhenTimeIsUp { action } => {
@@ -2532,82 +2560,6 @@ impl TaskPlanner {
         Ok(())
     }
 
-    /// Ask the AI for the next task and assign it; `repick_reason` is set when the user asked
-    /// for something else.
-    fn pick_and_apply(
-        &self,
-        now: DateTime<Utc>,
-        repick_reason: Option<&str>,
-    ) -> Result<Assignment, PlannerError> {
-        let open = self.open_todos();
-        let state = self.state.get();
-        let recently_done: Vec<DoneRecord> = state.done.iter().rev().take(10).cloned().collect();
-        let history = self.focus.recent_activity();
-        let now_local = local_now_text(now);
-        let advisor = (self.advisor)(&self.focus.ai_settings())?;
-        let config = self.config.get();
-        let status = self.status();
-        let time = crate::time::TimeFacts {
-            spent: status.minutes_this_round,
-            notes: status.task_notes,
-            last_week: status.minutes_last_week,
-            today: Some(now.with_timezone(&Local).date_naive()),
-            accuracy: status.estimate_accuracy,
-            group_accuracy: status.group_accuracy,
-            misses: state.estimate_misses.iter().cloned().collect(),
-        };
-        let pick = advisor.pick(&PickRequest {
-            now,
-            instructions: config.instructions.pick_or_default(),
-            now_local: &now_local,
-            life_rules: &config.life_rules,
-            open: &open,
-            recently_done: &recently_done,
-            previous: state.assignment.as_ref(),
-            history: &history,
-            repick_reason,
-            appointments: &self.appointments(now),
-            situation: &state.situation,
-            time: &time,
-        })?;
-        if !open.iter().any(|todo| todo.id == pick.todo_id) {
-            return Err(PlannerError::BadPick(pick.todo_id));
-        }
-        check_ready(&open, &pick.todo_id)?;
-        let assignment = Assignment {
-            // Nothing is done "away from the computer" any more (the owner: "그래 할 일에서도
-            // 없애자"): no lock; the window checks judge what has to do with the task.
-            away_from_computer: false,
-            todo_id: Some(pick.todo_id),
-            task: pick.task,
-            why: pick.why,
-            source: AssignmentSource::Planner,
-            at: now,
-            until: Some(self.cut_at_next_appointment(now, end_after(now, pick.minutes))),
-            when_time_is_up: WhenTimeIsUp::Reassign,
-            appointment_id: None,
-            // Websites only, and only a few: the Focus app opens them in the browser.
-            open: pick
-                .open
-                .iter()
-                .map(|url| url.trim().to_string())
-                .filter(|url| url.starts_with("https://") && url.len() <= 300 && !url.contains(' '))
-                .take(5)
-                .collect(),
-            paused_since: None,
-            idle: Vec::new(),
-            usage_rules: None,
-        };
-        info!(
-            "assigned for {} min: {}",
-            pick.minutes
-                .clamp(MIN_ASSIGNMENT_MINUTES, MAX_ASSIGNMENT_MINUTES),
-            assignment.task
-        );
-        self.apply(assignment.clone())?;
-        Ok(assignment)
-    }
-
     fn apply(&self, mut assignment: Assignment) -> Result<(), PlannerError> {
         // The rules are chosen before the window check gets the task, so a rule that forbids
         // something is in force from the start.
@@ -2615,6 +2567,7 @@ impl TaskPlanner {
         self.state.update(|planner_state| {
             close_span(planner_state, assignment.at);
             planner_state.assignment = Some(assignment.clone());
+            planner_state.choice = None;
         })?;
         self.start_focus(&assignment)
     }

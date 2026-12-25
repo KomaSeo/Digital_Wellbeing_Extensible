@@ -368,6 +368,7 @@ fn end_to_end(real_key: Option<String>) {
         a_reflection_proposes_a_rule_from_the_corrections(session);
         the_usage_rules_are_chosen_when_the_task_starts(session);
         filling_the_blanks_suggests_what_was_left_empty(session);
+        one_or_several_to_dos_are_offered(session);
     } else {
         // "I finished it".
         assign(
@@ -702,7 +703,7 @@ fn end_to_end(real_key: Option<String>) {
                 .is_some_and(|planner| planner.assignment.is_some())
         };
         if !has_task(&call(session, "status", json!({})).unwrap()) {
-            call(session, "assign", json!({})).unwrap();
+            call(session, "assign", json!({ "direct": true })).unwrap();
         }
         let reported = call(
             session,
@@ -721,7 +722,7 @@ fn end_to_end(real_key: Option<String>) {
         .expect("nothing assigned locks every app");
         assert_eq!(waiting.cause, LockdownCause::NoTask);
         assert!(!waiting.browsers_allowed);
-        let assigned = call(session, "assign", json!({})).unwrap();
+        let assigned = call(session, "assign", json!({ "direct": true })).unwrap();
         assert!(has_task(&assigned));
         assert!(assigned.lockdown.is_none(), "{:?}", assigned.lockdown);
 
@@ -1057,7 +1058,7 @@ fn the_usage_rules_are_chosen_when_the_task_starts(session: u32) {
                 .then_some(())
         })
         .expect("the agent picked up the planner settings");
-        let status = call(session, "assign", json!({})).unwrap();
+        let status = call(session, "assign", json!({ "direct": true })).unwrap();
         let assignment = status
             .planner
             .and_then(|planner| planner.assignment)
@@ -1129,6 +1130,43 @@ fn filling_the_blanks_suggests_what_was_left_empty(session: u32) {
         assert_ne!(filled["notes"], "", "{filled}");
         assert_ne!(filled["priority"], 0, "{filled}");
         assert_ne!(filled["estimate_minutes"], 0, "{filled}");
+    }
+}
+
+/// Real AI: "할 일 받기" offers one to-do when it is clearly the one, several when any would do
+/// (the owner: "지금 해야하는 일이 분명히 하나 밖에 없으면 그걸 뽑고 아니면 여러 개를
+/// 뽑아주는 걸로"). No life rules, and a deadline that has passed, so it holds at any hour.
+fn one_or_several_to_dos_are_offered(session: u32) {
+    let chapters = |first_due: Option<i64>| {
+        [
+            todo("o-1", "1장 교정하기", "한 시간쯤 걸림", first_due, 3),
+            todo("o-2", "2장 교정하기", "한 시간쯤 걸림", None, 3),
+            todo("o-3", "3장 교정하기", "한 시간쯤 걸림", None, 3),
+        ]
+    };
+    for (first_due, several) in [(Some(-1), false), (None, true)] {
+        // Nothing left over from the step before.
+        let _ = call(
+            session,
+            "request_change",
+            json!({ "request": { "kind": "not_finished" }, "reason": "stopping here" }),
+        );
+        load_planner(session, &chapters(first_due), "");
+        wait_for(Duration::from_secs(15), || {
+            let planner = call(session, "status", json!({})).ok()?.planner?;
+            let first = planner.open_todos.iter().find(|todo| todo.id == "o-1")?;
+            (first.deadline.is_some() == first_due.is_some()).then_some(())
+        })
+        .expect("the agent picked up the deadlines");
+        let planner = call(session, "assign", json!({})).unwrap().planner.unwrap();
+        assert!(planner.assignment.is_none(), "{:?}", planner.assignment);
+        let choice = planner.choice.expect("an offer");
+        println!("offered {}: {}", choice.candidates.len(), choice.why);
+        assert_eq!(choice.candidates.len() > 1, several, "{choice:?}");
+        let last = choice.candidates.last().unwrap().todo_id.clone();
+        let status = call(session, "choose", json!({ "todo_id": last })).unwrap();
+        let assignment = status.planner.unwrap().assignment.expect("the picked task");
+        assert_eq!(assignment.todo_id, Some(last));
     }
 }
 
@@ -1276,7 +1314,7 @@ fn load_planner(session: u32, todos: &[Value], life_rules: &str) {
 /// to-do's id.
 fn assign(session: u32, todos: &[Value], life_rules: &str) -> String {
     load_planner(session, todos, life_rules);
-    let status = call(session, "assign", json!({})).unwrap();
+    let status = call(session, "assign", json!({ "direct": true })).unwrap();
     let assignment = status
         .planner
         .and_then(|planner| planner.assignment)

@@ -231,7 +231,7 @@ fn installed_agent_end_to_end() {
     // pausing the AI checks is a change request the AI reviews.
     assert!(call(session, "stop_session", json!({})).is_err());
     // A task comes only when the user asks for it ("할 일 받기").
-    call(session, "assign", json!({})).unwrap();
+    call(session, "assign", json!({ "direct": true })).unwrap();
     // The agent's own loop may be busy this very moment: try again.
     let paused = desktop
         .wait(Duration::from_secs(30), || {

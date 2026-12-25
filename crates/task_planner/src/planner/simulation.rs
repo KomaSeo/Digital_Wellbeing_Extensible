@@ -564,10 +564,23 @@ impl Sandbox {
             .unwrap_or_default();
         if assignment.appointment_id.is_some() {
             format!("약속: {}{until}", assignment.task)
-        } else if assignment.why.trim().is_empty() {
-            format!("{}{until}", assignment.task)
         } else {
-            format!("{}{until}. 이유: {}", assignment.task, assignment.why)
+            // The virtual user always takes the AI's first candidate.
+            let offered = assignment
+                .choice
+                .as_ref()
+                .map(|choice| choice.candidates.len())
+                .filter(|count| *count > 1)
+                .map(|count| format!(" (후보 {count}개 가운데 첫째)"))
+                .unwrap_or_default();
+            if assignment.why.trim().is_empty() {
+                format!("{}{until}{offered}", assignment.task)
+            } else {
+                format!(
+                    "{}{until}{offered}. 이유: {}",
+                    assignment.task, assignment.why
+                )
+            }
         }
     }
 
@@ -689,6 +702,11 @@ impl Sandbox {
                     },
                     text,
                 );
+                // Something else was offered: the virtual user takes the first.
+                if record.approved && *request == ChangeKind::Repick {
+                    self.assign();
+                    return;
+                }
                 let after = self.current();
                 if let Some(assignment) = after
                     .filter(|after| before.as_ref().map(|current| current.at) != Some(after.at))

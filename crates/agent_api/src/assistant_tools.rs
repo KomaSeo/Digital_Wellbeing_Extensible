@@ -104,7 +104,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "get_my_task",
-            "description": "The user's \"할 일 받기\": when nothing is assigned the app's AI picks the next task from the list and its time starts now; otherwise it returns the current task. Until the user asks, every app is locked (once the settings are protected). Refused when the current task's time is up and the user has not reported yet.",
+            "description": "The user's \"할 일 받기\": when nothing is assigned the app's AI offers one or a few to-dos that fit now (\"offered\"), and the user starts one of them in the app's Work tab; no time runs until then, and you cannot pick for them. Otherwise it returns the current task. Until the user asks, every app is locked (once the settings are protected). Refused when the current task's time is up and the user has not reported yet.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
@@ -321,8 +321,10 @@ pub fn call_tool(name: &str, arguments: &Value, agent: Agent, via: &str) -> Resu
             )?;
             appointment_answer(&status)
         }
-        "get_my_task" => status_from(agent, "assign", json!({}))
-            .map(|status| pretty(&summary(&status)["assignment"])),
+        "get_my_task" => status_from(agent, "assign", json!({})).map(|status| {
+            let all = summary(&status);
+            pretty(&json!({ "assignment": all["assignment"], "offered": all["offered"] }))
+        }),
         "request_change" => {
             let request = match arguments["change"].as_str().unwrap_or_default() {
                 "done" => json!({ "kind": "done" }),
@@ -537,6 +539,16 @@ pub fn summary(status: &Status) -> Value {
             "since": assignment.at,
             "until": assignment.until,
             "appointment": assignment.appointment_id.is_some(),
+        })),
+        // Only the user picks one, in the app.
+        "offered": planner.and_then(|planner| planner.choice.as_ref()).map(|choice| json!({
+            "why": choice.why,
+            "candidates": choice.candidates.iter().map(|candidate| json!({
+                "task": candidate.task,
+                "why": candidate.why,
+                "minutes": candidate.minutes,
+            })).collect::<Vec<_>>(),
+            "next": "The user picks one in the app (Work tab). You cannot pick for them.",
         })),
         "appointments": planner.map(|planner| planner.appointments.iter().map(|appointment| json!({
             "id": appointment.id,

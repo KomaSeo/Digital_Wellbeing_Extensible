@@ -170,7 +170,7 @@ pub fn lockdown(
     let (cause, reason) = match task_lock? {
         TaskLock::WaitingForTask => (
             LockdownCause::NoTask,
-            "지금 할 일이 없습니다. 준비되면 \"할 일 받기\"를 누르세요".to_string(),
+            "지금 하는 일이 없습니다. 준비되면 할 일을 받아서 시작하세요".to_string(),
         ),
         TaskLock::LoginRequired => (
             LockdownCause::LoginRequired,

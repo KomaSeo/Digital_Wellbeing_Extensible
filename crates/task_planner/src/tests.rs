@@ -46,6 +46,8 @@ struct FakeAdvisor {
     rule_choices: AtomicUsize,
     saw_rules_task: parking_lot::Mutex<String>,
     rules_fail: AtomicBool,
+    /// To-dos the pick offers after the first open one.
+    also_offers: parking_lot::Mutex<Vec<String>>,
     /// The time and the life rules of every pick, in order.
     saw_picks: parking_lot::Mutex<Vec<(chrono::DateTime<Utc>, String)>>,
 }
@@ -69,17 +71,22 @@ impl Advisor for FakeAdvisor {
         } else {
             request.open[0].id.clone()
         };
-        Ok(Pick {
+        let candidate = |todo_id: String| crate::choice::Candidate {
             task: format!("work on {todo_id}"),
             todo_id,
             why: "deadline".into(),
             minutes: 45,
-            away_from_computer: self.judges_away.load(Ordering::SeqCst),
             open: vec![
                 "https://mail.google.com".into(),
                 "not a url".into(),
                 "http://plain.example".into(),
             ],
+        };
+        let mut candidates = vec![candidate(todo_id)];
+        candidates.extend(self.also_offers.lock().iter().cloned().map(candidate));
+        Ok(Pick {
+            why: "why these".into(),
+            candidates,
         })
     }
 
@@ -298,6 +305,7 @@ fn harness_with_state(enabled: bool, ids: &[&str], state: JsonStore<PlannerState
         rule_choices: AtomicUsize::new(0),
         saw_rules_task: parking_lot::Mutex::new(String::new()),
         rules_fail: AtomicBool::new(false),
+        also_offers: parking_lot::Mutex::new(Vec::new()),
         saw_picks: parking_lot::Mutex::new(Vec::new()),
     });
     let provided = Arc::clone(&advisor);
@@ -1116,7 +1124,8 @@ fn reports_and_requests_are_the_same_before_and_after_the_time_is_up() {
     let record = report(after_end, ChangeKind::Repick).unwrap();
     assert!(record.approved);
     assert_eq!(fixture.advisor.reviews.load(Ordering::SeqCst), 1);
-    let next = fixture.planner.status().assignment.unwrap();
+    assert!(fixture.planner.status().assignment.is_none());
+    let next = fixture.planner.choose(after_end, None).unwrap();
     assert!(next.at >= after_end);
     assert!(!next.time_is_up(after_end));
 
@@ -1308,7 +1317,10 @@ fn repick_lets_the_ai_choose_what_comes_next() {
         fixture.advisor.saw_repick_reason.lock().as_deref(),
         Some("waiting for the data from the lab")
     );
-    let assignment = fixture.planner.status().assignment.unwrap();
+    // What it found is offered; the old task is over.
+    let status = fixture.planner.status();
+    assert!(status.assignment.is_none() && status.choice.is_some());
+    let assignment = fixture.planner.choose(Utc::now(), None).unwrap();
     assert_eq!(assignment.source, AssignmentSource::Planner);
     // A rejected repick changes nothing and asks the AI for no pick.
     fixture.advisor.approve.store(false, Ordering::SeqCst);
@@ -2495,6 +2507,7 @@ fn a_question_about_one_to_do_shows_its_notes_the_list_does_not() {
         paused_since: None,
         idle: Vec::new(),
         usage_rules: None,
+        choice: None,
     };
     let request = ChangeKind::SwitchTodo {
         todo_id: "b".into(),
@@ -4864,4 +4877,110 @@ fn filling_the_blanks_suggests_only_the_empty_fields_and_saves_nothing() {
         .planner
         .fill_todo(Utc::now(), &ProposalInput::default(), None)
         .is_err());
+}
+
+#[test]
+fn asking_for_work_offers_what_fits_and_no_time_runs_until_one_is_picked() {
+    // The owner: "지금 해야하는 일이 분명히 하나 밖에 없으면 그걸 뽑고 아니면 여러 개를
+    // 뽑아주는 걸로".
+    let fixture = harness(true, &["a", "b", "c"]);
+    // Ones that are not on the list, or come twice, are left out.
+    *fixture.advisor.also_offers.lock() = vec!["b".into(), "gone".into(), "a".into()];
+    let now = Utc::now();
+    assert!(fixture.planner.offer(now).unwrap().is_none());
+    let status = fixture.planner.status();
+    assert!(status.assignment.is_none());
+    let choice = status.choice.unwrap();
+    let offered: Vec<&str> = choice
+        .candidates
+        .iter()
+        .map(|candidate| candidate.todo_id.as_str())
+        .collect();
+    assert_eq!(offered, ["a", "b"]);
+    assert_eq!(choice.why, "why these");
+    assert!(!fixture.focus.state().session_active);
+    // Asking again keeps the offer: no fishing for other candidates.
+    fixture.planner.offer(now).unwrap();
+    assert_eq!(fixture.advisor.picks.load(Ordering::SeqCst), 1);
+    // Only what was offered can be picked.
+    assert!(fixture.planner.choose(now, Some("c")).is_err());
+    let picked_at = now + chrono::Duration::minutes(10);
+    let assignment = fixture.planner.choose(picked_at, Some("b")).unwrap();
+    assert_eq!(assignment.todo_id.as_deref(), Some("b"));
+    assert_eq!(assignment.at, picked_at);
+    assert_eq!(
+        assignment.until,
+        Some(picked_at + chrono::Duration::minutes(45))
+    );
+    assert!(assignment.choice.unwrap().by_user);
+    let state = fixture.planner.state_store_for_tests().get();
+    assert!(state.choice.is_none());
+    assert_eq!(fixture.advisor.picks.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn the_same_candidates_come_back_only_in_the_first_minutes() {
+    let fixture = harness(true, &["a", "b"]);
+    *fixture.advisor.also_offers.lock() = vec!["b".into()];
+    let now = Utc::now() - chrono::Duration::minutes(20);
+    let after = |minutes| now + chrono::Duration::minutes(minutes);
+    fixture.planner.offer(now).unwrap();
+    // "AI가 하나 골라 주기": its first.
+    let first = fixture.planner.choose(now, None).unwrap();
+    assert_eq!(first.todo_id.as_deref(), Some("a"));
+    fixture.planner.choose_again(after(3)).unwrap();
+    let state = fixture.planner.state_store_for_tests().get();
+    assert!(state.assignment.is_none());
+    assert_eq!(state.choice.as_ref().unwrap().candidates.len(), 2);
+    // The time on the first one is kept.
+    assert_eq!(state.assignment_log.back().unwrap().ended, after(3));
+    fixture.planner.choose(after(4), Some("b")).unwrap();
+    // The five minutes count from the first pick, not from this one.
+    assert!(fixture.planner.choose_again(after(5)).is_err());
+    assert_eq!(
+        fixture
+            .planner
+            .status()
+            .assignment
+            .unwrap()
+            .todo_id
+            .as_deref(),
+        Some("b")
+    );
+}
+
+#[test]
+fn a_single_candidate_is_offered_too_and_an_old_offer_is_asked_anew() {
+    // The owner: "해야할 일이 하나일 때도 고르는 창이 나오도록 통일하고".
+    let fixture = harness(true, &["a", "b"]);
+    let now = Utc::now();
+    fixture.planner.offer(now).unwrap();
+    assert_eq!(fixture.planner.status().choice.unwrap().candidates.len(), 1);
+    let later = now + chrono::Duration::minutes(crate::choice::OFFER_MINUTES);
+    assert!(fixture.planner.choose(later, Some("a")).is_err());
+    fixture.planner.offer(later).unwrap();
+    assert_eq!(fixture.advisor.picks.load(Ordering::SeqCst), 2);
+    fixture.planner.choose(later, Some("a")).unwrap();
+    // Nothing else was offered: nothing to pick again.
+    assert!(fixture.planner.choose_again(later).is_err());
+}
+
+#[test]
+fn the_pick_question_says_when_to_offer_one_or_several() {
+    // In the question, so the owner's own pick instruction keeps working.
+    let question = crate::advisor::pick_text(&PickRequest {
+        now: Utc::now(),
+        instructions: "",
+        now_local: "",
+        life_rules: "",
+        open: &[],
+        recently_done: &[],
+        previous: None,
+        history: "",
+        repick_reason: None,
+        appointments: &[],
+        situation: "",
+        time: &Default::default(),
+    });
+    assert!(question.contains("Offer exactly one when"), "{question}");
 }

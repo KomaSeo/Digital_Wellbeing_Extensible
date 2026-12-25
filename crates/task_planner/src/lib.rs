@@ -14,6 +14,7 @@
 //! Walkthrough (Korean): `docs/task_planner.md`.
 
 mod advisor;
+pub mod choice;
 mod deadline;
 mod focus_link;
 mod model;
