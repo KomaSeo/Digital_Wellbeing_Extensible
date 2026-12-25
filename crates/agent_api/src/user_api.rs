@@ -878,7 +878,7 @@ pub fn dispatch(api: &AgentApi, method: &str, params: &Value) -> Result<Value, S
                 .find(|(_, request)| request.id == id)
                 .ok_or("이미 시작했거나 없는 요청입니다")?;
             system_care::visible::cancel(&data_directory, &request);
-            withdraw_permissions(&data_directory, &[request.label.clone()])?;
+            withdraw_permissions(&data_directory, std::slice::from_ref(&request.label))?;
             tracing::info!("visible run given up: {}", request.label);
             return Ok(json!({}));
         }
