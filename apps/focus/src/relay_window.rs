@@ -122,6 +122,20 @@ impl RelayWindow {
         }
     }
 
+    /// While no question is asked: what the service found instead, and what "멈추기" did.
+    fn nothing_found_ui(&self, ui: &mut egui::Ui, relay: &RelayState) {
+        if let Some(found) = &relay.problem {
+            ui.add_space(4.0);
+            ui.small(format!(
+                "{found} 설치나 지우기에 시간이 걸리는 중이면 기다리세요. 몇 분이 지나도 그대로면 \
+                 이 화면을 사진으로 남기고 \"멈추기\"를 누르세요."
+            ));
+        }
+        if !self.message.is_empty() {
+            ui.small(&self.message);
+        }
+    }
+
     /// The window's inside: what runs, then the question (or what the program is doing).
     fn contents(&mut self, ui: &mut egui::Ui, relay: &RelayState) {
         ui.heading(relay.action.describe());
@@ -130,6 +144,18 @@ impl RelayWindow {
              물으면 그 창의 글자와 단추를 여기에 옮겨 보여 드리고, 고른 단추는 서비스가 대신 \
              누릅니다. 이 창을 닫으면 다음 질문 때 다시 뜹니다.",
         );
+        if ui
+            .small_button("멈추기")
+            .on_hover_text(
+                "몇 초 안에 이 설치·지우기를 멈춥니다. 하던 일이 반쯤 된 채로 남을 수 있습니다.",
+            )
+            .clicked()
+        {
+            self.message = match call_value(self.session, "program_stop", json!({})) {
+                Ok(_) => "멈추는 중입니다.".into(),
+                Err(error) => error,
+            };
+        }
         ui.separator();
         let (number, screen, answer_by) = match &relay.phase {
             RelayPhase::Starting => {
@@ -137,6 +163,7 @@ impl RelayWindow {
                     ui.spinner();
                     ui.label("프로그램을 띄우는 중입니다.");
                 });
+                self.nothing_found_ui(ui, relay);
                 return;
             }
             RelayPhase::Working => {
@@ -147,6 +174,7 @@ impl RelayWindow {
                 if !relay.answered.is_empty() {
                     ui.small(format!("답한 창: {}", relay.answered.join(", ")));
                 }
+                self.nothing_found_ui(ui, relay);
                 return;
             }
             RelayPhase::Asking {
@@ -172,16 +200,29 @@ impl RelayWindow {
             return;
         };
         ui.strong(format!("창 {number}: {}", screen.title));
-        ui.small(format!(
-            "{}까지 답하지 않으면 취소합니다. 단추를 누르면 서비스가 그 창의 같은 단추를 누릅니다.",
-            local(answer_by)
-        ));
+        if screen.asks() {
+            ui.small(format!(
+                "{}까지 답하지 않으면 취소합니다. 단추를 누르면 서비스가 그 창의 같은 단추를 누릅니다.",
+                local(answer_by)
+            ));
+        } else {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.small("프로그램이 일하는 중입니다. 답할 것은 없습니다.");
+            });
+        }
+        if let Some(problem) = &relay.problem {
+            ui.colored_label(crate::RED, problem);
+        }
         ui.add_space(6.0);
-        let pressed = items_ui(ui, &screen.items, screen.path_prompt, draft);
-        if let Some(button) = pressed {
+        let done = items_ui(ui, &screen.items, screen.path_prompt, draft);
+        if let Some(done) = done {
             // Only what the user changed goes along.
             let mut answer = draft.clone();
-            answer.button = button;
+            answer.button = match done {
+                Done::Pressed(button) => Some(button),
+                Done::Chose => None,
+            };
             answer.fields.retain(|field, value| {
                 matches!(screen.items.get(*field),
                     Some(RelayItem::Field { text, .. }) if text != value)
@@ -195,13 +236,18 @@ impl RelayWindow {
                 "relay_answer",
                 serde_json::to_value(&answer).unwrap_or_default(),
             ) {
-                Ok(_) => format!(
-                    "\"{}\"을(를) 눌렀습니다. 다음 창을 기다립니다.",
-                    screen
-                        .button_text(button)
-                        .unwrap_or_default()
-                        .replace('&', "")
-                ),
+                Ok(_) => match done {
+                    Done::Pressed(button) => format!(
+                        "\"{}\"을(를) 눌렀습니다. 다음 창을 기다립니다.",
+                        screen
+                            .button_text(button)
+                            .unwrap_or_default()
+                            .replace('&', "")
+                    ),
+                    Done::Chose => {
+                        "고른 것을 그 창에 전했습니다. 단추가 꺼져 있으면 곧 켜집니다.".into()
+                    }
+                },
                 Err(error) => error,
             };
             // Look again soon: the next window may already be there.
@@ -214,15 +260,25 @@ impl RelayWindow {
     }
 }
 
-/// The parts of the copied window, top to bottom, with the user's changes kept in `draft`:
-/// the index of the button pressed, if one was.
+/// What the user did to the copied window that the service must know at once.
+#[derive(Clone, Copy)]
+enum Done {
+    /// Pressed the button with this item index.
+    Pressed(usize),
+    /// Chose something (a check box, a radio button, a list entry): the window may turn a
+    /// button on for it.
+    Chose,
+}
+
+/// The parts of the copied window, top to bottom, with the user's changes kept in `draft`,
+/// and what the user did to them now.
 fn items_ui(
     ui: &mut egui::Ui,
     items: &[RelayItem],
     path_prompt: bool,
     draft: &mut RelayAnswer,
-) -> Option<usize> {
-    let mut pressed = None;
+) -> Option<Done> {
+    let mut done = None;
     let mut index = 0;
     while index < items.len() {
         match &items[index] {
@@ -270,7 +326,12 @@ fn items_ui(
                 enabled,
             } => {
                 let value = draft.checks.entry(index).or_insert(*checked);
-                ui.add_enabled(*enabled, egui::Checkbox::new(value, text));
+                if ui
+                    .add_enabled(*enabled, egui::Checkbox::new(value, text))
+                    .changed()
+                {
+                    done = Some(Done::Chose);
+                }
             }
             RelayItem::Radio {
                 text,
@@ -286,6 +347,7 @@ fn items_ui(
                     .clicked()
                 {
                     draft.radio = Some(index);
+                    done = Some(Done::Chose);
                 }
             }
             RelayItem::Choice {
@@ -293,23 +355,24 @@ fn items_ui(
                 selected,
                 enabled,
             } => {
-                let mut choice = draft
-                    .choices
-                    .get(&index)
-                    .copied()
-                    .or(*selected)
-                    .unwrap_or(0);
+                let shown = draft.choices.get(&index).copied().or(*selected);
+                let mut choice = shown;
                 ui.add_enabled_ui(*enabled, |ui| {
                     egui::ComboBox::from_id_salt(("relay_choice", index))
-                        .selected_text(options.get(choice).cloned().unwrap_or_default())
+                        .selected_text(
+                            shown
+                                .and_then(|shown| options.get(shown).cloned())
+                                .unwrap_or_default(),
+                        )
                         .show_ui(ui, |ui| {
                             for (position, option) in options.iter().enumerate() {
-                                ui.selectable_value(&mut choice, position, option);
+                                ui.selectable_value(&mut choice, Some(position), option);
                             }
                         });
                 });
-                if Some(choice) != *selected {
+                if let Some(choice) = choice.filter(|_| choice != shown) {
                     draft.choices.insert(index, choice);
+                    done = Some(Done::Chose);
                 }
             }
             RelayItem::Button { .. } => {
@@ -320,6 +383,7 @@ fn items_ui(
                         text,
                         enabled,
                         blocked,
+                        opens_chooser,
                     }) = items.get(index)
                     {
                         let button = ui.add_enabled(
@@ -328,14 +392,19 @@ fn items_ui(
                         );
                         let button = if *blocked {
                             button.on_disabled_hover_text(
-                                "다른 창(파일 고르기 등)을 여는 단추는 누를 수 없습니다. 관리자 \
-                                 권한으로 다른 프로그램을 여는 길이 되기 때문입니다.",
+                                "다른 창을 여는 단추는 누를 수 없습니다. 관리자 권한으로 다른 \
+                                 프로그램을 여는 길이 되기 때문입니다.",
+                            )
+                        } else if *opens_chooser {
+                            button.on_hover_text(
+                                "누르면 다음 질문에 경로를 적는 칸이 나옵니다. 폴더를 고르는 창이 \
+                                 아닌 다른 창이 열리면 서비스가 바로 닫습니다.",
                             )
                         } else {
                             button
                         };
                         if button.clicked() {
-                            pressed = Some(index);
+                            done = Some(Done::Pressed(index));
                         }
                         index += 1;
                     }
@@ -345,5 +414,5 @@ fn items_ui(
         }
         index += 1;
     }
-    pressed
+    done
 }

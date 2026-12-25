@@ -215,9 +215,14 @@ pub fn request_uninstall(
             if program.eq_ignore_ascii_case(&listed.id))
     }) {
         return Err(format!(
-            "{}을(를) 창을 보여 주고 지우기를 이미 기다리고 있습니다",
+            "{} 지우기가 이미 차례를 기다리고 있습니다. 앞의 작업이 끝나면 시작합니다",
             listed.name
         ));
+    }
+    // The uninstall without windows is stuck on it, or the user would not ask again: it makes
+    // way for this one.
+    if crate::read_state(data_directory).uninstalling.as_ref() == Some(&listed.name) {
+        crate::stop::request(data_directory)?;
     }
     let id = new_id(now);
     let action = VisibleAction::Uninstall {
@@ -341,6 +346,7 @@ pub fn run_visible(data_directory: &Path, now: DateTime<Utc>, runner: &VisibleRu
                 None => continue,
             }
         };
+        crate::stop::begin(data_directory);
         // Taken first, so a crash does not run it again and the permission is used once.
         let _ = fs::remove_file(&path);
         if !relayed {

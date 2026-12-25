@@ -169,6 +169,7 @@ fn care_loop(job: CareJob) {
                 .unwrap_or_default();
         match job {
             CareJob::TimeZone => {
+                system_care::stop::watch(&data_directory);
                 system_care::guard_time_zone(
                     &data_directory,
                     &config,
@@ -177,6 +178,7 @@ fn care_loop(job: CareJob) {
                 );
             }
             CareJob::Updates => {
+                let _busy = system_care::stop::Busy::start();
                 system_care::list_installed_if_asked(
                     &data_directory,
                     &system_care::winget_installed,
@@ -234,6 +236,8 @@ fn care_loop(job: CareJob) {
                 );
                 run_visible_programs(&data_directory, &still_installed, &leave_update_list);
             }
+            // An update stops the service, and an uninstall going on with it: it waits.
+            CareJob::SelfUpdate if system_care::stop::busy() => {}
             CareJob::SelfUpdate => {
                 use system_care::self_update;
                 let since_start = started.elapsed();

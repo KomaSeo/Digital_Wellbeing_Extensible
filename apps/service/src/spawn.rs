@@ -254,7 +254,9 @@ pub fn run_visible(
             end.stopped.join(", ")
         ));
     }
-    if !end.finished {
+    if !end.finished && system_care::stop::asked() {
+        notes.push("멈추기를 눌러 멈췄습니다.".into());
+    } else if !end.finished {
         notes.push(format!(
             "{}분 안에 끝나지 않아 멈췄습니다.",
             limit.as_secs() / 60

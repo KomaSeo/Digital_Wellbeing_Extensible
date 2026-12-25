@@ -27,6 +27,7 @@ pub mod relay;
 #[cfg(windows)]
 pub mod relay_windows;
 pub mod self_update;
+pub mod stop;
 pub mod uninstall;
 pub mod visible;
 
@@ -512,6 +513,7 @@ fn run_one(
     requested_by: &str,
     update: &dyn Fn(&str) -> (UpdateOutcome, String),
 ) {
+    stop::begin(data_directory);
     let mut state = read_state(data_directory);
     state.running = Some(program.to_string());
     write_state(data_directory, &state);
@@ -821,16 +823,18 @@ fn run_winget(
     winget: &Path,
     arguments: &[&str],
 ) -> Result<(Option<i32>, Vec<u8>, Vec<u8>), String> {
-    run_hidden(winget, arguments)
+    run_hidden(winget, arguments, UPDATE_TIME_LIMIT)
 }
 
-/// Run `program` with `arguments`, without a window, for at most 30 minutes (then it is
-/// stopped); its exit code and output. Waits until every program it started has ended too
+/// Run `program` with `arguments`, without a window, for at most 30 minutes, and what it
+/// started for at most `rest_limit` after it ended (then all is stopped, as when the user
+/// asks: [`stop`]); its exit code and output. Waits until every program it started has ended too
 /// ([`job::Job`]): an installer that starts a copy of itself and ends at once is not done.
 #[cfg(windows)]
 pub(crate) fn run_hidden(
     program: &Path,
     arguments: &[&str],
+    rest_limit: std::time::Duration,
 ) -> Result<(Option<i32>, Vec<u8>, Vec<u8>), String> {
     use std::io::Read;
     use std::os::windows::io::AsRawHandle;
@@ -873,7 +877,7 @@ pub(crate) fn run_hidden(
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
-            Ok(None) if started.elapsed() > UPDATE_TIME_LIMIT => {
+            Ok(None) if started.elapsed() > UPDATE_TIME_LIMIT || stop::asked() => {
                 job.terminate();
                 let _ = child.kill();
                 let _ = child.wait();
@@ -884,15 +888,18 @@ pub(crate) fn run_hidden(
         }
     };
     // The programs it started (a copy of the installer, for example) may still run.
-    let rest = job.wait(UPDATE_TIME_LIMIT.saturating_sub(started.elapsed()), &[]);
+    let left = UPDATE_TIME_LIMIT.saturating_sub(started.elapsed());
+    let rest = job.wait(left.min(rest_limit), &[]);
     let stdout = stdout_reader.join().unwrap_or_default();
     let stderr = stderr_reader.join().unwrap_or_default();
     match status {
         Some(status) if rest.finished => Ok((status.code(), stdout, stderr)),
+        _ if stop::asked() => Err("멈추기를 눌러 멈췄습니다.".into()),
         Some(_) => Err(format!(
             "프로그램은 끝났지만 그 프로그램이 띄운 다른 프로그램(예: 설치 프로그램의 복사본)이 \
-             30분 안에 끝나지 않아 멈췄습니다. 창 없이 실행되므로, 누군가 눌러 주기를 기다렸을 \
+             {}분 안에 끝나지 않아 멈췄습니다. 창 없이 실행되므로, 누군가 눌러 주기를 기다렸을 \
              수 있습니다. '대신 눌러 주며' 다시 해 보세요. {}",
+            rest_limit.as_secs() / 60,
             short_output(&stdout, &stderr)
         )),
         None => Err(format!(

@@ -187,6 +187,7 @@ pub fn run_uninstalls(
     for (path, request) in requests {
         // Taken first, so a crash in the uninstaller does not repeat it forever.
         let _ = fs::remove_file(&path);
+        crate::stop::begin(data_directory);
         let started_at = Utc::now();
         let (outcome, mut message) = match refusal(&request.program) {
             Some(reason) => (UninstallOutcome::Refused, reason),
@@ -284,6 +285,11 @@ pub fn uninstall_outcome_of(code: Option<i32>, output: String) -> (UninstallOutc
     }
 }
 
+/// How long the copy of itself an uninstaller leaves behind may go on after winget is done: one
+/// that asks something never ends, and nobody can answer it here.
+#[cfg(windows)]
+const REST_LIMIT: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
 /// Uninstall `program` with winget, silently and without a window (service side), at most
 /// 30 minutes.
 #[cfg(windows)]
@@ -300,7 +306,7 @@ pub fn winget_uninstall(program: &str) -> (UninstallOutcome, String) {
             )
         }
     };
-    match crate::run_winget(
+    match crate::run_hidden(
         &winget,
         &[
             "uninstall",
@@ -313,6 +319,7 @@ pub fn winget_uninstall(program: &str) -> (UninstallOutcome, String) {
             "--disable-interactivity",
             "--accept-source-agreements",
         ],
+        REST_LIMIT,
     ) {
         Ok((code, stdout, stderr)) => {
             uninstall_outcome_of(code, crate::short_output(&stdout, &stderr))

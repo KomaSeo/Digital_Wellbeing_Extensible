@@ -5,6 +5,19 @@
 
 use super::*;
 
+/// "멈추기": stop the installer or uninstaller the service runs now. What it did, when pressed.
+fn stop_button(ui: &mut egui::Ui, session: u32) -> Option<String> {
+    ui.small_button("멈추기")
+        .on_hover_text(
+            "몇 초 안에 이 설치·지우기를 멈춥니다. 하던 일이 반쯤 된 채로 남을 수 있습니다.",
+        )
+        .clicked()
+        .then(|| match call_value(session, "program_stop", json!({})) {
+            Ok(_) => "멈추는 중입니다. 몇 초 걸립니다.".into(),
+            Err(error) => error,
+        })
+}
+
 impl SettingsTab {
     /// "설치된 프로그램에서 고르기": the programs the service sees through winget, each with a
     /// button that puts its winget id on the update list (saved with the section's 적용) and one
@@ -182,8 +195,8 @@ impl SettingsTab {
                 );
                 ui.small(
                     "창 없이 지우기: 서비스가 관리자 권한으로, 화면 없이 지웁니다. 지우는 프로그램이 \
-                     무언가를 물으면 답할 수 없어서 끝나지 않고 30분 뒤에 멈춥니다. 끝난 뒤에 \
-                     정말 지워졌는지 다시 확인합니다.",
+                     무언가를 물으면 답할 수 없어서 5분 뒤에(길면 30분) 멈추고 실패합니다. Clip Studio \
+                     Paint가 그렇습니다. 끝난 뒤에 정말 지워졌는지 다시 확인합니다.",
                 );
                 ui.small(
                     "대신 눌러 주며 지우기: 서비스가 지우는 프로그램을 보이지 않는 화면에서 띄우고, \
@@ -200,6 +213,15 @@ impl SettingsTab {
                      지금은 엄격 모드가 아니므로 몇 초 뒤에 뜹니다."
                 });
                 ui.horizontal(|ui| {
+                    if ui
+                        .add(crate::style::primary("대신 눌러 주며 지우기(추천)", true))
+                        .clicked() {
+                        self.uninstall_message = self.request_visible(
+                            json!({ "action": "uninstall", "program": program, "mode": "relayed" }),
+                            &format!("\"{name}\" 지우기"),
+                        );
+                        self.uninstall_confirm = None;
+                    }
                     if ui.button("창 없이 지우기").clicked() {
                         self.uninstall_message = match call_value(
                             self.session,
@@ -221,13 +243,6 @@ impl SettingsTab {
                         self.uninstall_confirm = None;
                         self.care_fetched_at = None;
                     }
-                    if ui.button("대신 눌러 주며 지우기").clicked() {
-                        self.uninstall_message = self.request_visible(
-                            json!({ "action": "uninstall", "program": program, "mode": "relayed" }),
-                            &format!("\"{name}\" 지우기"),
-                        );
-                        self.uninstall_confirm = None;
-                    }
                     if ui.button("창을 보여 주고 지우기").clicked() {
                         self.uninstall_message = self.request_visible(
                             json!({ "action": "uninstall", "program": program }),
@@ -242,9 +257,14 @@ impl SettingsTab {
             });
         }
         if let Some(name) = &care.state.uninstalling {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.spinner();
-                ui.small(format!("{name} 지우는 중"));
+                if let Some(message) = stop_button(ui, self.session) {
+                    self.uninstall_message = message;
+                }
+                ui.small(format!(
+                    "{name} 창 없이 지우는 중(최대 30분). 이것이 끝나야 다른 설치·지우기가 시작합니다."
+                ));
             });
         } else if !care.pending_uninstalls.is_empty() {
             ui.horizontal(|ui| {
@@ -303,8 +323,8 @@ impl SettingsTab {
         ui.small(
             "대신 눌러 주며 설치: 서비스가 설치 프로그램을 조용한 옵션 없이, 보이지 않는 \
              화면에서 띄웁니다. 설치 프로그램이 묻는 창의 글자, 단추, 체크 상자, 글자 칸을 따로 \
-             뜨는 \"대신 눌러 주기\" 창에 옮겨 보여 주고, 고른 단추는 서비스가 대신 누릅니다. 다른 창을 여는 단추 \
-             (\"찾아보기…\", \"변경…\")는 누를 수 없고, 폴더를 고르라고 하면 경로만 적어 넘깁니다. \
+             뜨는 \"대신 눌러 주기\" 창에 옮겨 보여 주고, 고른 단추는 서비스가 대신 누릅니다. 설치 위치를 \
+             바꾸는 단추(\"변경…\", \"찾아보기…\")를 누르면 경로를 적는 칸이 나옵니다. 그 밖에 다른 창을 여는 단추는 누를 수 없습니다. \
              그래서 엄격 모드에서도 바로 됩니다. 창 모양을 읽을 수 없는 설치 프로그램은 멈추고 \
              알려 줍니다.",
         );
@@ -506,9 +526,12 @@ impl SettingsTab {
             .map(|labels| labels.iter().filter_map(|label| label.as_str()).collect())
             .unwrap_or_default();
         if let Some(running) = &care.state.visible_running {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.spinner();
-                ui.small(format!("{running}: 창이 열려 있습니다(최대 30분)"));
+                if let Some(message) = stop_button(ui, self.session) {
+                    self.uninstall_message = message;
+                }
+                ui.small(format!("{running}: 진행 중(최대 30분)"));
             });
         }
         for request in &care.pending_visible {
@@ -516,7 +539,16 @@ impl SettingsTab {
                 ui.label(request.action.describe());
                 if request.mode == system_care::visible::VisibleMode::Relayed {
                     ui.colored_label(GREEN, "대신 눌러 주기");
-                    ui.small("곧 시작합니다.");
+                    ui.small(
+                        if care.state.uninstalling.is_some()
+                            || care.state.installing.is_some()
+                            || care.state.visible_running.is_some()
+                        {
+                            "앞의 작업이 끝나면 시작합니다."
+                        } else {
+                            "곧 시작합니다."
+                        },
+                    );
                 } else if allowed.contains(&request.label.as_str()) {
                     ui.colored_label(GREEN, "허락됨");
                     ui.small("이 계정이 화면에 있으면 곧 창이 뜹니다.");

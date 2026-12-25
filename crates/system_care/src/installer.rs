@@ -348,6 +348,7 @@ pub fn run_installs(
     for (path, request) in pending_installs(data_directory) {
         // Taken first, so a crash in the installer does not repeat it forever.
         let _ = fs::remove_file(&path);
+        crate::stop::begin(data_directory);
         let copy_folder = data_directory.join(INSTALL_FOLDER).join(&request.id);
         let copy = copy_folder.join(&request.file_name);
         let started_at = Utc::now();
@@ -472,9 +473,9 @@ pub fn run_installer(installer: &Path, kind: InstallerKind) -> (InstallOutcome, 
                 .into_iter()
                 .chain(kind.arguments().iter().copied())
                 .collect();
-            crate::run_hidden(&msiexec, &arguments)
+            crate::run_hidden(&msiexec, &arguments, crate::UPDATE_TIME_LIMIT)
         }
-        _ => crate::run_hidden(installer, kind.arguments()),
+        _ => crate::run_hidden(installer, kind.arguments(), crate::UPDATE_TIME_LIMIT),
     };
     match result {
         Ok((code, stdout, stderr)) => install_outcome(code, crate::short_output(&stdout, &stderr)),

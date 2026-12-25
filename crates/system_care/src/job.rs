@@ -131,6 +131,25 @@ impl Job {
         buffer[1..=listed].iter().map(|id| *id as u32).collect()
     }
 
+    /// The file names of the programs in the job.
+    pub fn names(&self) -> Vec<String> {
+        self.process_ids()
+            .into_iter()
+            .filter_map(|process_id| {
+                // SAFETY: the handle is closed before returning.
+                unsafe {
+                    let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process_id);
+                    if process.is_null() {
+                        return None;
+                    }
+                    let name = program_name(process);
+                    CloseHandle(process);
+                    name
+                }
+            })
+            .collect()
+    }
+
     /// Stop the programs of the job whose file names are in `refused`: their names.
     pub fn stop_refused(&self, refused: &[&str]) -> Vec<String> {
         self.process_ids()
@@ -164,7 +183,7 @@ impl Job {
                 end.finished = true;
                 return end;
             }
-            if started.elapsed() > limit {
+            if started.elapsed() > limit || crate::stop::asked() {
                 self.terminate();
                 return end;
             }
@@ -186,9 +205,23 @@ impl Drop for Job {
     }
 }
 
+/// The file name of the program behind an open process handle.
+unsafe fn program_name(process: HANDLE) -> Option<String> {
+    let mut path = vec![0u16; MAX_PATH as usize * 4];
+    let mut length = path.len() as u32;
+    (QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, path.as_mut_ptr(), &mut length) != 0)
+        .then(|| {
+            let full = String::from_utf16_lossy(&path[..length as usize]);
+            full.rsplit(['\\', '/'])
+                .next()
+                .unwrap_or_default()
+                .to_string()
+        })
+}
+
 /// Stop the process `process_id` when its file name is in `refused`; the name when stopped.
 fn stop_if_refused(process_id: u32, refused: &[&str]) -> Option<String> {
-    // SAFETY: the handle is closed before returning; the buffer holds MAX_PATH characters.
+    // SAFETY: the handle is closed before returning.
     unsafe {
         let process = OpenProcess(
             PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE,
@@ -198,24 +231,11 @@ fn stop_if_refused(process_id: u32, refused: &[&str]) -> Option<String> {
         if process.is_null() {
             return None;
         }
-        let mut path = vec![0u16; MAX_PATH as usize * 4];
-        let mut length = path.len() as u32;
-        let named =
-            QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, path.as_mut_ptr(), &mut length)
-                != 0;
-        let name = named
-            .then(|| {
-                let full = String::from_utf16_lossy(&path[..length as usize]);
-                full.rsplit(['\\', '/'])
-                    .next()
-                    .unwrap_or_default()
-                    .to_string()
-            })
-            .filter(|name| {
-                refused
-                    .iter()
-                    .any(|refused_name| refused_name.eq_ignore_ascii_case(name))
-            });
+        let name = program_name(process).filter(|name| {
+            refused
+                .iter()
+                .any(|refused_name| refused_name.eq_ignore_ascii_case(name))
+        });
         if name.is_some() {
             TerminateProcess(process, 1);
         }
