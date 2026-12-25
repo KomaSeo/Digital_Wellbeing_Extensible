@@ -464,7 +464,7 @@ agent가 뜨지 않으면, 관리자는 관리자 계정에서 `C:\ProgramData\D
 **어떤 변경이 엄격한가** (각 모듈의 `settings_file.rs`, rc.81부터): 각 모듈(AI 창 검사 `ai_window_check`, 할 일 플래너 `task_planner`)이 자기 설정 파일에 대해 어느 변경이 엄격한지 스스로 정합니다(`SETTINGS_FILE`). 설정 코드(`machine::settings`)는 모듈 목록(`SETTINGS_FILES`)만 알고, 설정 이름은 모릅니다. 판단표 전체는 테스트(`the_whole_direction_table_is_pinned`)로 고정되어 있습니다. 아래 표에 없는 설정과, 어느 쪽인지 알 수 없는 변경은 모두 느슨한 변경으로 봅니다. 그래서 다음 변경은 언제나 예약됩니다.
 모델(`model`), 생활 규칙(`life_rules`), 약속 규칙(`appointment_rules`), 할 일과 약속의 심사 범위(`todo_reviews`)와 규칙(`todo_add_rules`, `todo_edit_rules`, `todo_remove_rules`), 프로그램 사용 규칙(`usage_rules`), 플래너 AI의 지시문(`instructions`), 브라우저 목록(`browsers`), 설정 파일을 거친 할 일 목록 변경(`todos`, `dismissed`).
 
-비상 사용(`cheat`, [`task_planner.md`](task_planner.md) 4.20절)은 줄이는 변경(끄기, 분을 줄이기, 시간대를 지우기)이 바로 적용되고, 늘리는 변경과 방식 바꾸기는 예약됩니다.
+비상 사용(`cheat`, [`task_planner.md`](task_planner.md) 4.20절)은 줄이는 변경(끄기, 분을 줄이기, 시간대를 지우기)이 바로 적용되고, 늘리는 변경, 방식 바꾸기, 예산이 다시 채워지는 때(요일과 시각) 바꾸기는 예약됩니다.
 
 반대로 다음 변경은 엄격 모드에서도 언제나 바로 적용됩니다: API 키(`api_key`, rc.93부터), 업데이트할 프로그램 목록(`updatable_programs`). API 키는 소유자가 "API Key도 지금 보니까 적용하려면 며칠 걸리더라고? 그런데 그러면 API Key 만료되었을 때 며칠간 컴퓨터 못쓰는 거잖아? API Key도 프로그램 업데이트와 마찬가지로 바로 적용되도록 만들어줘"라고 해서 바뀌었습니다. 동작하지 않는 키를 넣으면 AI 연결이 끊긴 잠금이 걸리므로, 키를 바꿔서 얻는 우회는 없습니다.
 

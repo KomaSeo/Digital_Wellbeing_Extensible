@@ -193,6 +193,7 @@ impl TaskPlanner {
             mode: config.mode,
             running: state.cheat.clone(),
             minutes_left: minutes_left(&config, state, now),
+            refills_at: budget_period(&config, now).map(|(_, next)| next),
             budget_minutes: match config.mode {
                 CheatMode::Daily => config.daily_minutes,
                 CheatMode::Weekly => config.weekly_minutes,
@@ -211,23 +212,49 @@ fn appointment_running(state: &PlannerState) -> bool {
         .is_some_and(|assignment| assignment.appointment_id.is_some())
 }
 
-/// What is left of the day's (or the week's, Monday to Sunday, local time) budget at `now`,
-/// the running cheat time counted up to `now`; `None` without a budget.
+/// The budget's period around `now`: from the last refill to the next one (local time; a day,
+/// or a week from the refill weekday); `None` without a budget.
+pub(crate) fn budget_period(
+    config: &CheatConfig,
+    now: DateTime<Utc>,
+) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
+    let refill =
+        NaiveTime::parse_from_str(config.refill_time.trim(), "%H:%M").unwrap_or(NaiveTime::MIN);
+    let today = now.with_timezone(&Local).date_naive();
+    let length = match config.mode {
+        CheatMode::Daily => 1,
+        CheatMode::Weekly => 7,
+        CheatMode::Off | CheatMode::Times => return None,
+    };
+    let mut day = if length == 7 {
+        let back =
+            (today.weekday().num_days_from_monday() + 7 - u32::from(config.refill_weekday % 7)) % 7;
+        today - Duration::days(i64::from(back))
+    } else {
+        today
+    };
+    if local_moment(day, refill) > now {
+        day -= Duration::days(length);
+    }
+    Some((
+        local_moment(day, refill),
+        local_moment(day + Duration::days(length), refill),
+    ))
+}
+
+/// What is left of the budget at `now`, counted from the last refill ([`budget_period`]), the
+/// running cheat time counted up to `now`; `None` without a budget.
 pub(crate) fn minutes_left(
     config: &CheatConfig,
     state: &PlannerState,
     now: DateTime<Utc>,
 ) -> Option<i64> {
-    let today = now.with_timezone(&Local).date_naive();
-    let (from, budget) = match config.mode {
-        CheatMode::Daily => (today, config.daily_minutes),
-        CheatMode::Weekly => (
-            today - Duration::days(i64::from(today.weekday().num_days_from_monday())),
-            config.weekly_minutes,
-        ),
+    let budget = match config.mode {
+        CheatMode::Daily => config.daily_minutes,
+        CheatMode::Weekly => config.weekly_minutes,
         CheatMode::Off | CheatMode::Times => return None,
     };
-    let from = local_midnight(from);
+    let (from, _) = budget_period(config, now)?;
     let spans = state
         .cheat_log
         .iter()
@@ -248,13 +275,13 @@ pub(crate) fn minutes_left(
     Some((i64::from(budget) - used_minutes).max(0))
 }
 
-/// The start of `day` in local time, as UTC.
-fn local_midnight(day: NaiveDate) -> DateTime<Utc> {
+/// `time` on `day` in local time, as UTC.
+fn local_moment(day: NaiveDate, time: NaiveTime) -> DateTime<Utc> {
     Local
-        .from_local_datetime(&day.and_time(NaiveTime::MIN))
+        .from_local_datetime(&day.and_time(time))
         .earliest()
         .map_or_else(
-            || day.and_time(NaiveTime::MIN).and_utc(),
+            || day.and_time(time).and_utc(),
             |moment| moment.with_timezone(&Utc),
         )
 }

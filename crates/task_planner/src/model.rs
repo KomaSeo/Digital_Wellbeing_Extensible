@@ -427,8 +427,14 @@ pub struct CheatConfig {
     pub mode: CheatMode,
     /// Minutes a day, in [`CheatMode::Daily`].
     pub daily_minutes: u32,
-    /// Minutes a week (Monday to Sunday), in [`CheatMode::Weekly`].
+    /// Minutes a week, in [`CheatMode::Weekly`]; the week starts at the refill moment.
     pub weekly_minutes: u32,
+    /// When the budget refills, "HH:MM" in local time (the owner: "긴급 사용 refill 시간을
+    /// 사용자가 정하게"): every day at it, or on [`Self::refill_weekday`] at it for a weekly
+    /// budget. Empty or malformed: midnight.
+    pub refill_time: String,
+    /// The day the weekly budget refills, 0 = Monday (the default) to 6 = Sunday.
+    pub refill_weekday: u8,
     /// "HH:MM-HH:MM" in local time, the end later the same day, in [`CheatMode::Times`].
     pub times: Vec<String>,
 }
@@ -479,6 +485,9 @@ pub struct CheatView {
     pub minutes_left: Option<i64>,
     /// The day's or the week's budget.
     pub budget_minutes: u32,
+    /// When the budget refills next (`None` without a budget).
+    #[serde(default)]
+    pub refills_at: Option<DateTime<Utc>>,
     /// [`CheatConfig::times`].
     pub times: Vec<String>,
 }

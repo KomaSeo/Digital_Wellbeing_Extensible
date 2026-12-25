@@ -31,6 +31,9 @@ fn direction(path: &[&str], edit: &Edit, in_force: &Value) -> Direction {
         },
         ["cheat", "daily_minutes" | "weekly_minutes"] => smaller_is_stricter(edit, in_force),
         ["cheat", "times"] => removing_is_stricter(edit),
+        // Moving the refill can start a new budget sooner: any change is scheduled (the
+        // fallthrough below, said here so it is not missed).
+        ["cheat", "refill_time" | "refill_weekday"] => Direction::Looser,
         // Strict all day, or more strict hours, is stricter (at once); limiting them, or
         // fewer, is scheduled.
         ["strict_hours", "limited"] => match edit {

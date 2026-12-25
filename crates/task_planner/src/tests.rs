@@ -3616,6 +3616,15 @@ fn giving_less_cheat_time_is_stricter_and_more_is_scheduled() {
         of(set(&["cheat", "daily_minutes"], json!(45))),
         Direction::Looser
     );
+    // Moving the refill, either way, could bring a new budget sooner.
+    assert_eq!(
+        of(set(&["cheat", "refill_time"], json!("05:00"))),
+        Direction::Looser
+    );
+    assert_eq!(
+        of(set(&["cheat", "refill_weekday"], json!(3))),
+        Direction::Looser
+    );
     assert_eq!(
         of(Edit::RemoveItems {
             path: vec!["cheat".into(), "times".into()],
@@ -4797,4 +4806,65 @@ fn a_sentence_goes_on_its_own_line_and_the_instruction_in_force_is_extended() {
         crate::advisor::PICK_PROMPT
     );
     assert!(instruction_in_force(&instructions, "week_plan").is_none());
+}
+
+#[test]
+fn the_cheat_budget_refills_at_the_chosen_time() {
+    // The owner: "긴급 사용 refill 시간을 사용자가 정하게 만들 수 있나".
+    use crate::planner::cheat::{budget_period, minutes_left};
+    let daily = crate::CheatConfig {
+        mode: crate::CheatMode::Daily,
+        daily_minutes: 30,
+        refill_time: "05:00".into(),
+        ..Default::default()
+    };
+    // Before 05:00 the day's budget is still yesterday's.
+    assert_eq!(
+        budget_period(&daily, local_at(2026, 12, 25, 4, 59)),
+        Some((local_at(2026, 12, 24, 5, 0), local_at(2026, 12, 25, 5, 0)))
+    );
+    assert_eq!(
+        budget_period(&daily, local_at(2026, 12, 25, 5, 0)),
+        Some((local_at(2026, 12, 25, 5, 0), local_at(2026, 12, 26, 5, 0)))
+    );
+    // Cheat time used at 02:00 counts against the budget until 05:00, not after.
+    let mut state = crate::PlannerState::default();
+    state.cheat_log.push_back(crate::CheatSpan {
+        start: local_at(2026, 12, 25, 2, 0),
+        end: local_at(2026, 12, 25, 2, 20),
+    });
+    assert_eq!(
+        minutes_left(&daily, &state, local_at(2026, 12, 25, 4, 0)),
+        Some(10)
+    );
+    assert_eq!(
+        minutes_left(&daily, &state, local_at(2026, 12, 25, 6, 0)),
+        Some(30)
+    );
+    // A weekly budget from Thursday 18:00 (2026-12-24 is a Thursday).
+    let weekly = crate::CheatConfig {
+        mode: crate::CheatMode::Weekly,
+        weekly_minutes: 120,
+        refill_time: "18:00".into(),
+        refill_weekday: 3,
+        ..Default::default()
+    };
+    assert_eq!(
+        budget_period(&weekly, local_at(2026, 12, 24, 17, 0)),
+        Some((local_at(2026, 12, 17, 18, 0), local_at(2026, 12, 24, 18, 0)))
+    );
+    assert_eq!(
+        budget_period(&weekly, local_at(2026, 12, 27, 9, 0)),
+        Some((local_at(2026, 12, 24, 18, 0), local_at(2026, 12, 31, 18, 0)))
+    );
+    // Untouched settings keep the old periods: midnight, Monday.
+    let old_weekly = crate::CheatConfig {
+        mode: crate::CheatMode::Weekly,
+        weekly_minutes: 120,
+        ..Default::default()
+    };
+    assert_eq!(
+        budget_period(&old_weekly, local_at(2026, 12, 27, 9, 0)),
+        Some((local_at(2026, 12, 21, 0, 0), local_at(2026, 12, 28, 0, 0)))
+    );
 }

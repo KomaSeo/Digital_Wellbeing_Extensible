@@ -2030,24 +2030,24 @@ impl SettingsTab {
                                 .suffix("분"),
                         );
                         ui.small(
-                            "이 영역의 \"비상 사용 시작\"으로 시작하고, 나누어 쓸 수 있습니다. 자정에 다시 \
-                             채워집니다.",
+                            "이 영역의 \"비상 사용 시작\"으로 시작하고, 나누어 쓸 수 있습니다.",
                         );
                     });
+                    refill_ui(ui, cheat, false);
                 }
                 CheatMode::Weekly => {
                     ui.horizontal_wrapped(|ui| {
-                        ui.label("한 주(월요일부터 일요일까지)에");
+                        ui.label("한 주에");
                         ui.add(
                             egui::DragValue::new(&mut cheat.weekly_minutes)
                                 .range(0..=5040)
                                 .suffix("분"),
                         );
                         ui.small(
-                            "이 영역의 \"비상 사용 시작\"으로 시작하고, 나누어 쓸 수 있습니다. 월요일 \
-                             자정에 다시 채워집니다.",
+                            "이 영역의 \"비상 사용 시작\"으로 시작하고, 나누어 쓸 수 있습니다.",
                         );
                     });
+                    refill_ui(ui, cheat, true);
                 }
                 CheatMode::Times => {
                     ui.small(
@@ -2165,14 +2165,18 @@ impl SettingsTab {
                             self.cheat_sent = true;
                         }
                         ui.label(format!(
-                            "{} 남은 비상 사용 시간 {} (모두 {})",
-                            if cheat.mode == CheatMode::Daily {
-                                "오늘"
-                            } else {
-                                "이번 주"
-                            },
+                            "남은 비상 사용 시간 {} (모두 {}){}",
                             crate::todo::minutes_text(left),
-                            crate::todo::minutes_text(i64::from(cheat.budget_minutes))
+                            crate::todo::minutes_text(i64::from(cheat.budget_minutes)),
+                            cheat.refills_at.map_or_else(String::new, |refill| {
+                                let local = refill.with_timezone(&Local);
+                                format!(
+                                    ", {} ({}) {}에 다시 채워집니다",
+                                    local.format("%m-%d"),
+                                    crate::timetable::weekday_korean(local.date_naive()),
+                                    local.format("%H:%M")
+                                )
+                            })
                         ));
                     });
                 }
@@ -3587,6 +3591,49 @@ fn local_moment(moment: DateTime<Utc>) -> String {
     } else {
         local.format("%-m월 %-d일 %H:%M").to_string()
     }
+}
+
+/// When the cheat budget refills (the owner: "긴급 사용 refill 시간을 사용자가 정하게"): a
+/// time of day, and for a weekly budget the weekday. Moving it is a looser edit in strict mode
+/// (a new budget could come sooner), so it is scheduled.
+fn refill_ui(ui: &mut egui::Ui, cheat: &mut task_planner::CheatConfig, weekly: bool) {
+    const WEEKDAYS: [&str; 7] = [
+        "월요일",
+        "화요일",
+        "수요일",
+        "목요일",
+        "금요일",
+        "토요일",
+        "일요일",
+    ];
+    ui.horizontal_wrapped(|ui| {
+        ui.label("다시 채워지는 때");
+        if weekly {
+            let index = usize::from(cheat.refill_weekday.min(6));
+            egui::ComboBox::from_id_salt("cheat_refill_weekday")
+                .selected_text(WEEKDAYS[index])
+                .show_ui(ui, |ui| {
+                    for (day, name) in WEEKDAYS.iter().enumerate() {
+                        ui.selectable_value(&mut cheat.refill_weekday, day as u8, *name);
+                    }
+                });
+        } else {
+            ui.label("매일");
+        }
+        ui.add(
+            egui::TextEdit::singleline(&mut cheat.refill_time)
+                .hint_text("00:00")
+                .desired_width(60.0),
+        );
+        let time = cheat.refill_time.trim();
+        if !time.is_empty() && chrono::NaiveTime::parse_from_str(time, "%H:%M").is_err() {
+            ui.colored_label(RED, "시각은 05:00처럼 적으세요(비우면 자정)");
+        }
+    });
+    ui.small(
+        "이 시각에 남은 시간이 버려지고 예산이 다시 가득 찹니다. 비우면 자정입니다. 엄격 모드에서는 이때를 \
+         바꾸면 예산을 더 일찍 받을 수 있으므로 예약됩니다.",
+    );
 }
 
 #[cfg(test)]
