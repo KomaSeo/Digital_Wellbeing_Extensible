@@ -75,18 +75,16 @@ pub struct TodoItem {
     /// a group waits for all of its to-dos. Ids that are no longer open count as finished.
     #[serde(default)]
     pub after: Vec<String>,
-    /// The program usage rules ([`UsageRule`]) that apply while it is the task, by id: chosen
-    /// by the AI (or the user) when it is added or edited. Ids no longer in
-    /// [`PlannerConfig::usage_rules`] are ignored.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub usage_rules: Vec<String>,
+    // Up to rc.144 a to-do named its program usage rules (`usage_rules`), chosen when it was
+    // added or edited; older files still carry the key, which is now ignored: the rules are
+    // chosen when a task starts ([`Assignment::usage_rules`]).
 }
 
 /// Responsibility: Describe one of the owner's program usage rules (the owner: "AI 금지 규칙을
 /// 추가로 설정할 수 있게 하자 … 각 프로그램 사용 규칙은 적용할 시점과 적용할 내용으로
 /// 처리됨"): when it applies ("취미 생활일 경우") and what it says ("노래 듣는 걸 허용").
-/// A to-do names the rules that fit it ([`TodoItem::usage_rules`]); while it is the task, the
-/// window check follows them.
+/// When a task starts, the AI chooses the rules whose condition fits it
+/// ([`Assignment::usage_rules`]); while it is the task, the window check follows them.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UsageRule {
@@ -130,7 +128,6 @@ impl TodoItem {
             parent: None,
             rank: 0.0,
             after: Vec::new(),
-            usage_rules: Vec::new(),
         }
     }
 }
@@ -704,6 +701,11 @@ pub struct Assignment {
     /// Earlier pauses during this task.
     #[serde(default)]
     pub idle: Vec<IdleSpan>,
+    /// The program usage rules ([`UsageRule`] ids) whose condition fits this task, chosen by
+    /// the AI when it started (the owner: "할 일을 시작할 때 이 프로그램 사용 규칙이
+    /// 해당되는지 판단"); `None` while not chosen yet (the planner asks again).
+    #[serde(default)]
+    pub usage_rules: Option<Vec<String>>,
 }
 
 impl Assignment {
@@ -998,11 +1000,6 @@ pub struct ProposalInput {
     pub parent: Option<String>,
     /// [`TodoItem::after`]; `None` leaves it as it is when editing.
     pub after: Option<Vec<String>>,
-    /// [`TodoItem::usage_rules`] the user chose (in strict mode the AI checks that they fit);
-    /// `None`: the AI chooses them when the to-do is added or its title, notes or
-    /// conditions change.
-    #[serde(default)]
-    pub usage_rules: Option<Vec<String>>,
 }
 
 /// Responsibility: Record one proposed to-do and the AI's decision.

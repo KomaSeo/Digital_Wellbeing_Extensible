@@ -40,10 +40,12 @@ struct FakeAdvisor {
     saw_current_away: AtomicBool,
     /// The list changes the next change review makes.
     list_changes: parking_lot::Mutex<Vec<ListChange>>,
-    /// The program usage rule ids the AI answers for a to-do, and how often it was asked
-    /// for them alone.
+    /// The program usage rule ids the AI answers for a starting task, how often it was
+    /// asked, the task it last saw, and whether it fails.
     usage_rules: parking_lot::Mutex<Vec<String>>,
     rule_choices: AtomicUsize,
+    saw_rules_task: parking_lot::Mutex<String>,
+    rules_fail: AtomicBool,
     /// The time and the life rules of every pick, in order.
     saw_picks: parking_lot::Mutex<Vec<(chrono::DateTime<Utc>, String)>>,
 }
@@ -152,16 +154,19 @@ impl Advisor for FakeAdvisor {
                 priority: 2,
                 estimate_minutes: 30,
                 away_from_computer: self.judges_away.load(Ordering::SeqCst),
-                usage_rules: self.usage_rules.lock().clone(),
             },
         })
     }
 
     fn choose_usage_rules(
         &self,
-        _request: &crate::advisor::UsageRulesRequest,
+        request: &crate::advisor::UsageRulesRequest,
     ) -> Result<Vec<String>, JudgeError> {
         self.rule_choices.fetch_add(1, Ordering::SeqCst);
+        *self.saw_rules_task.lock() = crate::advisor::usage_rules_text(request);
+        if self.rules_fail.load(Ordering::SeqCst) {
+            return Err(JudgeError::NoApiKey);
+        }
         Ok(self.usage_rules.lock().clone())
     }
 
@@ -288,6 +293,8 @@ fn harness_with_state(enabled: bool, ids: &[&str], state: JsonStore<PlannerState
         list_changes: parking_lot::Mutex::new(Vec::new()),
         usage_rules: parking_lot::Mutex::new(Vec::new()),
         rule_choices: AtomicUsize::new(0),
+        saw_rules_task: parking_lot::Mutex::new(String::new()),
+        rules_fail: AtomicBool::new(false),
         saw_picks: parking_lot::Mutex::new(Vec::new()),
     });
     let provided = Arc::clone(&advisor);
@@ -915,7 +922,6 @@ fn the_todo_change_question_carries_the_rules_and_the_item() {
         open: &[],
         recent_changes: &[],
         history: "",
-        usage_rules: &[],
     };
     let content = crate::advisor::question(
         request.life_rules,
@@ -2485,6 +2491,7 @@ fn a_question_about_one_to_do_shows_its_notes_the_list_does_not() {
         open: Vec::new(),
         paused_since: None,
         idle: Vec::new(),
+        usage_rules: None,
     };
     let request = ChangeKind::SwitchTodo {
         todo_id: "b".into(),
@@ -3964,155 +3971,106 @@ fn harness_with_usage_rules(ids: &[&str]) -> Harness {
 }
 
 #[test]
-fn the_ai_chooses_a_new_to_dos_usage_rules_from_the_owners_list() {
-    // The owner: "할 일을 만들거나 수정할 때 AI가 프로그램 사용 규칙 목록을 보고 할 일에 어떤
-    // 어떤 프로그램 사용 규칙을 허용할지 결정."
-    let fixture = harness_with_usage_rules(&[]);
+fn the_rules_are_chosen_when_a_task_starts_not_when_a_to_do_is_written() {
+    // The owner: "프로그램 사용 규칙을 할 일을 추가하거나 고칠 때 할 일에 mapping 시키지 말고,
+    // 할 일을 시작할 때 이 프로그램 사용 규칙이 해당되는지 판단할 수 있나?" (an edit without
+    // review could name any rule).
+    let fixture = harness_with_usage_rules(&["a"]);
     *fixture.advisor.usage_rules.lock() = vec!["u-music".into(), "u-made-up".into()];
-    let record = fixture
-        .planner
-        .review_todo_change(Utc::now(), add("Practise the guitar"), "", "to-do tab")
-        .unwrap();
-    assert!(record.approved);
-    // A rule the owner does not have is dropped.
-    assert_eq!(record.after.unwrap().usage_rules, ["u-music"]);
-
-    // Outside strict mode the AI is asked for the rules alone.
-    let record = fixture
+    // Adding or editing a to-do asks nothing about the rules.
+    fixture
         .planner
         .todo_change_without_review(Utc::now(), add("Sketch a cat"), "", "to-do tab")
         .unwrap();
-    assert_eq!(record.after.unwrap().usage_rules, ["u-music"]);
-    assert_eq!(fixture.advisor.rule_choices.load(Ordering::SeqCst), 1);
-}
-
-#[test]
-fn rules_the_user_chose_stand_and_are_reviewed_in_strict_mode() {
-    let fixture = harness_with_usage_rules(&[]);
-    *fixture.advisor.usage_rules.lock() = vec!["u-music".into()];
-    let chosen = |title: &str| TodoChange::Add {
-        todo: ProposalInput {
-            title: title.into(),
-            usage_rules: Some(vec!["u-docs".into(), "u-unknown".into()]),
-            ..Default::default()
-        },
-    };
-    let reviews = fixture.advisor.reviews.load(Ordering::SeqCst);
-    let record = fixture
-        .planner
-        .review_todo_change(Utc::now(), chosen("Read the Rust book"), "", "to-do tab")
-        .unwrap();
-    assert_eq!(fixture.advisor.reviews.load(Ordering::SeqCst), reviews + 1);
-    assert_eq!(record.after.unwrap().usage_rules, ["u-docs"]);
-    // A refusal keeps them off the list.
-    fixture.advisor.approve.store(false, Ordering::SeqCst);
-    let refused = fixture
-        .planner
-        .review_todo_change(Utc::now(), chosen("Watch a film"), "", "to-do tab")
-        .unwrap();
-    assert!(!refused.approved);
-    // Outside strict mode the choice is taken as it is, with no AI.
-    let record = fixture
-        .planner
-        .todo_change_without_review(Utc::now(), chosen("Read the Go book"), "", "to-do tab")
-        .unwrap();
-    assert_eq!(record.after.unwrap().usage_rules, ["u-docs"]);
-    assert_eq!(fixture.advisor.rule_choices.load(Ordering::SeqCst), 0);
-}
-
-#[test]
-fn an_edit_of_what_the_to_do_is_chooses_its_rules_again_and_writes_them() {
-    let fixture = harness_with_usage_rules(&["a"]);
-    *fixture.advisor.usage_rules.lock() = vec!["u-music".into()];
-    // Only the deadline: the rules stay, no AI is asked for them.
-    let deadline_only = TodoChange::Edit {
-        todo_id: "a".into(),
-        todo: ProposalInput {
-            deadline: Some(chrono::NaiveDate::from_ymd_opt(2030, 1, 1).unwrap()),
-            ..Default::default()
-        },
-    };
-    let record = fixture
-        .planner
-        .todo_change_without_review(Utc::now(), deadline_only, "", "to-do tab")
-        .unwrap();
-    assert!(record.after.unwrap().usage_rules.is_empty());
-    assert_eq!(fixture.advisor.rule_choices.load(Ordering::SeqCst), 0);
-    // A new title: the AI chooses again, and the write carries them.
-    let retitled = TodoChange::Edit {
-        todo_id: "a".into(),
-        todo: ProposalInput {
-            title: "Play the piano".into(),
-            ..Default::default()
-        },
-    };
-    let record = fixture
-        .planner
-        .review_todo_change(Utc::now(), retitled, "it is practice now", "to-do tab")
-        .unwrap();
-    assert_eq!(record.after.as_ref().unwrap().usage_rules, ["u-music"]);
-    let writes = fixture.planner.writes_for(&record);
-    assert!(
-        writes.iter().any(|write| matches!(write,
-            TodoListWrite::Merge { changed_fields, .. }
-                if changed_fields.get("usage_rules") == Some(&serde_json::json!(["u-music"])))),
-        "{writes:?}"
-    );
-}
-
-#[test]
-fn the_window_check_gets_the_usage_rules_of_the_task() {
-    // The owner: "그 일을 수행할 때 금지 여부를 판단하는 프롬프트에 … 프로그램 사용 규칙을 넣는
-    // 방식으로."
-    let fixture = harness_with_usage_rules(&["a"]);
     fixture
         .planner
-        .config_store()
-        .update(|config| config.todos[0].usage_rules = vec!["u-music".into(), "u-gone".into()])
+        .review_todo_change(Utc::now(), add("Practise the guitar"), "", "to-do tab")
         .unwrap();
+    assert_eq!(fixture.advisor.rule_choices.load(Ordering::SeqCst), 0);
+    // The task starts: the AI is asked about it; a rule the owner does not have is dropped.
     fixture.planner.assign(Utc::now()).unwrap();
+    assert_eq!(fixture.advisor.rule_choices.load(Ordering::SeqCst), 1);
+    let stored = fixture.planner.status().assignment.unwrap();
+    assert_eq!(stored.usage_rules, Some(vec!["u-music".to_string()]));
+    let asked = fixture.advisor.saw_rules_task.lock().clone();
+    // The question is about the task and the to-do it is part of.
+    assert!(asked.contains("The task starting now: "), "{asked}");
+    assert!(!asked.contains("not a to-do on the list"), "{asked}");
+    assert!(
+        asked.contains("u-docs: when 공부일 경우 -> 공식 문서 사이트를 허용"),
+        "{asked}"
+    );
+    // The window check follows them.
     let watched = fixture.focus.state().task;
     assert!(
         watched.contains("프로그램 사용 규칙") && watched.contains("노래 듣는 걸 허용"),
         "{watched}"
     );
     assert!(!watched.contains("공식 문서"), "{watched}");
-    // The rules are named for the screens too.
-    assert_eq!(fixture.planner.status().usage_rules.len(), 2);
+    // The planner loop does not ask again for a task whose rules are chosen.
+    fixture.planner.resume(Utc::now()).unwrap();
+    assert_eq!(fixture.advisor.rule_choices.load(Ordering::SeqCst), 1);
 }
 
 #[test]
-fn the_review_question_lists_the_rules_and_the_users_choice() {
-    let rules = usage_rules();
-    let change = TodoChange::Add {
-        todo: ProposalInput {
-            title: "Practise the guitar".into(),
-            usage_rules: Some(vec!["u-music".into()]),
-            ..Default::default()
-        },
-    };
+fn rules_the_ai_could_not_choose_are_asked_again_and_none_apply_meanwhile() {
+    let fixture = harness_with_usage_rules(&["a"]);
+    *fixture.advisor.usage_rules.lock() = vec!["u-music".into()];
+    fixture.advisor.rules_fail.store(true, Ordering::SeqCst);
+    let start = Utc::now() - chrono::Duration::minutes(10);
+    fixture.planner.assign(start).unwrap();
+    assert_eq!(
+        fixture.planner.status().assignment.unwrap().usage_rules,
+        None
+    );
+    assert!(!fixture.focus.state().task.contains("프로그램 사용 규칙"));
+    // Not before two minutes.
+    fixture
+        .planner
+        .resume(start + chrono::Duration::minutes(1))
+        .unwrap();
+    assert_eq!(fixture.advisor.rule_choices.load(Ordering::SeqCst), 1);
+    fixture.advisor.rules_fail.store(false, Ordering::SeqCst);
+    fixture
+        .planner
+        .resume(start + chrono::Duration::minutes(2))
+        .unwrap();
+    assert_eq!(fixture.advisor.rule_choices.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        fixture.planner.status().assignment.unwrap().usage_rules,
+        Some(vec!["u-music".to_string()])
+    );
+    assert!(fixture.focus.state().task.contains("노래 듣는 걸 허용"));
+}
+
+#[test]
+fn without_rules_on_the_list_no_ai_is_asked() {
+    let fixture = harness(true, &["a"]);
+    fixture.planner.assign(Utc::now()).unwrap();
+    assert_eq!(fixture.advisor.rule_choices.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        fixture.planner.status().assignment.unwrap().usage_rules,
+        Some(Vec::new())
+    );
+}
+
+#[test]
+fn the_review_question_no_longer_chooses_rules() {
     let text = crate::advisor::todo_change_text(&TodoChangeRequest {
         instructions: crate::advisor::TODO_ADD_PROMPT,
         now_local: "2026-12-13 Sunday 10:00",
         life_rules: "",
         todo_rules: "",
-        change: &change,
+        change: &add("Practise the guitar"),
         target: None,
         reason: "",
         open: &[],
         recent_changes: &[],
         history: "",
-        usage_rules: &rules,
     });
-    assert!(
-        text.contains("u-docs: when 공부일 경우 -> 공식 문서 사이트를 허용"),
-        "{text}"
-    );
-    assert!(
-        text.contains("chose these program usage rules themselves: u-music (취미 생활일 경우 → 노래 듣는 걸 허용)"),
-        "{text}"
-    );
-    assert!(crate::advisor::TODO_ADD_PROMPT.contains("usage_rules"));
+    assert!(!text.contains("program usage rules"), "{text}");
+    assert!(!crate::advisor::TODO_ADD_PROMPT.contains("usage_rules"));
+    assert!(!crate::advisor::TODO_EDIT_PROMPT.contains("usage_rules"));
 }
 
 #[test]
@@ -4174,7 +4132,6 @@ fn adding_editing_and_removing_each_have_their_own_instruction() {
         open: &[],
         recent_changes: &[],
         history: "",
-        usage_rules: &[],
     });
     assert!(
         text.contains("the time of the request is no reason to reject"),
@@ -4230,7 +4187,6 @@ fn adding_editing_and_removing_each_follow_the_owners_own_rules() {
         open: &[],
         recent_changes: &[],
         history: "",
-        usage_rules: &[],
     });
     let rules_at = text
         .find("The owner's rules for adding to-dos (binding")
@@ -4254,7 +4210,6 @@ fn adding_editing_and_removing_each_follow_the_owners_own_rules() {
             open: &[],
             recent_changes: &[],
             history: "",
-            usage_rules: &[],
         }
     });
     assert!(!text.contains("The owner's rules for"), "{text}");

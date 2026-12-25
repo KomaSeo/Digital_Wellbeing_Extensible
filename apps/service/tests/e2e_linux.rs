@@ -366,6 +366,7 @@ fn end_to_end(real_key: Option<String>) {
         a_changed_to_do_is_split_into_new_to_dos(session);
         a_removal_the_rules_forbid_is_refused(session);
         a_reflection_proposes_a_rule_from_the_corrections(session);
+        the_usage_rules_are_chosen_when_the_task_starts(session);
     } else {
         // "I finished it".
         assign(
@@ -1010,6 +1011,64 @@ fn a_reflection_proposes_a_rule_from_the_corrections(session: u32) {
             .any(|proposal| proposal.evidence.iter().any(|id| ids.contains(id))),
         "{answer:?}"
     );
+}
+
+/// Real AI: when a task starts, the AI chooses the program usage rules whose condition fits
+/// it (the owner: "할 일을 시작할 때 이 프로그램 사용 규칙이 해당되는지 판단"): the hobby
+/// rule for a hobby, not for work. One to-do each time and no life rules, so the pick and
+/// the answer hold at any hour.
+fn the_usage_rules_are_chosen_when_the_task_starts(session: u32) {
+    let rules = json!([
+        { "id": "u-music", "when": "취미 생활일 경우", "rule": "노래 듣는 걸 허용" },
+        { "id": "u-docs", "when": "공부일 경우", "rule": "공식 문서 사이트를 허용" },
+    ]);
+    for (id, title, notes, fits) in [
+        (
+            "r-guitar",
+            "기타 연습하기",
+            "취미로 하는 기타 연습. 좋아하는 곡을 따라 친다.",
+            true,
+        ),
+        (
+            "r-report",
+            "분기 보고서 작성",
+            "회사 업무. 매출 표를 정리해 보고서를 쓴다.",
+            false,
+        ),
+    ] {
+        call_value(
+            session,
+            "settings_put",
+            json!({ "name": "planner", "content": { "enabled": true,
+                "todos": [todo(id, title, notes, None, 3)], "life_rules": "",
+                "usage_rules": rules,
+                "todo_reviews": { "add": true, "edit": true, "remove": true } } }),
+        )
+        .unwrap();
+        wait_for(Duration::from_secs(15), || {
+            let current_status: Status = call(session, "status", json!({})).ok()?;
+            let planner = current_status.planner?;
+            (planner.open_todos.iter().any(|todo| todo.id == id) && planner.usage_rules.len() == 2)
+                .then_some(())
+        })
+        .expect("the agent picked up the planner settings");
+        let status = call(session, "assign", json!({})).unwrap();
+        let assignment = status
+            .planner
+            .and_then(|planner| planner.assignment)
+            .expect("an assignment");
+        println!("usage rules for {title}: {:?}", assignment.usage_rules);
+        let chosen = assignment.usage_rules.expect("the AI chose the rules");
+        assert_eq!(
+            chosen.contains(&"u-music".to_string()),
+            fits,
+            "{title}: {chosen:?}"
+        );
+        assert!(
+            !chosen.contains(&"u-docs".to_string()),
+            "{title}: {chosen:?}"
+        );
+    }
 }
 
 fn strict_mode(session: u32, on: bool) {
