@@ -30,7 +30,7 @@ jobs:
         if: always()
         timeout-minutes: 12
         run: |
-          curl.exe -s -o C:\csp.exe https://vd.clipstudio.net/clipcontent/paint/app/515/CSP_515w_setup.exe
+          curl.exe -fsS --retry 5 --retry-all-errors --retry-delay 5 -o C:\csp.exe https://vd.clipstudio.net/clipcontent/paint/app/515/CSP_515w_setup.exe
           New-Item -ItemType Directory D:\Apps -Force | Out-Null
           ..\..\scripts\run_test_as_system.ps1 -TestProgram $env:PROGRAM -Arguments "relay_a_command --ignored --nocapture" -Variables @{ DW_RELAY_COMMAND = "C:\csp.exe"; DW_RELAY_FOLDER = "D:\Apps" }
           Get-ChildItem D:\Apps -Recurse -Depth 1 | Select-Object -First 10 FullName
