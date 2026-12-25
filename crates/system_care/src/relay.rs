@@ -403,9 +403,8 @@ impl Default for RelayLimits {
 
 /// Responsibility: Remember a pressed "변경…" until its window comes.
 struct ExpectedChooser {
-    /// The window the button is in, and how it looked.
+    /// The window the button is in.
     window: usize,
-    shape: Vec<String>,
     pressed_at: Instant,
     /// Windows closed because they were no chooser.
     closed: u32,
@@ -521,8 +520,10 @@ pub fn run_relay(
                 let shape = screen.shape();
                 if let Some(chooser) = &mut expected {
                     let same_window = screen.window == chooser.window;
+                    // Whatever the page looks like meanwhile: a program busy opening the chooser
+                    // does not tell all its texts, and looked like another question.
                     if same_window
-                        && shape == chooser.shape
+                        && !screen.path_prompt
                         && now.duration_since(chooser.pressed_at) < CHOOSER_WAIT
                     {
                         // Not open yet.
@@ -585,7 +586,6 @@ pub fn run_relay(
                             if opens_chooser(button) && !screen.path_prompt {
                                 expected = Some(ExpectedChooser {
                                     window: screen.window,
-                                    shape,
                                     pressed_at: now,
                                     closed: 0,
                                 });
@@ -988,6 +988,13 @@ mod tests {
             }
             if self.slow > 0 {
                 self.slow -= 1;
+                // Busy: one of its texts is not told in time.
+                let mut page = page;
+                if self.slow == 1 {
+                    let is_text = |item: &RelayItem| matches!(item, RelayItem::Text { .. });
+                    let text = page.items.iter().position(is_text).expect("a text");
+                    page.items.remove(text);
+                }
                 return Some(page);
             }
             Some(self.opened.clone())

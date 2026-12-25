@@ -70,7 +70,8 @@ pub enum VisibleAction {
         kind: InstallerKind,
         publisher: String,
     },
-    /// Run the Windows uninstall command of a program on the service's list.
+    /// Run the Windows uninstall command of a program on the service's list (`program` is its
+    /// id there).
     Uninstall { program: String, name: String },
 }
 
@@ -83,6 +84,10 @@ impl VisibleAction {
                 publisher,
                 ..
             } => format!("설치: {file_name} (서명: {publisher})"),
+            // The registry key of a program winget does not know says nothing to the user.
+            VisibleAction::Uninstall { program, name } if crate::is_windows_id(program) => {
+                format!("지우기: {name}")
+            }
             VisibleAction::Uninstall { program, name } => format!("지우기: {name} ({program})"),
         }
     }
@@ -200,7 +205,7 @@ pub fn request_install(
     Ok(request)
 }
 
-/// Ask for `program` (a winget id on the service's list) to be uninstalled with its windows
+/// Ask for `program` (an id on the service's list) to be uninstalled with its windows
 /// shown or relayed (agent side). The caller then asks for the permission. A request for the
 /// same program that waits in the other mode makes way: the user's last choice counts. (One
 /// waiting for strict mode's confirmations kept every later one out: the owner's Clip Studio
@@ -319,8 +324,8 @@ pub struct VisibleRunner<'a> {
     pub session_of: &'a dyn Fn(&str) -> Option<u32>,
     /// The signature check of an installer copy.
     pub check: &'a dyn Fn(&Path) -> Result<SignatureCheck, String>,
-    /// The Windows uninstall command of a program, by its name on the list.
-    pub uninstall_command: &'a dyn Fn(&str) -> Result<String, String>,
+    /// The Windows uninstall command of a program, by its id and name on the list.
+    pub uninstall_command: &'a dyn Fn(&str, &str) -> Result<String, String>,
     /// Run a command line with its windows in a session: its exit code (`None`: stopped or
     /// not started) and what to tell the user (programs stopped, the time limit).
     pub run: &'a dyn Fn(u32, &str) -> RunEnd,
@@ -419,7 +424,7 @@ pub fn run_visible(data_directory: &Path, now: DateTime<Utc>, runner: &VisibleRu
             VisibleAction::Uninstall { program, name } => {
                 match crate::uninstall::refusal(program)
                     .map(Err)
-                    .unwrap_or_else(|| (runner.uninstall_command)(name))
+                    .unwrap_or_else(|| (runner.uninstall_command)(program, name))
                 {
                     Err(reason) => (VisibleOutcome::Refused, reason),
                     Ok(command) => {
@@ -553,12 +558,105 @@ pub struct UninstallEntry {
     /// The registry key's name.
     #[serde(rename = "Key")]
     pub key: String,
+    #[serde(rename = "DisplayVersion")]
+    pub version: String,
+    #[serde(rename = "Publisher")]
+    pub publisher: String,
+    /// 1 for a part Windows' own settings do not show.
+    #[serde(rename = "SystemComponent")]
+    pub system_component: i64,
+    /// The program this is an update of, if it is one.
+    #[serde(rename = "ParentKeyName")]
+    pub parent: String,
 }
 
-/// The command that uninstalls the program winget lists as `name`, from Windows' list
-/// `entries`. winget shortens long names with "…", so a shortened name matches by its start.
-pub fn uninstall_command_for(name: &str, entries: &[UninstallEntry]) -> Result<String, String> {
+impl UninstallEntry {
+    /// The id the list of installed programs gives it when winget does not know it.
+    fn id(&self) -> String {
+        format!("{}{}", crate::WINDOWS_ID_START, self.key)
+    }
+
+    pub(crate) fn has_id(&self, program: &str) -> bool {
+        self.id().eq_ignore_ascii_case(program)
+    }
+
+    /// This app itself: never uninstalled from here.
+    fn is_this_app(&self) -> bool {
+        let name = self.display_name.to_lowercase();
+        let command = self.uninstall_string.to_lowercase();
+        name.contains("digital wellbeing")
+            || name.contains("digitalwellbeing")
+            || command.contains("digitalwellbeing")
+            || command.contains("digital-wellbeing")
+    }
+}
+
+/// Is `name` what winget's table shows for a program called `display_name`? winget shortens
+/// long names with "…".
+fn is_shown_as(display_name: &str, name: &str) -> bool {
+    let (display_name, name) = (
+        display_name.trim().to_lowercase(),
+        name.trim().to_lowercase(),
+    );
+    match name.strip_suffix('…') {
+        Some(start) => display_name.starts_with(start.trim_end()),
+        None => display_name == name,
+    }
+}
+
+/// The programs of Windows' list `entries` that "설치된 앱" shows and `listed` (winget's
+/// programs) does not hold, by name. This app is left out.
+pub fn programs_winget_misses(
+    entries: &[UninstallEntry],
+    listed: &[crate::InstalledProgram],
+) -> Vec<crate::InstalledProgram> {
+    let mut programs: Vec<crate::InstalledProgram> = Vec::new();
+    for entry in entries {
+        let removable = entry.windows_installer == 1 || !entry.uninstall_string.trim().is_empty();
+        if !removable
+            || entry.system_component == 1
+            || !entry.parent.trim().is_empty()
+            || entry.is_this_app()
+            || listed
+                .iter()
+                .any(|program| is_shown_as(&entry.display_name, &program.name))
+            // The same program under both registry views.
+            || programs.iter().any(|program| entry.has_id(&program.id))
+        {
+            continue;
+        }
+        programs.push(crate::InstalledProgram {
+            id: entry.id(),
+            name: entry.display_name.trim().to_string(),
+            version: entry.version.trim().to_string(),
+            available: String::new(),
+            publisher: entry.publisher.trim().to_string(),
+        });
+    }
+    programs.sort_by_key(|program| program.name.to_lowercase());
+    programs
+}
+
+/// The command that uninstalls `program`, listed as `name`, from Windows' list `entries`: found
+/// by its registry key when winget does not know it, else by its name. winget shortens long
+/// names with "…", so a shortened name matches by its start.
+pub fn uninstall_command_for(
+    program: &str,
+    name: &str,
+    entries: &[UninstallEntry],
+) -> Result<String, String> {
     let name = name.trim();
+    let by_key: Vec<UninstallEntry>;
+    let entries = if crate::is_windows_id(program) {
+        by_key = entries
+            .iter()
+            .filter(|entry| entry.has_id(program))
+            .cloned()
+            .collect();
+        &by_key
+    } else {
+        entries
+    };
     let shortened = name.strip_suffix('…').map(str::trim_end);
     let mut matches: Vec<&UninstallEntry> = entries
         .iter()
@@ -588,6 +686,9 @@ pub fn uninstall_command_for(name: &str, entries: &[UninstallEntry]) -> Result<S
             ))
         }
     };
+    if entry.is_this_app() {
+        return Err("이 프로그램은 여기서 지울 수 없습니다".into());
+    }
     let msiexec = system32().join("msiexec.exe");
     let product_code = |text: &str| {
         let start = text.find('{')?;
@@ -624,7 +725,10 @@ pub fn uninstall_entries() -> Result<Vec<UninstallEntry>, String> {
         $entries = @(Get-ItemProperty -Path $keys -ErrorAction SilentlyContinue | \
             Where-Object { $_.DisplayName } | ForEach-Object { [pscustomobject]@{ \
             DisplayName = [string]$_.DisplayName; UninstallString = [string]$_.UninstallString; \
-            WindowsInstaller = [int]$_.WindowsInstaller; Key = [string]$_.PSChildName } }); \
+            WindowsInstaller = [int]$_.WindowsInstaller; Key = [string]$_.PSChildName; \
+            DisplayVersion = [string]$_.DisplayVersion; Publisher = [string]$_.Publisher; \
+            SystemComponent = [int]$_.SystemComponent; \
+            ParentKeyName = [string]$_.ParentKeyName } }); \
         ConvertTo-Json -InputObject $entries -Compress";
     let (_, stdout, stderr) = crate::run_powershell(script, &[])
         .map_err(|error| format!("설치된 프로그램 목록을 읽지 못했습니다: {error}"))?;
@@ -672,7 +776,7 @@ mod tests {
                 id: "Celsys.ClipStudioPaint".into(),
                 name: "CLIP STUDIO PAINT 5.1.5".into(),
                 version: "5.1.5".into(),
-                available: String::new(),
+                ..InstalledProgram::default()
             }],
             error: String::new(),
         };
@@ -711,14 +815,16 @@ mod tests {
                 },
                 session_of: &|user| (user == "owner").then_some(1),
                 check: &signed,
-                uninstall_command: &|name| {
+                uninstall_command: &|program, name| {
                     uninstall_command_for(
+                        program,
                         name,
                         &[UninstallEntry {
                             display_name: "CLIP STUDIO PAINT 5.1.5".into(),
                             uninstall_string: r#""C:\Program Files (x86)\InstallShield Installation Information\{4B0AD476}\setup.exe" -runfromtemp -l0x0411 -removeonly"#.into(),
                             windows_installer: 0,
                             key: "{4B0AD476}".into(),
+                            ..UninstallEntry::default()
                         }],
                     )
                 },
@@ -960,34 +1066,143 @@ mod tests {
                 uninstall_string: r#""C:\IS\setup.exe" -runfromtemp -removeonly"#.into(),
                 windows_installer: 0,
                 key: "{4B0AD476-DE95-4293-B437-BE2511DE74B6}".into(),
+                ..UninstallEntry::default()
             },
             UninstallEntry {
                 display_name: "7-Zip 24.08 (x64 edition)".into(),
                 uninstall_string: "MsiExec.exe /I{23170F69-40C1-2702-2408-000001000000}".into(),
                 windows_installer: 1,
                 key: "{23170F69-40C1-2702-2408-000001000000}".into(),
+                ..UninstallEntry::default()
             },
             UninstallEntry {
                 display_name: "Some Old Tool".into(),
                 uninstall_string: "MsiExec.exe /I{11111111-2222-3333-4444-555555555555}".into(),
                 windows_installer: 0,
                 key: "SomeOldTool".into(),
+                ..UninstallEntry::default()
             },
         ];
         assert_eq!(
-            uninstall_command_for("clip studio paint 5.1.5", &entries).unwrap(),
+            uninstall_command_for("Some.Id", "clip studio paint 5.1.5", &entries).unwrap(),
             r#""C:\IS\setup.exe" -runfromtemp -removeonly"#
         );
         // A Windows Installer package is removed with /x and its product code, never /i.
-        let msi = uninstall_command_for("7-Zip 24.08 (x64 edition)", &entries).unwrap();
+        let msi = uninstall_command_for("Some.Id", "7-Zip 24.08 (x64 edition)", &entries).unwrap();
         assert!(msi.ends_with(r#"msiexec.exe" /x {23170F69-40C1-2702-2408-000001000000}"#));
-        let old = uninstall_command_for("Some Old Tool", &entries).unwrap();
+        let old = uninstall_command_for("Some.Id", "Some Old Tool", &entries).unwrap();
         assert!(old.ends_with("/x {11111111-2222-3333-4444-555555555555}"));
         // winget's shortened name matches by its start.
-        assert!(uninstall_command_for("CLIP STUDIO PAI…", &entries).is_ok());
-        assert!(uninstall_command_for("Nothing", &entries)
+        assert!(uninstall_command_for("Some.Id", "CLIP STUDIO PAI…", &entries).is_ok());
+        assert!(uninstall_command_for("Some.Id", "Nothing", &entries)
             .unwrap_err()
             .contains("찾지 못했습니다"));
+    }
+
+    /// Windows' list on the owner's PC after Clip Studio Paint was gone: winget knows Git only.
+    #[test]
+    fn a_program_winget_does_not_know_is_listed_and_uninstalled_by_its_registry_key() {
+        let entry = |key: &str, name: &str, command: &str| UninstallEntry {
+            key: key.into(),
+            display_name: name.into(),
+            uninstall_string: command.into(),
+            ..UninstallEntry::default()
+        };
+        let clip_studio = UninstallEntry {
+            version: "5.1.5".into(),
+            publisher: "CELSYS".into(),
+            ..entry(
+                "{C1}",
+                "CLIP STUDIO 5.1.5",
+                r#""C:\IS\{C1}\setup.exe" -removeonly"#,
+            )
+        };
+        let ours = entry(
+            "{6F3C}_is1",
+            "Digital Wellbeing 0.1.0",
+            r#""C:\Program Files\DigitalWellbeing\unins000.exe""#,
+        );
+        let entries = [
+            entry("Git_is1", "Git", r"C:\Git\unins000.exe"),
+            entry("Long", "A Very Long Program Name", r"C:\Long\uninstall.exe"),
+            clip_studio.clone(),
+            // The other registry view.
+            clip_studio.clone(),
+            ours.clone(),
+            UninstallEntry {
+                system_component: 1,
+                ..entry("Part", "Hidden part", r"C:\Part\uninstall.exe")
+            },
+            UninstallEntry {
+                parent: "Office".into(),
+                ..entry("KB1", "Update for Office", r"C:\KB1\uninstall.exe")
+            },
+            entry("NoCommand", "Cannot be removed", ""),
+        ];
+        let known = ["Git", "A Very Long Pro…"].map(|name| InstalledProgram {
+            id: "Some.Id".into(),
+            name: name.into(),
+            ..InstalledProgram::default()
+        });
+        let others = programs_winget_misses(&entries, &known);
+        assert_eq!(others.len(), 1, "{others:?}");
+        assert_eq!(others[0].id, "windows:{C1}");
+        assert_eq!(others[0].publisher, "CELSYS");
+        assert!(crate::is_windows_id(&others[0].id) && !crate::is_program_id(&others[0].id));
+
+        let data_directory = folder("not_in_winget");
+        let list = InstalledList {
+            programs: others.clone(),
+            ..InstalledList::default()
+        };
+        fs::write(
+            data_directory.join(INSTALLED_FILE),
+            serde_json::to_vec(&list).unwrap(),
+        )
+        .unwrap();
+        // winget cannot do it; the relay can, with the command under that key.
+        let now = Utc::now();
+        assert!(
+            crate::uninstall::request_uninstall(&data_directory, &others[0].id, "owner", now)
+                .unwrap_err()
+                .contains("대신 눌러 주며 지우기")
+        );
+        let request = request_uninstall(
+            &data_directory,
+            &others[0].id,
+            VisibleMode::Relayed,
+            "owner",
+            now,
+        )
+        .unwrap();
+        assert_eq!(request.action.describe(), "지우기: CLIP STUDIO 5.1.5");
+        assert_eq!(
+            uninstall_command_for(&others[0].id, &others[0].name, &entries).unwrap(),
+            clip_studio.uninstall_string
+        );
+        // This app is refused by the service, whoever names it.
+        for program in [ours.id().as_str(), "Some.Id"] {
+            assert!(uninstall_command_for(program, &ours.display_name, &entries)
+                .unwrap_err()
+                .contains("여기서 지울 수 없습니다"));
+        }
+        let _ = fs::remove_dir_all(&data_directory);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_own_list_is_read() {
+        let entries = uninstall_entries().unwrap();
+        let programs = programs_winget_misses(&entries, &[]);
+        println!("{} entries, {} programs", entries.len(), programs.len());
+        for program in &programs {
+            println!(
+                "{} | {} | {} | {}",
+                program.id, program.name, program.version, program.publisher
+            );
+        }
+        assert!(!programs.is_empty());
+        assert!(entries.iter().any(|entry| entry.has_id(&programs[0].id)));
     }
 
     #[test]

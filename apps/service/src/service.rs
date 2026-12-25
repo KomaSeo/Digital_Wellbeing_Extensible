@@ -184,7 +184,7 @@ fn care_loop(job: CareJob) {
                 let _busy = system_care::stop::Busy::start();
                 system_care::list_installed_if_asked(
                     &data_directory,
-                    &system_care::winget_installed,
+                    &system_care::installed_programs,
                 );
                 system_care::run_updates(
                     &data_directory,
@@ -218,13 +218,8 @@ fn care_loop(job: CareJob) {
                         }],
                     )
                 };
-                let still_installed = |program: &str| {
-                    system_care::winget_installed(&data_directory).map(|installed| {
-                        installed
-                            .iter()
-                            .any(|listed| listed.id.eq_ignore_ascii_case(program))
-                    })
-                };
+                let still_installed =
+                    |program: &str| system_care::is_installed(&data_directory, program);
                 system_care::uninstall::run_uninstalls(
                     &data_directory,
                     &|program| {
@@ -336,8 +331,8 @@ fn run_visible_programs(
                 .map(|session| session.id)
         },
         check: &system_care::installer::check_signature,
-        uninstall_command: &|name| {
-            visible::uninstall_command_for(name, &visible::uninstall_entries()?)
+        uninstall_command: &|program, name| {
+            visible::uninstall_command_for(program, name, &visible::uninstall_entries()?)
         },
         run: &|session, command| {
             crate::spawn::run_visible(session, command, visible::VISIBLE_TIME_LIMIT, refused)

@@ -35,9 +35,10 @@ pub(super) fn interrupted_ui(ui: &mut egui::Ui, care: &CareStatus) {
 }
 
 impl SettingsTab {
-    /// "설치된 프로그램에서 고르기": the programs the service sees through winget, each with a
-    /// button that puts its winget id on the update list (saved with the section's 적용) and one
-    /// that asks the service to uninstall it (`system_care::uninstall`).
+    /// "설치된 프로그램에서 고르기": the programs the service sees through winget and in Windows'
+    /// own list, each with a button that puts its winget id on the update list (saved with the
+    /// section's 적용; not for a program winget does not know) and one that asks the service to
+    /// uninstall it (`system_care::uninstall`, `system_care::visible`).
     pub(super) fn installed_picker_ui(
         &mut self,
         ui: &mut egui::Ui,
@@ -48,8 +49,8 @@ impl SettingsTab {
             .id_salt("installed_programs")
             .show(ui, |ui| {
                 ui.small(
-                    "서비스가 winget으로 이 PC에 설치된 프로그램 중 winget이 업데이트할 수 있는 것을 \
-                     읽어 옵니다. \"넣기\"를 누르면 위 목록에 들어가고, 아래의 \"적용\"을 눌러야 \
+                    "서비스가 이 PC의 모든 계정에 설치된 프로그램을 읽어 옵니다. winget에 없는 \
+                     프로그램은 업데이트할 수 없고 지우기만 됩니다. \"넣기\"를 누르면 위 목록에 들어가고, 아래의 \"적용\"을 눌러야 \
                      저장됩니다. \"지우기\"를 누르면 한 번 더 묻고, 서비스가 관리자 권한으로 그 \
                      프로그램을 모든 계정에서 지웁니다. 창 없이 지우기는 엄격 모드에서도 바로 되고, \
                      창을 보여 주고 지우기는 엄격 모드에서 확인을 받아야 합니다. 이 프로그램과 \
@@ -90,7 +91,7 @@ impl SettingsTab {
                 }
                 if list.programs.is_empty() {
                     if list.error.is_empty() {
-                        ui.small("winget이 업데이트할 수 있는 프로그램이 없습니다.");
+                        ui.small("설치된 프로그램이 없습니다.");
                     }
                     return;
                 }
@@ -98,7 +99,7 @@ impl SettingsTab {
                     ui.label("찾기:");
                     ui.add(
                         egui::TextEdit::singleline(&mut self.installed_filter)
-                            .hint_text("이름이나 ID의 일부")
+                            .hint_text("이름, ID, 만든 회사의 일부")
                             .desired_width(200.0),
                     );
                 });
@@ -113,6 +114,23 @@ impl SettingsTab {
                     .map(|request| request.program.to_lowercase())
                     .collect();
                 let uninstall_confirm = &mut self.uninstall_confirm;
+                let shown: Vec<&system_care::InstalledProgram> = list
+                    .programs
+                    .iter()
+                    .filter(|program| {
+                                    filter.is_empty()
+                                        || program.name.to_lowercase().contains(&filter)
+                                        || program.id.to_lowercase().contains(&filter)
+                                        || program.publisher.to_lowercase().contains(&filter)
+                                })
+                    .collect();
+                if shown.is_empty() {
+                    ui.small(format!(
+                        "\"{}\"이(가) 들어간 프로그램이 없습니다. 방금 설치했거나 지웠으면 \"다시 \
+                         읽기\"를 누르세요.",
+                        self.installed_filter.trim()
+                    ));
+                }
                 egui::ScrollArea::vertical()
                     .id_salt("installed_programs_scroll")
                     // Inside the tab's own scroll area the list would shrink to a few rows.
@@ -127,21 +145,22 @@ impl SettingsTab {
                                 ui.strong("버전");
                                 ui.label("");
                                 ui.end_row();
-                                for program in list.programs.iter().filter(|program| {
-                                    filter.is_empty()
-                                        || program.name.to_lowercase().contains(&filter)
-                                        || program.id.to_lowercase().contains(&filter)
-                                }) {
+                                for program in &shown {
+                                    let in_winget = !system_care::is_windows_id(&program.id);
+                                    let below_the_name = if in_winget {
+                                        egui::RichText::new(&program.id).monospace()
+                                    } else {
+                                        let made_by = match program.publisher.as_str() {
+                                            "" => "만든 회사 모름",
+                                            publisher => publisher,
+                                        };
+                                        egui::RichText::new(format!("winget에 없음 · {made_by}"))
+                                    };
                                     ui.vertical(|ui| {
                                         ui.set_min_width(240.0);
                                         ui.add(egui::Label::new(&program.name).truncate());
                                         ui.add(
-                                            egui::Label::new(
-                                                egui::RichText::new(&program.id)
-                                                    .monospace()
-                                                    .small(),
-                                            )
-                                            .truncate(),
+                                            egui::Label::new(below_the_name.small()).truncate(),
                                         );
                                     });
                                     if program.available.is_empty() {
@@ -157,7 +176,12 @@ impl SettingsTab {
                                         let already = chosen
                                             .iter()
                                             .any(|listed| listed.eq_ignore_ascii_case(&program.id));
-                                        if already {
+                                        if !in_winget {
+                                            ui.add_enabled(false, egui::Button::new("넣기").small())
+                                                .on_disabled_hover_text(
+                                                    "winget에 없는 프로그램은 업데이트할 수 없습니다",
+                                                );
+                                        } else if already {
                                             ui.add_enabled(
                                                 false,
                                                 egui::Button::new("목록에 있음").small(),
@@ -200,20 +224,27 @@ impl SettingsTab {
     /// uninstalls waiting, running and done.
     pub(super) fn uninstall_ui(&mut self, ui: &mut egui::Ui, care: &CareStatus, protected: bool) {
         if let Some((program, name)) = self.uninstall_confirm.clone() {
+            let in_winget = !system_care::is_windows_id(&program);
             ui.group(|ui| {
                 ui.colored_label(
                     RED,
-                    format!("\"{name}\"({program})을(를) 이 PC에서 지울까요?"),
+                    if in_winget {
+                        format!("\"{name}\"({program})을(를) 이 PC에서 지울까요?")
+                    } else {
+                        format!("\"{name}\"을(를) 이 PC에서 지울까요?")
+                    },
                 );
                 ui.small(
                     "모든 계정에서 지워지고 되돌릴 수 없습니다. 업데이트 목록에 있으면 목록에서도 \
                      빼서, 하루 한 번 업데이트가 다시 설치하지 않게 합니다.",
                 );
-                ui.small(
+                ui.small(if in_winget {
                     "창 없이 지우기: 서비스가 관리자 권한으로, 화면 없이 지웁니다. 지우는 프로그램이 \
                      무언가를 물으면 답할 수 없어서 5분 뒤에(길면 30분) 멈추고 실패합니다. Clip Studio \
-                     Paint가 그렇습니다. 끝난 뒤에 정말 지워졌는지 다시 확인합니다.",
-                );
+                     Paint가 그렇습니다. 끝난 뒤에 정말 지워졌는지 다시 확인합니다."
+                } else {
+                    "창 없이 지우기는 winget으로 하므로, winget에 없는 이 프로그램에는 쓸 수 없습니다."
+                });
                 ui.small(
                     "대신 눌러 주며 지우기: 서비스가 지우는 프로그램을 보이지 않는 화면에서 띄우고, \
                      그 창의 글자와 단추를 따로 뜨는 \"대신 눌러 주기\" 창에 옮겨 보여 줍니다. 고른 \
@@ -238,7 +269,7 @@ impl SettingsTab {
                         );
                         self.uninstall_confirm = None;
                     }
-                    if ui.button("창 없이 지우기").clicked() {
+                    if in_winget && ui.button("창 없이 지우기").clicked() {
                         self.uninstall_message = match call_value(
                             self.session,
                             "uninstall_program",

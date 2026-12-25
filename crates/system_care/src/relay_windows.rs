@@ -1290,14 +1290,29 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
     }
 
-    /// By hand (`--ignored`): relay the command in `DW_RELAY_COMMAND`, saying yes to every
+    /// By hand (`--ignored`): relay the command in `DW_RELAY_COMMAND`, or the uninstall of the
+    /// installed program whose name starts with `DW_RELAY_UNINSTALL`, saying yes to every
     /// window, and print what the user would see. With `DW_RELAY_FOLDER`, the first "변경…" is
     /// pressed and answered with that folder. For trying a real installer or uninstaller.
     #[test]
     #[ignore = "relays the command in DW_RELAY_COMMAND"]
     fn relay_a_command() {
-        let Ok(command) = std::env::var("DW_RELAY_COMMAND") else {
-            return;
+        let command = match (
+            std::env::var("DW_RELAY_COMMAND"),
+            std::env::var("DW_RELAY_UNINSTALL"),
+        ) {
+            (Ok(command), _) => command,
+            // The way the service finds it for a program winget does not know.
+            (_, Ok(start)) => {
+                let entries = crate::visible::uninstall_entries().unwrap();
+                let program = crate::visible::programs_winget_misses(&entries, &[])
+                    .into_iter()
+                    .find(|program| program.name.starts_with(&start))
+                    .expect("the program is on Windows' list");
+                println!("uninstalling {program:?}");
+                crate::visible::uninstall_command_for(&program.id, &program.name, &entries).unwrap()
+            }
+            _ => return,
         };
         let data_directory =
             std::env::temp_dir().join(format!("dw_relay_by_hand_{}", std::process::id()));
