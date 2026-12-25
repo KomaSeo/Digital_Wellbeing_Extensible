@@ -1,5 +1,5 @@
 //! Responsibility: Draw the reflection (돌아보기; the owner: "사용자가 주기적으로 reflection을
-//! 통해서 규칙을 고치게 하고 싶은데"): the "틀렸어요" button next to each AI decision, which
+//! 통해서 규칙을 고치게 하고 싶은데"): the exclamation mark next to each AI decision, which
 //! puts the decision and what should have happened in the reflection box; the 돌아보기 tab,
 //! where the user checks a past period's timetable, sees the box and asks the AI for rule
 //! changes, then applies the ones they pick; and the reminder in the Work tab.
@@ -19,7 +19,7 @@ const ORANGE: egui::Color32 = egui::Color32::from_rgb(200, 106, 42);
 const CHECKED: egui::Color32 = egui::Color32::from_rgb(200, 106, 42);
 const DAYS_SHOWN: usize = 7;
 
-/// Responsibility: Hold the "틀렸어요" form while the user fills it in.
+/// Responsibility: Hold the "this was wrong" form while the user fills it in.
 struct FlagDraft {
     key: String,
     kind: ReflectionKind,
@@ -110,8 +110,46 @@ fn midnight(day: NaiveDate) -> Option<DateTime<Utc>> {
         .map(|moment| moment.with_timezone(&Utc))
 }
 
+/// A small round button with an exclamation mark (the owner: "틀렸어요 문구 대신 느낌표
+/// 아이콘으로 바꿔줘"), filled while its form is `open`. Drawn, so it does not depend on the
+/// glyphs of the font.
+fn exclamation_button(ui: &mut egui::Ui, open: bool) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "AI의 판단이 틀렸다고 적기")
+    });
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if ui.is_rect_visible(rect) {
+        let highlighted = response.hovered() || response.has_focus();
+        let (circle, mark) = match (open, highlighted) {
+            (true, _) => (ORANGE, egui::Color32::WHITE),
+            (false, true) => (ORANGE, ORANGE),
+            (false, false) => {
+                let color = ui.visuals().text_color();
+                (color, color)
+            }
+        };
+        let center = rect.center();
+        let painter = ui.painter();
+        if open {
+            painter.circle_filled(center, 8.0, circle);
+        } else {
+            painter.circle_stroke(center, 7.5, egui::Stroke::new(1.4_f32, circle));
+        }
+        painter.line_segment(
+            [
+                center + egui::vec2(0.0, -4.0),
+                center + egui::vec2(0.0, 1.0),
+            ],
+            egui::Stroke::new(1.8_f32, mark),
+        );
+        painter.circle_filled(center + egui::vec2(0.0, 3.8), 1.1, mark);
+    }
+    response
+}
+
 impl FocusApp {
-    /// "틀렸어요" next to an AI decision (in its row); [`Self::flag_form_ui`] after the row
+    /// The exclamation mark next to an AI decision (in its row); [`Self::flag_form_ui`] after the row
     /// draws the form once it is open. `key` names the decision so one is put in the box once.
     pub(crate) fn flag_button_ui(
         &mut self,
@@ -131,14 +169,17 @@ impl FocusApp {
             .flagging
             .as_ref()
             .is_some_and(|draft| draft.key == key);
-        if open {
-            ui.weak("틀렸다고 적는 중");
-        } else {
-            if ui
-                .small_button("틀렸어요")
-                .on_hover_text("이 판단을 돌아보기 함에 담습니다. 판단은 바뀌지 않고, 나중에 돌아보기 탭에서 규칙을 고칠 때 씁니다.")
-                .clicked()
-            {
+        let clicked = exclamation_button(ui, open)
+            .on_hover_text(if open {
+                "적던 것을 닫습니다."
+            } else {
+                "AI의 판단이 틀렸으면 누르세요. 이 판단을 돌아보기 함에 담습니다. 판단은 바뀌지 않고, 나중에 돌아보기 탭에서 규칙을 고칠 때 씁니다."
+            })
+            .clicked();
+        if clicked {
+            if open {
+                state.flagging = None;
+            } else {
                 state.flagging = Some(FlagDraft {
                     key,
                     kind,
@@ -152,7 +193,7 @@ impl FocusApp {
         }
     }
 
-    /// The "틀렸어요" form of the decision `key`, when it is open.
+    /// The "this was wrong" form of the decision `key`, when it is open.
     pub(crate) fn flag_form_ui(&mut self, ui: &mut egui::Ui, key: &str) {
         let state = &mut self.reflection;
         if !state
@@ -246,7 +287,7 @@ impl FocusApp {
         };
         crate::style::section(ui, "돌아보기");
         ui.label(
-            "AI의 판단에서 \"틀렸어요\"를 누르거나 지난 시간표에서 다르게 했어야 할 시간을 체크하면, 돌아보기 함에 \
+            "AI의 판단 옆에 있는 느낌표 아이콘을 누르거나 지난 시간표에서 다르게 했어야 할 시간을 체크하면, 돌아보기 함에 \
              담깁니다. 담긴 것을 보고 AI가 생활 규칙, 할 일 조건, 프로그램 사용 규칙, AI 지시문을 어떻게 고칠지 \
              제안하고, 고른 제안만 적용됩니다. 엄격 모드에서는 규칙의 글을 바꾸는 제안이 설정 탭의 변경처럼 예약되어 \
              확인 질문을 거칩니다.",
@@ -522,7 +563,7 @@ impl FocusApp {
             format!("2. 돌아보기 함 ({})", planner.reflections.len()),
         );
         if planner.reflections.is_empty() {
-            ui.label("비어 있습니다. AI 판단 옆의 \"틀렸어요\"나 위의 시간표 체크로 담습니다.");
+            ui.label("비어 있습니다. AI 판단 옆의 느낌표 아이콘이나 위의 시간표 체크로 담습니다.");
             return;
         }
         let idle = !self.pending.load(Ordering::SeqCst);

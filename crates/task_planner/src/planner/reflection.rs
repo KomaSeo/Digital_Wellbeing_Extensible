@@ -14,7 +14,7 @@ use tracing::info;
 const MAX_PERIOD_DAYS: i64 = 62;
 
 impl TaskPlanner {
-    /// Put an item in the box (the user's "틀렸어요" or a timetable correction).
+    /// Put an item in the box (a decision the user marked wrong or a timetable correction).
     pub fn add_reflection(
         &self,
         now: DateTime<Utc>,
@@ -94,7 +94,7 @@ impl TaskPlanner {
         let state = self.state.get();
         if state.reflections.is_empty() {
             return Err(PlannerError::Reflection(
-                "돌아보기 함이 비어 있습니다. 판단의 \"틀렸어요\"나 시간표 체크로 먼저 담으세요"
+                "돌아보기 함이 비어 있습니다. 판단 옆의 느낌표 아이콘이나 시간표 체크로 먼저 담으세요"
                     .into(),
             ));
         }

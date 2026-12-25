@@ -60,7 +60,7 @@ impl ReflectionKind {
 }
 
 /// Responsibility: Hold one thing the user wants the rules to do otherwise: an AI decision
-/// they marked wrong ("틀렸어요"), or an hour of the timetable that should have gone to
+/// they marked wrong, or an hour of the timetable that should have gone to
 /// another to-do.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ReflectionItem {

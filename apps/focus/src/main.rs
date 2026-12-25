@@ -160,7 +160,7 @@ struct FocusApp {
     /// Set by the tray thread: switch to the Settings tab on the next frame.
     open_settings: Arc<AtomicBool>,
     settings: settings::SettingsTab,
-    /// The reflection's screens and its "틀렸어요" forms.
+    /// The reflection's screens and its "this was wrong" forms.
     reflection: reflection::ReflectionState,
     session: u32,
     context: egui::Context,
