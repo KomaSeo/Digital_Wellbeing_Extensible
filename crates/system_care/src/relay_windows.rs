@@ -122,6 +122,8 @@ fn relay_on_own_desktop(
         Ok(job) => job,
         Err(error) => return (None, error),
     };
+    // Only the folder choosers need it: without it, everything else still works.
+    let without_choosers = make_desktop_folders().err();
     let desktop_name = format!("dw-relay-{}", request.id);
     // SAFETY: every handle opened here is closed before returning; strings passed to Win32
     // are NUL-terminated and live through each call.
@@ -205,6 +207,11 @@ fn relay_on_own_desktop(
                 &std::thread::sleep,
             );
             driver.stop_all();
+            if let Some(error) = &without_choosers {
+                message = format!("{message} 폴더를 고르는 창이 열리지 않을 수 있습니다. {error}")
+                    .trim()
+                    .to_string();
+            }
             if !driver.stopped.is_empty() {
                 message = format!(
                     "{message} 설치 프로그램 안에서 열린 {}을(를) 껐습니다.",
@@ -219,6 +226,32 @@ fn relay_on_own_desktop(
         CloseDesktop(desktop);
         result
     }
+}
+
+/// Give SYSTEM's profile the "Desktop" folder that Windows' folder choosers start from.
+///
+/// Windows does not make it, and without it `SHBrowseForFolder` ends at once without opening a
+/// window, so an installer's "변경…" did nothing when the service ran it. A 32-bit program
+/// sees another profile folder (in `SysWOW64`), so both get one.
+fn make_desktop_folders() -> Result<(), String> {
+    let profile = std::env::var("USERPROFILE").unwrap_or_default();
+    if !profile.to_lowercase().ends_with(r"\config\systemprofile") {
+        // A user's session (a test): the user has a desktop.
+        return Ok(());
+    }
+    let windows_folder = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    for system_folder in ["System32", "SysWOW64"] {
+        let profile = Path::new(&windows_folder)
+            .join(system_folder)
+            .join(r"config\systemprofile");
+        if !profile.is_dir() {
+            continue;
+        }
+        let desktop = profile.join("Desktop");
+        std::fs::create_dir_all(&desktop)
+            .map_err(|error| format!("{} 폴더를 만들지 못했습니다: {error}", desktop.display()))?;
+    }
+    Ok(())
 }
 
 /// The name of the service's window station (`Service-0x0-3e7$` for SYSTEM).
@@ -1014,7 +1047,6 @@ mod tests {
                         _ => 0,
                     };
                 let folder = SHBrowseForFolderW(&choice);
-                println!("TRY tree null: {} {}", folder.is_null(), std::io::Error::last_os_error());
                 if folder.is_null() {
                     return None;
                 }
@@ -1137,7 +1169,8 @@ mod tests {
         std::env::set_var(OPENS, opens);
         std::env::set_var(RESULT, &result);
         let request = VisibleRequest {
-            id: format!("t{}", opens.len()),
+            // A desktop's name comes from it, so no two may be alike.
+            id: opens.replace(' ', "-"),
             action: VisibleAction::Uninstall {
                 program: "Small".into(),
                 name: "Small".into(),
@@ -1245,8 +1278,9 @@ mod tests {
             ("own window", &target),
             ("file", &file),
         ] {
-            let (asked, ended_with, _) = relay_small_installer(opens, path, &folder);
-            println!("TRY {opens}: {} {asked:?}", ended_with == path.display().to_string());
+            let (asked, ended_with, message) = relay_small_installer(opens, path, &folder);
+            assert_eq!(asked, ["Small Setup", "chooser", "Small Setup"], "{opens}");
+            assert_eq!(ended_with, path.display().to_string(), "{opens}: {message}");
         }
         // Another window is closed without being shown, and nothing changes.
         let (asked, ended_with, message) = relay_small_installer("message", &target, &folder);

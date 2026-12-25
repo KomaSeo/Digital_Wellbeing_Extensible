@@ -20,15 +20,27 @@ jobs:
             Where-Object { $_.executable -and $_.target.name -eq "system_care" } |
             Select-Object -Last 1 -ExpandProperty executable
           "PROGRAM=$program" | Tee-Object -Append $env:GITHUB_ENV
-      - name: As it is
+      - name: The small installer as SYSTEM
         if: always()
+        timeout-minutes: 4
         run: |
-          Get-ChildItem C:\Windows\System32\config\systemprofile -Force | Format-Table Name
-          "TRY desktop there: $(Test-Path C:\Windows\System32\config\systemprofile\Desktop)"
+          "TRY desktop there before: $(Test-Path C:\Windows\System32\config\systemprofile\Desktop) $(Test-Path C:\Windows\SysWOW64\config\systemprofile\Desktop)"
           ..\..\scripts\run_test_as_system.ps1 -TestProgram $env:PROGRAM -Arguments "the_folder_of_a_real_installer --nocapture"
-      - name: With the Desktop folder
+      - name: Install Clip Studio Paint in another folder, relayed, as SYSTEM
         if: always()
+        timeout-minutes: 12
         run: |
-          New-Item -ItemType Directory -Force C:\Windows\System32\config\systemprofile\Desktop | Out-Null
-          "TRY desktop there: $(Test-Path C:\Windows\System32\config\systemprofile\Desktop)"
-          ..\..\scripts\run_test_as_system.ps1 -TestProgram $env:PROGRAM -Arguments "the_folder_of_a_real_installer --nocapture"
+          curl.exe -s -o C:\csp.exe https://vd.clipstudio.net/clipcontent/paint/app/515/CSP_515w_setup.exe
+          New-Item -ItemType Directory D:\Apps -Force | Out-Null
+          ..\..\scripts\run_test_as_system.ps1 -TestProgram $env:PROGRAM -Arguments "relay_a_command --ignored --nocapture" -Variables @{ DW_RELAY_COMMAND = "C:\csp.exe"; DW_RELAY_FOLDER = "D:\Apps" }
+          Get-ChildItem D:\Apps -Recurse -Depth 1 | Select-Object -First 10 FullName
+      - name: Uninstall it, relayed, as SYSTEM
+        if: always()
+        timeout-minutes: 8
+        run: |
+          function Installed { Get-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*, HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\* -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like "CLIP STUDIO*" } }
+          $command = (Installed | Where-Object { $_.DisplayName -like "CLIP STUDIO PAINT*" } | Select-Object -First 1).UninstallString
+          "command: $command"
+          ..\..\scripts\run_test_as_system.ps1 -TestProgram $env:PROGRAM -Arguments "relay_a_command --ignored --nocapture" -Variables @{ DW_RELAY_COMMAND = $command }
+          "left:"
+          Installed | Format-List DisplayName
