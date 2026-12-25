@@ -185,37 +185,7 @@ impl AppointmentForm {
 
 /// A clock time as written: "14:00", "14시", "2시 30분", "오후 2시", "오전 9시 반".
 pub(crate) fn parse_clock(text: &str) -> Option<NaiveTime> {
-    let text = text.trim();
-    let (afternoon, rest) = if let Some(rest) = text.strip_prefix("오후") {
-        (true, rest.trim())
-    } else if let Some(rest) = text.strip_prefix("오전") {
-        (false, rest.trim())
-    } else {
-        (false, text)
-    };
-    let (hours, minutes) = if let Some((hours, minutes)) = rest.split_once(':') {
-        (
-            hours.trim().parse::<u32>().ok()?,
-            minutes.trim().parse::<u32>().ok()?,
-        )
-    } else {
-        let (hours, after) = rest.split_once('시')?;
-        let after = after.trim();
-        let minutes = if after.is_empty() {
-            0
-        } else if after == "반" {
-            30
-        } else {
-            after.strip_suffix('분')?.trim().parse::<u32>().ok()?
-        };
-        (hours.trim().parse::<u32>().ok()?, minutes)
-    };
-    let hours = if afternoon && hours < 12 {
-        hours + 12
-    } else {
-        hours
-    };
-    NaiveTime::from_hms_opt(hours, minutes, 0)
+    task_planner::parse_clock(text)
 }
 
 /// "AI가 정함" / "예" / "아니요" for whether something is done away from the computer.
@@ -258,9 +228,29 @@ struct TodoForm {
 }
 
 impl TodoForm {
-    /// The deadline as written ("이틀 뒤", "금요일", "11/5", "2026-11-05"), read as a date.
+    /// The deadline as written ("이틀 뒤", "금요일 18시", "11/5 14:00", "2026-11-05"), read as
+    /// a date and, when one is written, a time of day.
+    fn deadline_at(&self) -> Option<(NaiveDate, Option<NaiveTime>)> {
+        task_planner::parse_deadline_at(&self.deadline, Local::now().date_naive())
+    }
+
     fn deadline_date(&self) -> Option<NaiveDate> {
-        task_planner::parse_deadline(&self.deadline, Local::now().date_naive())
+        self.deadline_at().map(|(date, _)| date)
+    }
+
+    /// What the deadline was read as: "2026-11-05 (목)", "2026-11-05 (목) 18:00".
+    fn deadline_preview(&self) -> Option<String> {
+        self.deadline_at().map(|(date, time)| {
+            let day = format!(
+                "{} ({})",
+                date.format("%Y-%m-%d"),
+                crate::timetable::weekday_korean(date)
+            );
+            match time {
+                Some(time) => format!("{day} {}", time.format("%H:%M")),
+                None => day,
+            }
+        })
     }
 
     /// The to-do as the planner's `ProposalInput`. Editing sends the group and what it waits
@@ -271,6 +261,7 @@ impl TodoForm {
             "notes": self.notes.trim(),
             "constraints": self.constraints.trim(),
             "deadline": self.deadline_date(),
+            "deadline_time": self.deadline_at().and_then(|(_, time)| time),
             "priority": (self.priority > 0).then_some(self.priority),
             "estimate_minutes": (self.estimate_minutes > 0).then_some(self.estimate_minutes),
             "repeat": self.repeat,
@@ -553,8 +544,7 @@ impl FocusApp {
                         };
                         ui.small(format!(
                             "마감 {} · 중요도 {} · 예상 {} · 들인 시간 {}{left}",
-                            todo.deadline
-                                .map_or("없음".into(), |deadline| deadline.to_string()),
+                            deadline_text(todo).unwrap_or_else(|| "없음".into()),
                             todo.priority,
                             todo.estimate_minutes
                                 .map_or("없음".into(), |minutes| minutes_text(minutes as i64)),
@@ -1197,6 +1187,7 @@ impl FocusApp {
                         todo.title
                     ),
                     "deadline": todo.deadline,
+                    "deadline_time": todo.deadline_time,
                     "priority": todo.priority,
                     "estimate_minutes": self.todo_ui.look_into_minutes.max(5),
                     "parent": todo.parent,
@@ -1289,10 +1280,7 @@ impl FocusApp {
             title: todo.title.clone(),
             notes: todo.notes.clone(),
             constraints: todo.constraints.clone(),
-            deadline: todo
-                .deadline
-                .map(|deadline| deadline.to_string())
-                .unwrap_or_default(),
+            deadline: deadline_text(todo).unwrap_or_default(),
             priority: todo.priority,
             estimate_minutes: todo.estimate_minutes.unwrap_or(0),
             repeat: todo.repeat,
@@ -1628,8 +1616,7 @@ impl FocusApp {
             }
             ui.small(format!(
                 "마감 {} · 중요도 {} · 예상 {} · 들인 시간 {}",
-                todo.deadline
-                    .map_or("없음".into(), |deadline| deadline.to_string()),
+                deadline_text(todo).unwrap_or_else(|| "없음".into()),
                 todo.priority,
                 todo.estimate_minutes
                     .map_or("없음".into(), |minutes| minutes_text(minutes as i64)),
@@ -1694,7 +1681,10 @@ impl FocusApp {
             constraints: draft.constraints.clone(),
             deadline: draft
                 .deadline
-                .map(|deadline| deadline.to_string())
+                .map(|deadline| match draft.deadline_time {
+                    Some(time) => format!("{deadline} {}", time.format("%H:%M")),
+                    None => deadline.to_string(),
+                })
                 .unwrap_or_default(),
             priority: draft.priority.unwrap_or(0),
             estimate_minutes: draft.estimate_minutes.unwrap_or(0),
@@ -1882,8 +1872,8 @@ impl FocusApp {
                                 .desired_width(160.0)
                                 .hint_text("비우면 없음"),
                         );
-                        if let Some(deadline) = form.deadline_date() {
-                            ui.label(format!("→ {}", deadline.format("%Y-%m-%d (%a)")));
+                        if let Some(deadline) = form.deadline_preview() {
+                            ui.label(format!("→ {deadline}"));
                         }
                         ui.small("안의 할 일의 마감이 됩니다");
                     });
@@ -2631,11 +2621,11 @@ fn todo_only_rows_ui(
         ui.add(
             egui::TextEdit::singleline(&mut form.deadline)
                 .desired_width(160.0)
-                .hint_text("이틀 뒤, 금요일, 11/5 …"),
+                .hint_text("이틀 뒤, 금요일 18시, 11/5 14:00 …"),
         );
         // The date the words were read as, so a misreading shows at once.
-        if let Some(deadline) = form.deadline_date() {
-            ui.label(format!("→ {}", deadline.format("%Y-%m-%d (%a)")));
+        if let Some(deadline) = form.deadline_preview() {
+            ui.label(format!("→ {deadline}"));
         }
     });
     ui.end_row();
@@ -2820,6 +2810,14 @@ fn appointment_time_text(start: DateTime<Utc>, end: DateTime<Utc>) -> String {
             end.format("%m-%d %H:%M")
         )
     }
+}
+
+/// A to-do's own deadline: "2026-11-05" or "2026-11-05 18:00".
+pub(crate) fn deadline_text(todo: &TodoItem) -> Option<String> {
+    todo.deadline.map(|date| match todo.deadline_time {
+        Some(time) => format!("{date} {}", time.format("%H:%M")),
+        None => date.to_string(),
+    })
 }
 
 pub(crate) fn local_time(time: DateTime<Utc>) -> String {

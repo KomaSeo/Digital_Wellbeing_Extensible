@@ -53,28 +53,37 @@ pub(super) fn due_label(
     todo: &TodoItem,
 ) -> Option<(String, egui::Color32, String)> {
     let due = outline.due(&todo.id)?;
-    let days = (due.date - Local::now().date_naive()).num_days();
+    let now = Local::now();
+    let days = (due.date - now.date_naive()).num_days();
+    let clock = due
+        .time
+        .map(|time| format!(" {}", time.format("%H:%M")))
+        .unwrap_or_default();
+    // A time of day passed today is past the deadline.
+    let passed_today = days == 0 && due.time.is_some_and(|time| now.time() >= time);
     let text = match days {
         days if days < 0 => format!("{}일 지남", -days),
-        0 => "오늘 마감".into(),
-        1 => "내일 마감".into(),
+        0 if passed_today => format!("마감 지남({})", clock.trim()),
+        0 => format!("오늘{clock} 마감"),
+        1 => format!("내일{clock} 마감"),
         days => format!("D-{days}"),
     };
     let color = if days <= 0 { RED } else { YELLOW };
     // Where the date comes from, when it is not the to-do's own.
     let source = match due.from {
-        None => format!("마감 {}", due.date),
+        None => format!("마감 {}", due.text()),
         Some(source)
             if outline
                 .path(&todo.id)
                 .iter()
                 .any(|group| group.id == source.id) =>
         {
-            format!("마감 {} (묶음 \"{}\"의 마감)", due.date, source.title)
+            format!("마감 {} (묶음 \"{}\"의 마감)", due.text(), source.title)
         }
         Some(source) => format!(
             "마감 {} (\"{}\"이(가) 이 일을 기다리고, 그 일의 마감이 먼저 옵니다)",
-            due.date, source.title
+            due.text(),
+            source.title
         ),
     };
     Some((text, color, source))

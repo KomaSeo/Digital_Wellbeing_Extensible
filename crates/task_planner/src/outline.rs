@@ -34,9 +34,29 @@ pub struct OutlineRow<'a> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Due<'a> {
     pub date: NaiveDate,
+    /// The time of day on `date` (`None`: the end of the day).
+    pub time: Option<chrono::NaiveTime>,
     /// `None`: the to-do's own deadline. Otherwise the group it is in, or a to-do that waits
     /// for it, whose deadline comes first.
     pub from: Option<&'a TodoItem>,
+}
+
+impl Due<'_> {
+    /// When it is due, for comparing: a date alone counts as its end.
+    pub fn at(&self) -> chrono::NaiveDateTime {
+        self.date.and_time(
+            self.time
+                .unwrap_or(chrono::NaiveTime::from_hms_opt(23, 59, 59).unwrap_or_default()),
+        )
+    }
+
+    /// "2026-12-26" or "2026-12-26 18:00".
+    pub fn text(&self) -> String {
+        match self.time {
+            Some(time) => format!("{} {}", self.date, time.format("%H:%M")),
+            None => self.date.to_string(),
+        }
+    }
 }
 
 impl<'a> Outline<'a> {
@@ -242,12 +262,17 @@ impl<'a> Outline<'a> {
             return None;
         }
         let todo = &self.todos[index];
-        let mut due = todo.deadline.map(|date| Due { date, from: None });
+        let mut due = todo.deadline.map(|date| Due {
+            date,
+            time: todo.deadline_time,
+            from: None,
+        });
         let mut consider = |source: usize, candidate: Option<Due<'a>>| {
             if let Some(candidate) = candidate {
-                if due.is_none_or(|current| candidate.date < current.date) {
+                if due.is_none_or(|current| candidate.at() < current.at()) {
                     due = Some(Due {
                         date: candidate.date,
+                        time: candidate.time,
                         // Name the to-do the date really belongs to.
                         from: Some(candidate.from.unwrap_or(&self.todos[source])),
                     });

@@ -6,7 +6,7 @@
 //! today included; "이번 주"/"this" gives the day of this week, or of next week once it has
 //! passed; "다음 주"/"next" gives the day of next week.
 
-use chrono::{Datelike, Duration, Months, NaiveDate, Weekday};
+use chrono::{Datelike, Duration, Months, NaiveDate, NaiveTime, Weekday};
 
 /// The date `text` names, counted from `today`; `None` when it cannot be read.
 pub fn parse_deadline(text: &str, today: NaiveDate) -> Option<NaiveDate> {
@@ -27,6 +27,80 @@ pub fn parse_deadline(text: &str, today: NaiveDate) -> Option<NaiveDate> {
         .or_else(|| relative_english(&words, today))
         .or_else(|| weekday_date(&compact, &words, today))
         .or_else(|| month_end(&compact, &words, today))
+}
+
+/// A time of day as the user writes it: "14:00", "오후 2시", "2시 30분", "2시 반", "18시".
+pub fn parse_clock(text: &str) -> Option<NaiveTime> {
+    let text = text.trim();
+    let (afternoon, rest) = if let Some(rest) = text.strip_prefix("오후") {
+        (true, rest.trim())
+    } else if let Some(rest) = text.strip_prefix("오전") {
+        (false, rest.trim())
+    } else {
+        (false, text)
+    };
+    let (hours, minutes) = if let Some((hours, minutes)) = rest.split_once(':') {
+        (
+            hours.trim().parse::<u32>().ok()?,
+            minutes.trim().parse::<u32>().ok()?,
+        )
+    } else {
+        let (hours, after) = rest.split_once('시')?;
+        let after = after.trim();
+        let minutes = if after.is_empty() {
+            0
+        } else if after == "반" {
+            30
+        } else {
+            after.strip_suffix('분')?.trim().parse::<u32>().ok()?
+        };
+        (hours.trim().parse::<u32>().ok()?, minutes)
+    };
+    let hours = if afternoon && hours < 12 {
+        hours + 12
+    } else {
+        hours
+    };
+    NaiveTime::from_hms_opt(hours, minutes, 0)
+}
+
+/// A deadline with an optional time of day at its end ("금요일 18시", "11/5 14:00", "내일
+/// 오후 3시까지"); a date alone has no time. `None` when the date cannot be read.
+pub fn parse_deadline_at(text: &str, today: NaiveDate) -> Option<(NaiveDate, Option<NaiveTime>)> {
+    let lowered = text.trim().to_lowercase();
+    let cleaned = strip_particles(&lowered);
+    if let Some(date) = parse_deadline(&cleaned, today) {
+        return Some((date, None));
+    }
+    // The time is the last one to three words ("18:00", "오후 6시", "오후 6시 30분").
+    let words: Vec<&str> = cleaned.split_whitespace().collect();
+    for taken in 1..=words.len().saturating_sub(1).min(3) {
+        let (date_words, time_words) = words.split_at(words.len() - taken);
+        if let (Some(date), Some(time)) = (
+            parse_deadline(&date_words.join(" "), today),
+            parse_clock(&time_words.join(" ")),
+        ) {
+            return Some((date, Some(time)));
+        }
+    }
+    None
+}
+
+/// A deadline as the AI or a file writes it: "YYYY-MM-DD" or "YYYY-MM-DD HH:MM"; `None` when
+/// empty or malformed.
+pub fn parse_deadline_value(text: &str) -> Option<(NaiveDate, Option<NaiveTime>)> {
+    let text = text.trim();
+    let (date, time) = match text.split_once(' ') {
+        Some((date, time)) => (date, Some(time)),
+        None => (text, None),
+    };
+    let date = date.parse::<NaiveDate>().ok()?;
+    match time {
+        None => Some((date, None)),
+        Some(time) => NaiveTime::parse_from_str(time.trim(), "%H:%M")
+            .ok()
+            .map(|time| (date, Some(time))),
+    }
 }
 
 /// Without "까지", "by", "due" and a final full stop.

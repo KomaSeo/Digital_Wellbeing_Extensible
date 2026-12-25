@@ -49,7 +49,7 @@ pub fn tools() -> Value {
                 "properties": {
                     "title": { "type": "string", "description": "Short title, e.g. \"Reply to the advisor's email\"" },
                     "notes": { "type": "string", "description": "What done means, which apps or sites it needs" },
-                    "deadline": { "type": "string", "description": "YYYY-MM-DD" },
+                    "deadline": { "type": "string", "description": "YYYY-MM-DD, or YYYY-MM-DD HH:MM when it is due by a time of day" },
                     "priority": { "type": "integer", "minimum": 1, "maximum": 5, "description": "1 low .. 5 urgent (default 3)" },
                     "estimate_minutes": { "type": "integer", "minimum": 1 },
                     "repeat": { "type": "boolean", "description": "A routine (sleep, getting ready, exercise) that stays on the list when finished" },
@@ -68,7 +68,7 @@ pub fn tools() -> Value {
                     "remove": { "type": "boolean", "description": "true to remove it" },
                     "title": { "type": "string" },
                     "notes": { "type": "string" },
-                    "deadline": { "type": "string", "description": "YYYY-MM-DD" },
+                    "deadline": { "type": "string", "description": "YYYY-MM-DD, or YYYY-MM-DD HH:MM when it is due by a time of day" },
                     "priority": { "type": "integer", "minimum": 1, "maximum": 5 },
                     "estimate_minutes": { "type": "integer", "minimum": 1 },
                     "repeat": { "type": "boolean", "description": "Make it a routine (true) or a one-off (false)" },
@@ -236,7 +236,7 @@ pub fn call_tool(name: &str, arguments: &Value, agent: Agent, via: &str) -> Resu
                 "repeat",
             ] {
                 if let Some(value) = arguments.get(key).filter(|value| !value.is_null()) {
-                    todo[key] = value.clone();
+                    put_field(&mut todo, key, value);
                 }
             }
             let status = status_from(
@@ -265,7 +265,7 @@ pub fn call_tool(name: &str, arguments: &Value, agent: Agent, via: &str) -> Resu
                     "repeat",
                 ] {
                     if let Some(value) = arguments.get(key).filter(|value| !value.is_null()) {
-                        todo[key] = value.clone();
+                        put_field(&mut todo, key, value);
                     }
                 }
                 json!({ "kind": "edit", "todo_id": todo_id, "todo": todo })
@@ -566,7 +566,10 @@ pub fn summary(status: &Status) -> Value {
                 .map(|blocker| blocker.title.clone())
                 .collect::<Vec<_>>(),
             "notes": todo.notes,
-            "deadline": todo.deadline,
+            "deadline": todo.deadline.map(|date| match todo.deadline_time {
+                Some(time) => format!("{date} {}", time.format("%H:%M")),
+                None => date.to_string(),
+            }),
             "priority": todo.priority,
             "estimate_minutes": todo.estimate_minutes,
             "minutes_spent": planner.minutes_this_round.get(&todo.id),
@@ -594,6 +597,19 @@ pub fn summary(status: &Status) -> Value {
 
 pub fn pretty(value: &Value) -> String {
     serde_json::to_string_pretty(value).unwrap_or_default()
+}
+
+/// Put an argument of `propose_todo` or `change_todo` into the to-do sent to the agent: a
+/// deadline "YYYY-MM-DD HH:MM" goes in as the date and its time of day.
+fn put_field(todo: &mut Value, key: &str, value: &Value) {
+    if key == "deadline" {
+        if let Some((date, time)) = value.as_str().and_then(task_planner::parse_deadline_value) {
+            todo["deadline"] = json!(date);
+            todo["deadline_time"] = json!(time);
+            return;
+        }
+    }
+    todo[key] = value.clone();
 }
 
 #[cfg(test)]

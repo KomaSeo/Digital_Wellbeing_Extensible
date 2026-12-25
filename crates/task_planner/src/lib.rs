@@ -30,7 +30,7 @@ pub use advisor::{
     APPOINTMENT_PROMPT, COMPLETION_PROMPT, EXTENSION_PROMPT, PICK_PROMPT, REVIEW_PROMPT,
     TODO_ADD_PROMPT, TODO_EDIT_PROMPT, TODO_REMOVE_PROMPT,
 };
-pub use deadline::parse_deadline;
+pub use deadline::{parse_clock, parse_deadline, parse_deadline_at, parse_deadline_value};
 pub use focus_link::{FocusLink, WatchedTask};
 pub use json_store::JsonStore;
 pub use model::{

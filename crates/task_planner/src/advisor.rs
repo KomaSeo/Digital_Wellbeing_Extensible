@@ -144,8 +144,9 @@ ahead of the list.
     "
 Always fill in `todo`: the to-do as it will be added. Keep every field the user \
 filled in and complete the empty ones: `notes` says what done means and what the \
-work needs (apps, sites, material); `deadline` is a date YYYY-MM-DD only when the \
-title or notes imply one, otherwise an empty string; `priority` 1 (low) to 5 \
+work needs (apps, sites, material); `deadline` is a date YYYY-MM-DD, with a time \
+as YYYY-MM-DD HH:MM when one is given, only when the title or notes imply one, \
+otherwise an empty string; `priority` 1 (low) to 5 \
 (urgent); `estimate_minutes` a realistic estimate; `constraints` only facts about \
 the to-do itself that matter for choosing when to do it (see its description): \
 never the details of the work, and never a time, day or limit that comes from the \
@@ -965,7 +966,7 @@ fn todo_review_schema(rules: &[UsageRule]) -> Value {
                     "title": { "type": "string" },
                     "notes": { "type": "string" },
                     "constraints": { "type": "string", "description": CONSTRAINTS_GUIDE },
-                    "deadline": { "type": "string", "description": "YYYY-MM-DD or empty" },
+                    "deadline": { "type": "string", "description": "YYYY-MM-DD, YYYY-MM-DD HH:MM, or empty" },
                     "priority": { "type": "integer", "description": "1 (low) to 5 (urgent)" },
                     "estimate_minutes": { "type": "integer" },
                     "usage_rules": usage_rule_ids_schema(rules),
@@ -1000,7 +1001,7 @@ fn change_review_schema() -> Value {
                         "title": { "type": "string", "description": "add: required; edit: empty keeps it" },
                         "notes": { "type": "string", "description": "add/edit: what done means and what the work needs; empty keeps it" },
                         "constraints": { "type": "string", "description": "add/edit: only what matters for choosing when to do it, such as 'Not before YYYY-MM-DD', where, what it needs, its kind; never times or days from the life rules; empty keeps it" },
-                        "deadline": { "type": "string", "description": "YYYY-MM-DD or empty" },
+                        "deadline": { "type": "string", "description": "YYYY-MM-DD, YYYY-MM-DD HH:MM, or empty" },
                         "priority": { "type": "integer", "description": "1 (low) to 5 (urgent); 0 keeps it" },
                         "estimate_minutes": { "type": "integer", "description": "0 keeps it" },
                         "working_notes": { "type": "string", "description": "set_notes: the to-do's working notes" },
@@ -1077,7 +1078,7 @@ fn todo_lines(todos: &[TodoItem]) -> Vec<(&TodoItem, String)> {
                 line.push_str(&format!(" | in: {}", titles.join(" > ")));
             }
             if let Some(due) = outline.due(&todo.id) {
-                line.push_str(&format!(" | due {}", due.date));
+                line.push_str(&format!(" | due {}", due.text()));
                 match due.from {
                     Some(source) if path.iter().any(|group| group.id == source.id) => {
                         line.push_str(&format!(" (group \"{}\")", one_line(&source.title)));
@@ -1145,7 +1146,8 @@ fn one_line(text: &str) -> String {
 
 /// What the to-do lines say, before the first list of a question.
 const TODOS_FORMAT: &str = "One to-do per line: [id] title | in (the groups it belongs to, \
-outermost first: a value, project or area) | due date (the date it must be finished by: its \
+outermost first: a value, project or area) | due (the date, and time of day when set, it must \
+be finished by; a date alone means by the end of that day: its \
 own, its group's, or that of a to-do waiting for it, as noted) | priority (1 low to 5 urgent) \
 | estimate | routine (stays on the list when done) | waits for (unfinished to-dos that must be \
 finished first: until then it cannot be assigned, and a plan puts it after them) | \

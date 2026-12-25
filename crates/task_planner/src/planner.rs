@@ -2226,7 +2226,8 @@ impl TaskPlanner {
             let target = open
                 .iter()
                 .find(|todo| todo.id == change.todo_id && !todo.group);
-            let deadline = change.deadline.trim().parse::<NaiveDate>().ok();
+            let (deadline, deadline_time) = crate::parse_deadline_value(&change.deadline)
+                .map_or((None, None), |(date, time)| (Some(date), time));
             match (change.action.as_str(), target) {
                 ("add", _) => {
                     let title = clip(&change.title, MAX_TITLE_CHARS);
@@ -2241,6 +2242,7 @@ impl TaskPlanner {
                         notes: clip(&change.notes, MAX_NOTES_CHARS),
                         constraints: clip(&change.constraints, MAX_CONSTRAINTS_CHARS),
                         deadline,
+                        deadline_time,
                         priority: if change.priority == 0 {
                             3
                         } else {
@@ -2263,6 +2265,7 @@ impl TaskPlanner {
                         notes: clip(&change.notes, MAX_NOTES_CHARS),
                         constraints: clip(&change.constraints, MAX_CONSTRAINTS_CHARS),
                         deadline,
+                        deadline_time,
                         priority: (change.priority > 0).then_some(change.priority),
                         estimate_minutes: (change.estimate_minutes > 0)
                             .then_some(change.estimate_minutes),
@@ -2934,6 +2937,7 @@ fn split_todos(
             notes: String::new(),
             constraints: before.constraints.clone(),
             deadline: before.deadline,
+            deadline_time: before.deadline_time,
             priority: before.priority,
             estimate_minutes: estimate,
             estimate_by_ai: false,
@@ -3226,9 +3230,12 @@ fn completed_todo(
     rules: &[UsageRule],
 ) -> TodoItem {
     let filled = filled.cloned().unwrap_or_default();
-    let deadline = draft
-        .deadline
-        .or_else(|| filled.deadline.trim().parse::<NaiveDate>().ok());
+    // The user's deadline (and its time), else the one the AI read from the title or notes.
+    let (deadline, deadline_time) = match draft.deadline {
+        Some(date) => (Some(date), draft.deadline_time),
+        None => crate::parse_deadline_value(&filled.deadline)
+            .map_or((None, None), |(date, time)| (Some(date), time)),
+    };
     let notes = if draft.notes.is_empty() {
         filled.notes.trim().chars().take(MAX_NOTES_CHARS).collect()
     } else {
@@ -3254,6 +3261,7 @@ fn completed_todo(
         notes,
         constraints,
         deadline,
+        deadline_time,
         priority,
         estimate_by_ai: draft.estimate_minutes.is_none() && estimate_minutes.is_some(),
         first_estimate_minutes: estimate_minutes,
@@ -3284,6 +3292,15 @@ fn known_usage_rules(chosen: &[String], rules: &[UsageRule]) -> Vec<String> {
 }
 
 /// `before` with the fields the user set in `draft`; moved into another group, at its end.
+#[cfg(test)]
+pub(crate) fn edited_for_tests(
+    before: &TodoItem,
+    draft: &ProposalInput,
+    outline: &Outline,
+) -> TodoItem {
+    edited(before, draft, outline)
+}
+
 fn edited(before: &TodoItem, draft: &ProposalInput, outline: &Outline) -> TodoItem {
     let mut item = serde_json::to_value(before).unwrap_or(Value::Null);
     if let Value::Object(item_fields) = &mut item {
@@ -3371,6 +3388,8 @@ fn edited_fields(draft: &ProposalInput) -> Map<String, Value> {
     }
     if let Some(deadline) = draft.deadline {
         changed_fields.insert("deadline".into(), json!(deadline));
+        // A new date takes its time with it; none clears the old one.
+        changed_fields.insert("deadline_time".into(), json!(draft.deadline_time));
     }
     if let Some(priority) = draft.priority {
         changed_fields.insert("priority".into(), json!(priority.clamp(1, 5)));

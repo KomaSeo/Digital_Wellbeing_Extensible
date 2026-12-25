@@ -4528,3 +4528,75 @@ fn more_strict_hours_are_stricter_and_fewer_are_scheduled() {
         Direction::Looser
     );
 }
+
+#[test]
+fn a_deadline_may_have_a_time_of_day() {
+    // The owner: "마감에 시각도 받을 수 있게 하고".
+    use chrono::NaiveTime;
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 24).unwrap(); // a Thursday
+    let time = |hours, minutes| NaiveTime::from_hms_opt(hours, minutes, 0);
+    let friday = chrono::NaiveDate::from_ymd_opt(2026, 12, 25).unwrap();
+    assert_eq!(
+        crate::parse_deadline_at("금요일", today),
+        Some((friday, None))
+    );
+    assert_eq!(
+        crate::parse_deadline_at("금요일 18시", today),
+        Some((friday, time(18, 0)))
+    );
+    assert_eq!(
+        crate::parse_deadline_at("내일 오후 3시 30분까지", today),
+        Some((friday, time(15, 30)))
+    );
+    assert_eq!(
+        crate::parse_deadline_at("12/25 9:05", today),
+        Some((friday, time(9, 5)))
+    );
+    assert_eq!(crate::parse_deadline_at("18시", today), None);
+    assert_eq!(
+        crate::parse_deadline_value("2026-12-25 18:00"),
+        Some((friday, time(18, 0)))
+    );
+    assert_eq!(
+        crate::parse_deadline_value("2026-12-25"),
+        Some((friday, None))
+    );
+    assert_eq!(crate::parse_deadline_value("2026-12-25 6pm"), None);
+    assert_eq!(crate::parse_deadline_value(""), None);
+
+    // The AI's list says the time; a date alone is the end of its day, so an earlier time of
+    // the same day comes first.
+    let mut report = todo("report");
+    report.deadline = Some(friday);
+    report.deadline_time = time(18, 0);
+    let mut slides = todo("slides");
+    slides.deadline = Some(friday);
+    slides.after = vec!["report".into()];
+    let todos = vec![report.clone(), slides];
+    let outline = crate::outline::Outline::new(&todos);
+    assert_eq!(outline.due("report").unwrap().text(), "2026-12-25 18:00");
+    assert_eq!(outline.due("slides").unwrap().text(), "2026-12-25");
+    let text = crate::advisor::question("", &todos, String::new())[0]["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        text.contains("[report] title report | due 2026-12-25 18:00 |"),
+        "{text}"
+    );
+
+    // Editing the date takes its time along: a date written alone clears the time.
+    let outline = crate::outline::Outline::new(&todos);
+    let draft = crate::ProposalInput {
+        deadline: Some(friday),
+        ..Default::default()
+    };
+    let after = super::planner::edited_for_tests(&report, &draft, &outline);
+    assert_eq!(after.deadline_time, None);
+    // The file keeps it as text the user can read, and older files without it still load.
+    let saved = serde_json::to_value(&report).unwrap();
+    assert_eq!(saved["deadline_time"], "18:00:00");
+    let older: TodoItem =
+        serde_json::from_value(serde_json::json!({ "id": "x", "title": "x" })).unwrap();
+    assert_eq!(older.deadline_time, None);
+}

@@ -71,6 +71,7 @@ pub fn phone_list(config: &Value, state: &Value, now: DateTime<Utc>) -> Value {
                 "constraints": todo.constraints,
                 "after": after,
                 "deadline": todo.deadline,
+                "deadline_time": todo.deadline_time.map(|time| time.format("%H:%M").to_string()),
                 "priority": todo.priority,
                 "estimate_minutes": todo.estimate_minutes,
                 "repeat": todo.repeat,

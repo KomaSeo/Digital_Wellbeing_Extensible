@@ -1,7 +1,7 @@
 //! Responsibility: Define the planner's data: the admin's to-do list, the current assignment,
 //! change requests and finished to-dos.
 
-use chrono::{DateTime, Datelike, Local, NaiveDate, Utc};
+use chrono::{DateTime, Datelike, Local, NaiveDate, NaiveTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -26,6 +26,10 @@ pub struct TodoItem {
     pub constraints: String,
     #[serde(default)]
     pub deadline: Option<NaiveDate>,
+    /// The time of day on [`Self::deadline`] it is due by (the owner: "마감에 시각도 받을 수
+    /// 있게 하고"); `None`: the end of that day.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline_time: Option<NaiveTime>,
     /// 1 (low) ..= 5 (urgent).
     #[serde(default = "default_priority")]
     pub priority: u8,
@@ -113,6 +117,7 @@ impl TodoItem {
             notes: String::new(),
             constraints: String::new(),
             deadline: None,
+            deadline_time: None,
             priority: default_priority(),
             estimate_minutes: None,
             estimate_by_ai: false,
@@ -965,6 +970,9 @@ pub struct ProposalInput {
     /// notes) or they stay as they are.
     pub constraints: String,
     pub deadline: Option<NaiveDate>,
+    /// With [`Self::deadline`]: the time of day it is due by; `None` with a deadline clears
+    /// the time.
+    pub deadline_time: Option<NaiveTime>,
     /// 1 (low) ..= 5 (urgent); 3 when missing.
     pub priority: Option<u8>,
     pub estimate_minutes: Option<u32>,
