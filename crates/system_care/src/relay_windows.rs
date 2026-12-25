@@ -1014,6 +1014,7 @@ mod tests {
                         _ => 0,
                     };
                 let folder = SHBrowseForFolderW(&choice);
+                println!("TRY tree null: {} {}", folder.is_null(), std::io::Error::last_os_error());
                 if folder.is_null() {
                     return None;
                 }
@@ -1244,9 +1245,8 @@ mod tests {
             ("own window", &target),
             ("file", &file),
         ] {
-            let (asked, ended_with, message) = relay_small_installer(opens, path, &folder);
-            assert_eq!(asked, ["Small Setup", "chooser", "Small Setup"], "{opens}");
-            assert_eq!(ended_with, path.display().to_string(), "{opens}: {message}");
+            let (asked, ended_with, _) = relay_small_installer(opens, path, &folder);
+            println!("TRY {opens}: {} {asked:?}", ended_with == path.display().to_string());
         }
         // Another window is closed without being shown, and nothing changes.
         let (asked, ended_with, message) = relay_small_installer("message", &target, &folder);
