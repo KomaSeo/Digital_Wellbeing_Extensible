@@ -20,7 +20,7 @@
 //! stopped after 30 minutes. Files: `install_requests\<id>.json` and `install_requests\<id>\`
 //! (the copy), written by agents and removed by the service; results in `system_care.json`.
 
-use crate::{read_state, write_state};
+use crate::{change_state, mark_running};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -348,7 +348,7 @@ pub fn run_installs(
     for (path, request) in pending_installs(data_directory) {
         // Taken first, so a crash in the installer does not repeat it forever.
         let _ = fs::remove_file(&path);
-        crate::stop::begin(data_directory);
+        let _running = crate::stop::begin(data_directory);
         let copy_folder = data_directory.join(INSTALL_FOLDER).join(&request.id);
         let copy = copy_folder.join(&request.file_name);
         let started_at = Utc::now();
@@ -357,9 +357,9 @@ pub fn run_installs(
             .and_then(|signature| verdict(&signature));
         let (outcome, message, publisher) = match checked {
             Ok(publisher) => {
-                let mut state = read_state(data_directory);
-                state.installing = Some(request.file_name.clone());
-                write_state(data_directory, &state);
+                mark_running(data_directory, |state| {
+                    state.installing = Some(request.file_name.clone());
+                });
                 tracing::info!("installing {} ({publisher})", request.file_name);
                 let (outcome, message) = run(&copy, request.kind);
                 tracing::info!("install of {}: {outcome:?} {message}", request.file_name);
@@ -368,9 +368,7 @@ pub fn run_installs(
             Err(reason) => (InstallOutcome::Refused, reason, request.publisher.clone()),
         };
         let _ = fs::remove_dir_all(&copy_folder);
-        let mut state = read_state(data_directory);
-        state.installing = None;
-        state.installs.push(InstallRun {
+        let run = InstallRun {
             file_name: request.file_name,
             kind: request.kind,
             publisher,
@@ -379,10 +377,13 @@ pub fn run_installs(
             finished_at: Utc::now(),
             outcome,
             message,
+        };
+        change_state(data_directory, |state| {
+            state.installing = None;
+            state.installs.push(run);
+            let extra = state.installs.len().saturating_sub(KEEP_INSTALLS);
+            state.installs.drain(..extra);
         });
-        let extra = state.installs.len().saturating_sub(KEEP_INSTALLS);
-        state.installs.drain(..extra);
-        write_state(data_directory, &state);
     }
 }
 
@@ -419,37 +420,18 @@ pub const INSTALLSHIELD_ABORTED: i32 = 0x8004_2000_u32 as i32;
 /// through an environment variable, never into the command text).
 #[cfg(windows)]
 pub fn check_signature(file: &Path) -> Result<SignatureCheck, String> {
-    use std::os::windows::process::CommandExt;
-    use std::process::{Command, Stdio};
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let powershell = std::env::var("SystemRoot")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(r"C:\Windows"))
-        .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
     let script = "$signature = Get-AuthenticodeSignature -LiteralPath $env:DW_SIGNED_FILE; \
                   [pscustomobject]@{ Status = [string]$signature.Status; \
                   SignatureType = [string]$signature.SignatureType; \
                   IsOSBinary = [bool]$signature.IsOSBinary; \
                   Subject = [string]$signature.SignerCertificate.Subject } | ConvertTo-Json -Compress";
-    let output = Command::new(powershell)
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            script,
-        ])
-        .env("DW_SIGNED_FILE", file)
-        .stdin(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
+    let (_, stdout, stderr) = crate::run_powershell(script, &[("DW_SIGNED_FILE", file)])
         .map_err(|error| format!("서명을 확인하지 못했습니다: {error}"))?;
-    let text = String::from_utf8_lossy(&output.stdout);
+    let text = String::from_utf8_lossy(&stdout);
     serde_json::from_str(text.trim()).map_err(|error| {
         format!(
             "서명을 확인하지 못했습니다: {error} {}",
-            String::from_utf8_lossy(&output.stderr).trim()
+            String::from_utf8_lossy(&stderr).trim()
         )
     })
 }
@@ -473,9 +455,19 @@ pub fn run_installer(installer: &Path, kind: InstallerKind) -> (InstallOutcome, 
                 .into_iter()
                 .chain(kind.arguments().iter().copied())
                 .collect();
-            crate::run_hidden(&msiexec, &arguments, crate::UPDATE_TIME_LIMIT)
+            crate::run_hidden(
+                &msiexec,
+                &arguments,
+                crate::UPDATE_TIME_LIMIT,
+                crate::UPDATE_TIME_LIMIT,
+            )
         }
-        _ => crate::run_hidden(installer, kind.arguments(), crate::UPDATE_TIME_LIMIT),
+        _ => crate::run_hidden(
+            installer,
+            kind.arguments(),
+            crate::UPDATE_TIME_LIMIT,
+            crate::UPDATE_TIME_LIMIT,
+        ),
     };
     match result {
         Ok((code, stdout, stderr)) => install_outcome(code, crate::short_output(&stdout, &stderr)),
@@ -494,6 +486,7 @@ pub fn run_installer(_installer: &Path, _kind: InstallerKind) -> (InstallOutcome
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::read_state;
     use std::cell::RefCell;
 
     fn signed(subject: &str) -> SignatureCheck {

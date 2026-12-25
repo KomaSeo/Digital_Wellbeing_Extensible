@@ -26,7 +26,7 @@
 //! Walkthrough (Korean): `docs/multi_account.md` 6.5.
 
 use crate::installer::{self, InstallerKind, SignatureCheck};
-use crate::{read_state, write_state, INSTALLED_REQUEST_FILE};
+use crate::{change_state, mark_running, INSTALLED_REQUEST_FILE};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -346,7 +346,7 @@ pub fn run_visible(data_directory: &Path, now: DateTime<Utc>, runner: &VisibleRu
                 None => continue,
             }
         };
-        crate::stop::begin(data_directory);
+        let running = crate::stop::begin(data_directory);
         // Taken first, so a crash does not run it again and the permission is used once.
         let _ = fs::remove_file(&path);
         if !relayed {
@@ -364,9 +364,9 @@ pub fn run_visible(data_directory: &Path, now: DateTime<Utc>, runner: &VisibleRu
                 (runner.run)(session, command)
             }
         };
-        let mut state = read_state(data_directory);
-        state.visible_running = Some(request.action.describe());
-        write_state(data_directory, &state);
+        mark_running(data_directory, |state| {
+            state.visible_running = Some(request.action.describe());
+        });
         tracing::info!("visible run: {}", request.label);
         let (outcome, message) = match &request.action {
             VisibleAction::Install {
@@ -387,6 +387,8 @@ pub fn run_visible(data_directory: &Path, now: DateTime<Utc>, runner: &VisibleRu
                     Err(reason) => (VisibleOutcome::Refused, reason),
                     Ok(command) => {
                         let (_, notes) = run(&command);
+                        // A stop is over with it: the check below is not stopped.
+                        drop(running);
                         let checked = uninstall_outcome((runner.still_installed)(program), notes);
                         if checked.0 == VisibleOutcome::Done {
                             if let Err(error) = (runner.leave_update_list)(program) {
@@ -402,9 +404,7 @@ pub fn run_visible(data_directory: &Path, now: DateTime<Utc>, runner: &VisibleRu
         };
         tracing::info!("visible run {}: {outcome:?} {message}", request.label);
         let _ = fs::remove_dir_all(&copy_folder);
-        let mut state = read_state(data_directory);
-        state.visible_running = None;
-        write_state(data_directory, &state);
+        change_state(data_directory, |state| state.visible_running = None);
         record(data_directory, &request, outcome, message);
         // The list the user sees: read again by the Updates job's next pass.
         let _ = fs::write(
@@ -420,18 +420,19 @@ fn record(
     outcome: VisibleOutcome,
     message: String,
 ) {
-    let mut state = read_state(data_directory);
-    state.visible_runs.push(VisibleRun {
+    let run = VisibleRun {
         action: request.action.clone(),
         requested_by: request.requested_by.clone(),
         requested_at: request.requested_at,
         finished_at: Utc::now(),
         outcome,
         message,
+    };
+    change_state(data_directory, |state| {
+        state.visible_runs.push(run);
+        let extra = state.visible_runs.len().saturating_sub(KEEP_RUNS);
+        state.visible_runs.drain(..extra);
     });
-    let extra = state.visible_runs.len().saturating_sub(KEEP_RUNS);
-    state.visible_runs.drain(..extra);
-    write_state(data_directory, &state);
 }
 
 /// The command line that runs `installer` with its windows: no silent arguments.
@@ -490,9 +491,10 @@ fn uninstall_outcome(
             .trim()
             .to_string(),
         ),
+        // Not known: not said to be done, and it stays on the update list.
         Err(error) => (
-            VisibleOutcome::Done,
-            format!("{notes} (지워졌는지 다시 확인하지 못했습니다: {error})")
+            VisibleOutcome::Failed,
+            format!("지워졌는지 확인하지 못했습니다({error}). 목록을 다시 읽어 보세요. {notes}")
                 .trim()
                 .to_string(),
         ),
@@ -579,10 +581,6 @@ pub fn uninstall_command_for(name: &str, entries: &[UninstallEntry]) -> Result<S
 /// 64- and 32-bit), read with PowerShell.
 #[cfg(windows)]
 pub fn uninstall_entries() -> Result<Vec<UninstallEntry>, String> {
-    use std::os::windows::process::CommandExt;
-    use std::process::{Command, Stdio};
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let powershell = system32().join(r"WindowsPowerShell\v1.0\powershell.exe");
     let script = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; \
         $keys = 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*', \
                 'HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*'; \
@@ -591,24 +589,13 @@ pub fn uninstall_entries() -> Result<Vec<UninstallEntry>, String> {
             DisplayName = [string]$_.DisplayName; UninstallString = [string]$_.UninstallString; \
             WindowsInstaller = [int]$_.WindowsInstaller; Key = [string]$_.PSChildName } }); \
         ConvertTo-Json -InputObject $entries -Compress";
-    let output = Command::new(powershell)
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            script,
-        ])
-        .stdin(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
+    let (_, stdout, stderr) = crate::run_powershell(script, &[])
         .map_err(|error| format!("설치된 프로그램 목록을 읽지 못했습니다: {error}"))?;
-    let text = String::from_utf8_lossy(&output.stdout);
+    let text = String::from_utf8_lossy(&stdout);
     serde_json::from_str(text.trim().trim_start_matches('\u{feff}')).map_err(|error| {
         format!(
             "설치된 프로그램 목록을 읽지 못했습니다: {error} {}",
-            String::from_utf8_lossy(&output.stderr).trim()
+            String::from_utf8_lossy(&stderr).trim()
         )
     })
 }
@@ -621,6 +608,7 @@ pub fn uninstall_entries() -> Result<Vec<UninstallEntry>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::read_state;
     use crate::{InstalledList, InstalledProgram, INSTALLED_FILE};
     use std::cell::RefCell;
 

@@ -15,7 +15,9 @@
 //! stopped after 30 minutes. Files: `uninstall_requests\<id>.json`, written by agents and removed
 //! by the service; results in `system_care.json`.
 
-use crate::{is_program_id, read_installed_list, read_state, write_state, INSTALLED_REQUEST_FILE};
+use crate::{
+    change_state, is_program_id, mark_running, read_installed_list, INSTALLED_REQUEST_FILE,
+};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -187,16 +189,18 @@ pub fn run_uninstalls(
     for (path, request) in requests {
         // Taken first, so a crash in the uninstaller does not repeat it forever.
         let _ = fs::remove_file(&path);
-        crate::stop::begin(data_directory);
+        let running = crate::stop::begin(data_directory);
         let started_at = Utc::now();
         let (outcome, mut message) = match refusal(&request.program) {
             Some(reason) => (UninstallOutcome::Refused, reason),
             None => {
-                let mut state = read_state(data_directory);
-                state.uninstalling = Some(request.name.clone());
-                write_state(data_directory, &state);
+                mark_running(data_directory, |state| {
+                    state.uninstalling = Some(request.name.clone());
+                });
                 tracing::info!("uninstalling {}", request.program);
                 let mut result = uninstall(&request.program);
+                // A stop is over with it: the check below is not stopped.
+                drop(running);
                 if result.0 == UninstallOutcome::Removed {
                     result = checked_removal(result.1, still_installed(&request.program));
                 }
@@ -224,9 +228,7 @@ pub fn run_uninstalls(
                 }
             }
         }
-        let mut state = read_state(data_directory);
-        state.uninstalling = None;
-        state.uninstalls.push(UninstallRun {
+        let run = UninstallRun {
             program: request.program,
             name: request.name,
             requested_by: request.requested_by,
@@ -235,10 +237,13 @@ pub fn run_uninstalls(
             outcome,
             message,
             left_update_list,
+        };
+        change_state(data_directory, |state| {
+            state.uninstalling = None;
+            state.uninstalls.push(run);
+            let extra = state.uninstalls.len().saturating_sub(KEEP_UNINSTALLS);
+            state.uninstalls.drain(..extra);
         });
-        let extra = state.uninstalls.len().saturating_sub(KEEP_UNINSTALLS);
-        state.uninstalls.drain(..extra);
-        write_state(data_directory, &state);
     }
     // The list the user sees: read again by the Updates job's next pass.
     let _ = fs::write(
@@ -319,6 +324,7 @@ pub fn winget_uninstall(program: &str) -> (UninstallOutcome, String) {
             "--disable-interactivity",
             "--accept-source-agreements",
         ],
+        crate::UPDATE_TIME_LIMIT,
         REST_LIMIT,
     ) {
         Ok((code, stdout, stderr)) => {
@@ -339,6 +345,7 @@ pub fn winget_uninstall(_program: &str) -> (UninstallOutcome, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::read_state;
     use crate::{InstalledList, InstalledProgram, INSTALLED_FILE};
     use std::cell::RefCell;
 

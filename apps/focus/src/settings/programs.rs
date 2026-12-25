@@ -9,11 +9,11 @@ use super::*;
 fn stop_button(ui: &mut egui::Ui, session: u32) -> Option<String> {
     ui.small_button("멈추기")
         .on_hover_text(
-            "몇 초 안에 이 설치·지우기를 멈춥니다. 하던 일이 반쯤 된 채로 남을 수 있습니다.",
+            "30초쯤 안에 이 설치·지우기를 멈춥니다. 하던 일이 반쯤 된 채로 남을 수 있습니다.",
         )
         .clicked()
         .then(|| match call_value(session, "program_stop", json!({})) {
-            Ok(_) => "멈추는 중입니다. 몇 초 걸립니다.".into(),
+            Ok(_) => "멈추는 중입니다. 30초쯤 걸릴 수 있습니다.".into(),
             Err(error) => error,
         })
 }
@@ -255,6 +255,17 @@ impl SettingsTab {
                     }
                 });
             });
+        }
+        if let Some(interrupted) = &care.state.interrupted {
+            ui.colored_label(
+                YELLOW,
+                format!(
+                    "서비스가 꺼져서 끝나지 못했습니다(이 프로그램의 업데이트나 PC 다시 시작): {}. 필요하면 \
+                     다시 눌러 주세요. ({}에 알게 됨)",
+                    interrupted.what.join(", "),
+                    local(interrupted.noticed_at)
+                ),
+            );
         }
         if let Some(name) = &care.state.uninstalling {
             ui.horizontal_wrapped(|ui| {
@@ -545,6 +556,8 @@ impl SettingsTab {
                             || care.state.visible_running.is_some()
                         {
                             "앞의 작업이 끝나면 시작합니다."
+                        } else if care.installed_waiting {
+                            "설치된 프로그램 목록을 다 읽으면 시작합니다."
                         } else {
                             "곧 시작합니다."
                         },

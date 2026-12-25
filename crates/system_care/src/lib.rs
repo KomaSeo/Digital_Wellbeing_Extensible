@@ -36,6 +36,7 @@ use chrono::{DateTime, Local, Timelike, Utc};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
 pub const REQUESTS_FOLDER: &str = "update_requests";
 pub const STATE_FILE: &str = "system_care.json";
@@ -120,6 +121,17 @@ pub struct CareState {
     pub visible_runs: Vec<visible::VisibleRun>,
     /// The visible run going on now (what it does).
     pub visible_running: Option<String>,
+    /// What was going on when the service ended (an update of this program, a restart of the
+    /// PC): it did not finish. Until the next program starts.
+    pub interrupted: Option<Interrupted>,
+}
+
+/// Responsibility: Record the work the service's end cut off.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Interrupted {
+    pub what: Vec<String>,
+    /// When the service noticed (its next start).
+    pub noticed_at: DateTime<Utc>,
 }
 
 /// Responsibility: Carry what the Focus app shows about updates and the time zone.
@@ -273,6 +285,58 @@ pub(crate) fn write_state(data_directory: &Path, state: &CareState) {
 }
 
 /// What the Focus app shows.
+/// Change the state file (service side): read, changed and written as one step, because the
+/// service's time zone and program threads both write it.
+pub(crate) fn change_state(data_directory: &Path, change: impl FnOnce(&mut CareState)) {
+    static CHANGING: Mutex<()> = Mutex::new(());
+    let _changing = CHANGING.lock().unwrap_or_else(PoisonError::into_inner);
+    let before = read_state(data_directory);
+    let mut state = before.clone();
+    change(&mut state);
+    if state != before {
+        write_state(data_directory, &state);
+    }
+}
+
+/// Mark a program as running now, with `mark` (one of the `…ing` fields).
+pub(crate) fn mark_running(data_directory: &Path, mark: impl FnOnce(&mut CareState)) {
+    change_state(data_directory, |state| {
+        state.interrupted = None;
+        mark(state);
+    });
+}
+
+/// When the service starts, nothing runs yet: what the files say is running was cut off when
+/// the service last ended. Without this the Focus app showed "지우는 중" for ever, with nothing
+/// there to stop.
+pub fn forget_interrupted(data_directory: &Path, now: DateTime<Utc>) {
+    relay::forget(data_directory);
+    let state = read_state(data_directory);
+    let what: Vec<String> = [
+        state.running.map(|name| format!("업데이트: {name}")),
+        state.installing.map(|name| format!("설치: {name}")),
+        state.uninstalling.map(|name| format!("지우기: {name}")),
+        state.visible_running,
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if what.is_empty() {
+        return;
+    }
+    tracing::warn!("cut off when the service ended: {}", what.join(", "));
+    change_state(data_directory, |state| {
+        state.running = None;
+        state.installing = None;
+        state.uninstalling = None;
+        state.visible_running = None;
+        state.interrupted = Some(Interrupted {
+            what,
+            noticed_at: now,
+        });
+    });
+}
+
 pub fn status(data_directory: &Path, config: &AiFocusConfig) -> CareStatus {
     CareStatus {
         programs: config.updatable_programs.iter().cloned().collect(),
@@ -490,13 +554,13 @@ pub fn run_updates(
     if !config.auto_update_programs || config.updatable_programs.is_empty() {
         return;
     }
-    let mut state = read_state(data_directory);
-    if !automatic_due(state.last_automatic, now) {
+    if !automatic_due(read_state(data_directory).last_automatic, now) {
         return;
     }
     // Marked before running: a failing update is tried again tomorrow, not every few seconds.
-    state.last_automatic = Some(now.with_timezone(&Utc));
-    write_state(data_directory, &state);
+    change_state(data_directory, |state| {
+        state.last_automatic = Some(now.with_timezone(&Utc));
+    });
     for program in config
         .updatable_programs
         .iter()
@@ -513,10 +577,10 @@ fn run_one(
     requested_by: &str,
     update: &dyn Fn(&str) -> (UpdateOutcome, String),
 ) {
-    stop::begin(data_directory);
-    let mut state = read_state(data_directory);
-    state.running = Some(program.to_string());
-    write_state(data_directory, &state);
+    let _running = stop::begin(data_directory);
+    mark_running(data_directory, |state| {
+        state.running = Some(program.to_string());
+    });
     let started_at = Utc::now();
     tracing::info!("updating {program} (automatic: {automatic})");
     let (outcome, message) = update(program);
@@ -536,12 +600,12 @@ fn run_one(
 }
 
 fn record(data_directory: &Path, run: UpdateRun) {
-    let mut state = read_state(data_directory);
-    state.running = None;
-    state.runs.push(run);
-    let extra = state.runs.len().saturating_sub(KEEP_RUNS);
-    state.runs.drain(..extra);
-    write_state(data_directory, &state);
+    change_state(data_directory, |state| {
+        state.running = None;
+        state.runs.push(run);
+        let extra = state.runs.len().saturating_sub(KEEP_RUNS);
+        state.runs.drain(..extra);
+    });
 }
 
 /// Responsibility: Say what [`guard_time_zone`] did.
@@ -596,9 +660,7 @@ pub fn guard_time_zone(
             )),
         },
     };
-    let mut state = read_state(data_directory);
-    let before = state.clone();
-    match &action {
+    change_state(data_directory, |state| match &action {
         TimeZoneAction::PutBack { from, to } => {
             tracing::warn!("time zone changed to {from}; put back to {to}");
             state.time_zone_resets.push(TimeZoneReset {
@@ -621,10 +683,7 @@ pub fn guard_time_zone(
             state.time_zone_error.clear();
         }
         TimeZoneAction::Nothing => state.time_zone_error.clear(),
-    }
-    if state != before {
-        write_state(data_directory, &state);
-    }
+    });
     action
 }
 
@@ -779,7 +838,7 @@ pub fn winget_installed(work_folder: &Path) -> Result<Vec<InstalledProgram>, Str
     let export_path = work_folder.join(EXPORT_FILE);
     let _ = fs::remove_file(&export_path);
     let export_argument = export_path.to_string_lossy().to_string();
-    let (code, stdout, stderr) = run_winget(
+    let (code, stdout, stderr) = run_hidden(
         &winget,
         &[
             "export",
@@ -790,6 +849,8 @@ pub fn winget_installed(work_folder: &Path) -> Result<Vec<InstalledProgram>, Str
             "--accept-source-agreements",
             "--disable-interactivity",
         ],
+        LIST_TIME_LIMIT,
+        LIST_TIME_LIMIT,
     )?;
     let export_json = fs::read_to_string(&export_path).map_err(|error| {
         format!(
@@ -798,7 +859,7 @@ pub fn winget_installed(work_folder: &Path) -> Result<Vec<InstalledProgram>, Str
         )
     })?;
     let _ = fs::remove_file(&export_path);
-    let (_, list_stdout, _) = run_winget(
+    let (_, list_stdout, _) = run_hidden(
         &winget,
         &[
             "list",
@@ -807,6 +868,8 @@ pub fn winget_installed(work_folder: &Path) -> Result<Vec<InstalledProgram>, Str
             "--accept-source-agreements",
             "--disable-interactivity",
         ],
+        LIST_TIME_LIMIT,
+        LIST_TIME_LIMIT,
     )?;
     installed_from(&export_json, &String::from_utf8_lossy(&list_stdout))
 }
@@ -823,27 +886,84 @@ fn run_winget(
     winget: &Path,
     arguments: &[&str],
 ) -> Result<(Option<i32>, Vec<u8>, Vec<u8>), String> {
-    run_hidden(winget, arguments, UPDATE_TIME_LIMIT)
+    run_hidden(winget, arguments, UPDATE_TIME_LIMIT, UPDATE_TIME_LIMIT)
 }
 
-/// Run `program` with `arguments`, without a window, for at most 30 minutes, and what it
-/// started for at most `rest_limit` after it ended (then all is stopped, as when the user
+/// How long the rest of a program's output may take after it ended.
+#[cfg(windows)]
+const OUTPUT_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Responsibility: Collect a program's output on a thread of its own, and give up waiting for
+/// its end when a program that got away still holds it open (that wait had no limit, and
+/// nothing could stop it).
+#[cfg_attr(not(windows), allow(dead_code))]
+struct OutputReader {
+    bytes: Arc<Mutex<Vec<u8>>>,
+    thread: std::thread::JoinHandle<()>,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+impl OutputReader {
+    fn start(source: Option<impl std::io::Read + Send + 'static>) -> OutputReader {
+        let bytes = Arc::new(Mutex::new(Vec::new()));
+        let collected = bytes.clone();
+        let thread = std::thread::spawn(move || {
+            let Some(mut source) = source else {
+                return;
+            };
+            let mut part = [0u8; 4096];
+            while let Ok(length @ 1..) = source.read(&mut part) {
+                collected
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .extend_from_slice(&part[..length]);
+            }
+        });
+        OutputReader { bytes, thread }
+    }
+
+    /// The output so far, once it has ended or `limit` has passed.
+    fn finish(self, limit: std::time::Duration) -> Vec<u8> {
+        let started = std::time::Instant::now();
+        while !self.thread.is_finished() && started.elapsed() < limit {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        std::mem::take(&mut *self.bytes.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+/// How long winget may take to list the installed programs: everything else waits behind it.
+#[cfg(windows)]
+const LIST_TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+/// Run `program` with `arguments`, without a window, for at most `limit`, and what it started for at most `rest_limit` after it ended (then all is stopped, as when the user
 /// asks: [`stop`]); its exit code and output. Waits until every program it started has ended too
 /// ([`job::Job`]): an installer that starts a copy of itself and ends at once is not done.
 #[cfg(windows)]
 pub(crate) fn run_hidden(
     program: &Path,
     arguments: &[&str],
+    limit: std::time::Duration,
     rest_limit: std::time::Duration,
 ) -> Result<(Option<i32>, Vec<u8>, Vec<u8>), String> {
-    use std::io::Read;
+    let mut command = std::process::Command::new(program);
+    command.args(arguments);
+    run_command(command, limit, rest_limit)
+}
+
+/// [`run_hidden`] for a prepared command.
+#[cfg(windows)]
+fn run_command(
+    mut command: std::process::Command,
+    limit: std::time::Duration,
+    rest_limit: std::time::Duration,
+) -> Result<(Option<i32>, Vec<u8>, Vec<u8>), String> {
     use std::os::windows::io::AsRawHandle;
     use std::os::windows::process::CommandExt;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let job = job::Job::new()?;
-    let mut child = Command::new(program)
-        .args(arguments)
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -857,30 +977,15 @@ pub(crate) fn run_hidden(
         tracing::warn!("{error}");
     }
     // Read the output on threads, or a full pipe would stop the program.
-    let mut stdout = child.stdout.take();
-    let mut stderr = child.stderr.take();
-    let stdout_reader = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if let Some(pipe) = stdout.as_mut() {
-            let _ = pipe.read_to_end(&mut bytes);
-        }
-        bytes
-    });
-    let stderr_reader = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if let Some(pipe) = stderr.as_mut() {
-            let _ = pipe.read_to_end(&mut bytes);
-        }
-        bytes
-    });
+    let stdout_reader = OutputReader::start(child.stdout.take());
+    let stderr_reader = OutputReader::start(child.stderr.take());
     let started = std::time::Instant::now();
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
-            Ok(None) if started.elapsed() > UPDATE_TIME_LIMIT || stop::asked() => {
+            Ok(None) if started.elapsed() > limit || stop::asked() => {
                 job.terminate();
                 let _ = child.kill();
-                let _ = child.wait();
                 break None;
             }
             Ok(None) => std::thread::sleep(std::time::Duration::from_millis(500)),
@@ -888,10 +993,10 @@ pub(crate) fn run_hidden(
         }
     };
     // The programs it started (a copy of the installer, for example) may still run.
-    let left = UPDATE_TIME_LIMIT.saturating_sub(started.elapsed());
+    let left = limit.saturating_sub(started.elapsed());
     let rest = job.wait(left.min(rest_limit), &[]);
-    let stdout = stdout_reader.join().unwrap_or_default();
-    let stderr = stderr_reader.join().unwrap_or_default();
+    let stdout = stdout_reader.finish(OUTPUT_LIMIT);
+    let stderr = stderr_reader.finish(OUTPUT_LIMIT);
     match status {
         Some(status) if rest.finished => Ok((status.code(), stdout, stderr)),
         _ if stop::asked() => Err("멈추기를 눌러 멈췄습니다.".into()),
@@ -903,11 +1008,43 @@ pub(crate) fn run_hidden(
             short_output(&stdout, &stderr)
         )),
         None => Err(format!(
-            "30분 안에 끝나지 않아 멈췄습니다. 창 없이 실행되므로, 누군가 눌러 주기를 기다렸을 \
+            "{}분 안에 끝나지 않아 멈췄습니다. 창 없이 실행되므로, 누군가 눌러 주기를 기다렸을 \
              수 있습니다. '대신 눌러 주며' 다시 해 보세요. {}",
+            limit.as_secs() / 60,
             short_output(&stdout, &stderr)
         )),
     }
+}
+
+/// Run a PowerShell `script` with `variables` in its environment, for at most two minutes: its
+/// exit code and output. (Without a limit, one that hangs held up every program job.)
+#[cfg(windows)]
+pub(crate) fn run_powershell(
+    script: &str,
+    variables: &[(&str, &Path)],
+) -> Result<(Option<i32>, Vec<u8>, Vec<u8>), String> {
+    let mut command = std::process::Command::new(
+        std::env::var_os("SystemRoot")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+            .join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
+    );
+    command
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+        ])
+        .args(["-Command", script]);
+    for (name, value) in variables {
+        command.env(name, value);
+    }
+    run_command(
+        command,
+        std::time::Duration::from_secs(2 * 60),
+        std::time::Duration::from_secs(10),
+    )
 }
 
 /// The outcome of winget's exit code.
@@ -997,29 +1134,15 @@ fn winget_path() -> Result<PathBuf, String> {
 /// The install folders of App Installer for every account, as Windows lists them.
 #[cfg(windows)]
 fn installed_app_installers() -> Result<Vec<PathBuf>, String> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let system_root = std::env::var_os("SystemRoot")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
-    let output = std::process::Command::new(
-        system_root.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
-    )
-    .args([
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
+    let (code, stdout, stderr) = run_powershell(
         "Get-AppxPackage -AllUsers -Name Microsoft.DesktopAppInstaller | \
          ForEach-Object { $_.InstallLocation }",
-    ])
-    .stdin(std::process::Stdio::null())
-    .creation_flags(CREATE_NO_WINDOW)
-    .output()
-    .map_err(|error| error.to_string())?;
-    if !output.status.success() {
-        return Err(short_output(&output.stdout, &output.stderr));
+        &[],
+    )?;
+    if code != Some(0) {
+        return Err(short_output(&stdout, &stderr));
     }
-    Ok(String::from_utf8_lossy(&output.stdout)
+    Ok(String::from_utf8_lossy(&stdout)
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
@@ -1404,5 +1527,109 @@ Git                           Git.Git                      < 2.40.0             
         ));
         assert!(read_state(&data).time_zone_error.contains("denied"));
         fs::remove_dir_all(&data).unwrap();
+    }
+
+    #[test]
+    fn work_cut_off_by_the_services_end_is_no_longer_shown_as_running() {
+        let data = std::env::temp_dir().join(format!("dw_interrupted_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&data);
+        fs::create_dir_all(&data).unwrap();
+        // Nothing was going on: nothing to tell.
+        forget_interrupted(&data, Utc::now());
+        assert_eq!(read_state(&data), CareState::default());
+        // The service was stopped (an update) in the middle of an uninstall and a relay.
+        write_state(
+            &data,
+            &CareState {
+                uninstalling: Some("CLIP STUDIO PAINT 5.1.5".into()),
+                visible_running: Some("지우기: Small (Small)".into()),
+                ..CareState::default()
+            },
+        );
+        fs::write(data.join(relay::RELAY_FILE), "{}").unwrap();
+        forget_interrupted(&data, Utc::now());
+        let state = read_state(&data);
+        assert_eq!((state.uninstalling, state.visible_running), (None, None));
+        assert_eq!(
+            state.interrupted.unwrap().what,
+            ["지우기: CLIP STUDIO PAINT 5.1.5", "지우기: Small (Small)"]
+        );
+        assert!(!data.join(relay::RELAY_FILE).exists());
+        // Told until the next program starts.
+        mark_running(&data, |state| {
+            state.running = Some("Kakao.KakaoTalk".into())
+        });
+        assert!(read_state(&data).interrupted.is_none());
+        let _ = fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn output_held_open_by_a_program_that_got_away_is_not_waited_for() {
+        /// Responsibility: Give some output and then never end.
+        struct HeldOpen(bool);
+        impl std::io::Read for HeldOpen {
+            fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+                if self.0 {
+                    std::thread::sleep(std::time::Duration::from_secs(600));
+                }
+                self.0 = true;
+                buffer[..4].copy_from_slice(b"done");
+                Ok(4)
+            }
+        }
+        let started = std::time::Instant::now();
+        let reader = OutputReader::start(Some(HeldOpen(false)));
+        assert_eq!(
+            reader.finish(std::time::Duration::from_millis(300)),
+            b"done"
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(30));
+        // Output that ends is read to the end, at once.
+        let reader = OutputReader::start(Some(std::io::Cursor::new(vec![7u8; 10_000])));
+        assert_eq!(
+            reader.finish(std::time::Duration::from_secs(30)).len(),
+            10_000
+        );
+    }
+
+    /// The service's thread comes back within seconds after "멈추기", with what runs stopped,
+    /// and the list read next is not stopped by it.
+    #[cfg(windows)]
+    #[test]
+    fn a_stop_ends_a_real_program_and_not_the_next_one() {
+        let data = std::env::temp_dir().join(format!("dw_real_stop_{}", std::process::id()));
+        fs::create_dir_all(&data).unwrap();
+        let running = stop::begin(&data);
+        let asking = std::thread::spawn({
+            let data = data.clone();
+            move || {
+                // Again and again: other tests start programs of their own meanwhile.
+                for _ in 0..20 {
+                    stop::request(&data).unwrap();
+                    stop::watch(&data);
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                }
+            }
+        });
+        let started = std::time::Instant::now();
+        let ended = run_hidden(
+            Path::new(r"C:\Windows\System32\cmd.exe"),
+            // A program started by the program, as an uninstaller's copy of itself.
+            &["/c", "ping -n 120 127.0.0.1"],
+            UPDATE_TIME_LIMIT,
+            UPDATE_TIME_LIMIT,
+        );
+        assert!(ended.is_err(), "{ended:?}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(30));
+        asking.join().unwrap();
+        drop(running);
+        let (code, stdout, _) = run_powershell(
+            "Write-Output $env:DW_WORD",
+            &[("DW_WORD", Path::new("hello"))],
+        )
+        .unwrap();
+        assert_eq!(code, Some(0));
+        assert_eq!(String::from_utf8_lossy(&stdout).trim(), "hello");
+        let _ = fs::remove_dir_all(&data);
     }
 }

@@ -445,6 +445,12 @@ pub fn send_answer(data_directory: &Path, answer: &RelayAnswer) -> Result<(), St
     fs::rename(&temporary, &path).map_err(|error| error.to_string())
 }
 
+/// Nothing is relayed (any more): the Focus app closes its window.
+pub(crate) fn forget(data_directory: &Path) {
+    let _ = fs::remove_file(data_directory.join(RELAY_FILE));
+    let _ = fs::remove_file(data_directory.join(ANSWER_FILE));
+}
+
 fn take_answer(data_directory: &Path) -> Option<RelayAnswer> {
     let path = data_directory.join(ANSWER_FILE);
     let answer = serde_json::from_str(&fs::read_to_string(&path).ok()?).ok();
@@ -623,8 +629,7 @@ pub fn run_relay(
         }
         sleep(limits.tick);
     };
-    let _ = fs::remove_file(data_directory.join(RELAY_FILE));
-    let _ = fs::remove_file(data_directory.join(ANSWER_FILE));
+    forget(data_directory);
     let mut message = Vec::new();
     if !state.answered.is_empty() {
         message.push(format!("답한 창: {}.", state.answered.join(", ")));

@@ -161,6 +161,9 @@ fn care_loop(job: CareJob) {
     let started = std::time::Instant::now();
     // The self-update's check after the service starts has been made (or was not due).
     let mut checked_since_start = false;
+    if matches!(job, CareJob::Updates) {
+        system_care::forget_interrupted(&data_directory, chrono::Utc::now());
+    }
     loop {
         let config: ai_window_check::AiFocusConfig =
             std::fs::read_to_string(machine::ai_focus_path())
