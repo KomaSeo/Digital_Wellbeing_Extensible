@@ -156,6 +156,16 @@ jobs:
           shared-key: windows-release
       - name: Test
         run: cargo test --workspace --locked --release
+      # Again as the service runs it: Windows shows and answers less there.
+      - name: The relay as SYSTEM in session 0
+        shell: pwsh
+        working-directory: crates/system_care
+        run: |
+          $program = cargo test -p system_care --lib --locked --release --no-run --message-format=json 2>$null |
+            ForEach-Object { $_ | ConvertFrom-Json } |
+            Where-Object { $_.executable -and $_.target.name -eq "system_care" } |
+            Select-Object -Last 1 -ExpandProperty executable
+          & ..\..\scripts\run_test_as_system.ps1 -TestProgram $program -Arguments "the_folder_of_a_real_installer --nocapture"
       - name: Build
         run: cargo build --release --workspace --locked
 
