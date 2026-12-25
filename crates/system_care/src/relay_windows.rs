@@ -47,8 +47,8 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, GetClassNameW, GetDlgCtrlID, GetParent, GetWindowLongPtrW, GetWindowRect,
-    GetWindowThreadProcessId, IsWindowVisible, PostMessageW, SendMessageTimeoutW, GWL_STYLE,
-    SMTO_ABORTIFHUNG,
+    GetWindowThreadProcessId, PostMessageW, SendMessageTimeoutW, GWL_STYLE, SMTO_ABORTIFHUNG,
+    WS_CHILD, WS_VISIBLE,
 };
 
 /// A window with nothing readable for this long is reported as unreadable.
@@ -299,6 +299,29 @@ unsafe fn send(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Op
         .then_some(result)
 }
 
+/// Does `window` show, as far as it and the windows it lies in say?
+///
+/// Not `IsWindowVisible`: that also asks the desktop itself, and the desktops of a service's
+/// window station are never visible. There it calls every window hidden, so the relay found
+/// nothing to answer when the service ran it (the owner's Clip Studio Paint), and everything
+/// when a test ran it in a user's session.
+unsafe fn is_shown(window: HWND) -> bool {
+    let mut window = window;
+    loop {
+        let style = GetWindowLongPtrW(window, GWL_STYLE) as u32;
+        if style & WS_VISIBLE == 0 {
+            return false;
+        }
+        if style & WS_CHILD == 0 {
+            return true;
+        }
+        window = GetParent(window);
+        if window.is_null() {
+            return true;
+        }
+    }
+}
+
 /// A window's text, read with time limits.
 unsafe fn text_of(window: HWND) -> String {
     let length = send(window, WM_GETTEXTLENGTH, 0, 0)
@@ -418,7 +441,7 @@ impl WindowsDriver<'_> {
             let mut rect: RECT = zeroed();
             GetWindowRect(*window, &mut rect);
             ours.contains(&process_id)
-                && IsWindowVisible(*window) != 0
+                && is_shown(*window)
                 && IsWindowEnabled(*window) != 0
                 && rect.right > rect.left
                 && rect.bottom > rect.top
@@ -435,7 +458,7 @@ impl WindowsDriver<'_> {
         );
         let mut controls: Vec<ReadControl> = children
             .into_iter()
-            .filter(|child| IsWindowVisible(*child) != 0)
+            .filter(|child| is_shown(*child))
             .map(|child| {
                 let mut rect: RECT = zeroed();
                 GetWindowRect(child, &mut rect);
@@ -839,7 +862,7 @@ impl RelayDriver for WindowsDriver<'_> {
                     let mut rect: RECT = zeroed();
                     GetWindowRect(window, &mut rect);
                     let title = text_of(window);
-                    let shown = IsWindowVisible(window) != 0;
+                    let shown = is_shown(window);
                     (shown || !title.trim().is_empty()).then(|| {
                         format!(
                             "\"{}\" [{}] {}x{}{}{}{}",
@@ -920,9 +943,10 @@ mod tests {
         BIF_RETURNONLYFSDIRS, BROWSEINFOW,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetDlgItem, GetMessageW,
-        MessageBoxW, PostQuitMessage, RegisterClassW, SetWindowTextW, TranslateMessage, MB_OK, MSG,
-        WM_DESTROY, WNDCLASSW, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetDesktopWindow,
+        GetDlgItem, GetMessageW, IsWindowVisible, MessageBoxW, PostQuitMessage, RegisterClassW,
+        SetWindowTextW, TranslateMessage, MB_OK, MSG, WM_DESTROY, WNDCLASSW, WS_CHILD,
+        WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
     };
 
     /// Which window the small installer's "변경" opens, and where it writes the folder it ends
@@ -1190,6 +1214,14 @@ mod tests {
 
     #[test]
     fn the_folder_of_a_real_installer_can_be_changed() {
+        // SAFETY: plain questions about this thread's own desktop.
+        unsafe {
+            println!(
+                "window station {}, its desktop visible: {}",
+                station_name(),
+                IsWindowVisible(GetDesktopWindow()) != 0
+            );
+        }
         let _alone = crate::stop::ONE_REAL_PROGRAM
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);

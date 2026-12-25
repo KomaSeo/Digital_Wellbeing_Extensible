@@ -1,0 +1,41 @@
+name: try-relay
+on:
+  push:
+    branches: ["try/relay-clip-studio"]
+jobs:
+  try:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: crates/system_care
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the relay tests
+        run: |
+          $program = cargo test -p system_care --lib --no-run --message-format=json |
+            ForEach-Object { $_ | ConvertFrom-Json } |
+            Where-Object { $_.executable -and $_.target.name -eq "system_care" } |
+            Select-Object -Last 1 -ExpandProperty executable
+          "PROGRAM=$program" | Tee-Object -Append $env:GITHUB_ENV
+      - name: The small installer as SYSTEM
+        if: always()
+        run: ..\..\scripts\run_test_as_system.ps1 -TestProgram $env:PROGRAM -Arguments "the_folder_of_a_real_installer --nocapture"
+      - name: Install Clip Studio Paint 5.1.5
+        if: always()
+        timeout-minutes: 14
+        run: |
+          curl.exe -s -o C:\csp.exe https://vd.clipstudio.net/clipcontent/paint/app/515/CSP_515w_setup.exe
+          (Start-Process C:\csp.exe -ArgumentList "/s" -Wait -PassThru).ExitCode
+      - name: Uninstall it, relayed, as SYSTEM
+        if: always()
+        timeout-minutes: 12
+        run: |
+          function Installed { Get-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*, HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\* -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like "CLIP STUDIO*" } }
+          $command = (Installed | Where-Object { $_.DisplayName -like "CLIP STUDIO PAINT*" } | Select-Object -First 1).UninstallString
+          "command: $command"
+          ..\..\scripts\run_test_as_system.ps1 -TestProgram $env:PROGRAM -Arguments "relay_a_command --ignored --nocapture" -Variables @{ DW_RELAY_COMMAND = $command }
+          "left:"
+          Installed | Format-List DisplayName
