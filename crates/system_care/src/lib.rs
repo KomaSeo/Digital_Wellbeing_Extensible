@@ -177,16 +177,31 @@ pub struct CareStatus {
     pub relay: Option<relay::RelayState>,
 }
 
-/// Responsibility: Describe one program installed on this PC that winget can update.
+/// What the id of a program winget does not know starts with; its registry key follows. A
+/// winget id cannot hold a colon, so such a program never gets onto the update list.
+pub const WINDOWS_ID_START: &str = "windows:";
+
+/// Is `program` the id of a program only Windows' own list knows ([`WINDOWS_ID_START`])?
+pub fn is_windows_id(program: &str) -> bool {
+    program
+        .strip_prefix(WINDOWS_ID_START)
+        .is_some_and(|key| !key.trim().is_empty())
+}
+
+/// Responsibility: Describe one program installed on this PC: one winget can update, or one
+/// only Windows' own list knows.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct InstalledProgram {
-    /// The winget id (what `updatable_programs` holds).
+    /// The winget id (what `updatable_programs` holds), or [`WINDOWS_ID_START`] and the
+    /// registry key of a program winget does not know.
     pub id: String,
     pub name: String,
     pub version: String,
     /// The newer version winget offers, if any.
     pub available: String,
+    /// Who made it, for a program winget does not know.
+    pub publisher: String,
 }
 
 /// Responsibility: Hold the service's last list of installed programs
@@ -389,20 +404,18 @@ pub fn read_installed_list(data_directory: &Path) -> Option<InstalledList> {
 }
 
 /// One pass of the service: when an agent asked for it, list the installed programs with
-/// `list` (winget in production) and write the list.
+/// `list` ([`installed_programs`] in production: the programs and what could not be read) and
+/// write the list.
 pub fn list_installed_if_asked(
     data_directory: &Path,
-    list: &dyn Fn(&Path) -> Result<Vec<InstalledProgram>, String>,
+    list: &dyn Fn(&Path) -> (Vec<InstalledProgram>, String),
 ) {
     let request = data_directory.join(INSTALLED_REQUEST_FILE);
     if !request.exists() {
         return;
     }
     tracing::info!("listing the installed programs");
-    let (programs, error) = match list(data_directory) {
-        Ok(programs) => (programs, String::new()),
-        Err(error) => (Vec::new(), error),
-    };
+    let (programs, error) = list(data_directory);
     let installed = InstalledList {
         listed_at: Some(Utc::now()),
         programs,
@@ -517,6 +530,7 @@ fn program_in_row(row: &str, id: &str) -> Option<InstalledProgram> {
         },
         version: cells.first().cloned().unwrap_or_default(),
         available: cells.get(1).cloned().unwrap_or_default(),
+        ..InstalledProgram::default()
     })
 }
 
@@ -836,6 +850,38 @@ pub fn winget_upgrade(_program: &str) -> (UpdateOutcome, String) {
         UpdateOutcome::Failed,
         "프로그램 업데이트는 Windows에서만 됩니다".into(),
     )
+}
+
+/// The programs installed for every account: those winget can update, then those only Windows'
+/// own list ("설치된 앱") has. What could not be read is in the second part; the rest of the
+/// list still counts.
+pub fn installed_programs(work_folder: &Path) -> (Vec<InstalledProgram>, String) {
+    let mut errors = Vec::new();
+    let mut programs = winget_installed(work_folder).unwrap_or_else(|error| {
+        errors.push(error);
+        Vec::new()
+    });
+    match visible::uninstall_entries() {
+        Ok(entries) => {
+            let others = visible::programs_winget_misses(&entries, &programs);
+            programs.extend(others);
+        }
+        Err(error) => errors.push(error),
+    }
+    (programs, errors.join(" "))
+}
+
+/// Is `program` (an id of [`installed_programs`]) still installed?
+pub fn is_installed(work_folder: &Path, program: &str) -> Result<bool, String> {
+    if is_windows_id(program) {
+        return visible::uninstall_entries()
+            .map(|entries| entries.iter().any(|entry| entry.has_id(program)));
+    }
+    winget_installed(work_folder).map(|installed| {
+        installed
+            .iter()
+            .any(|listed| listed.id.eq_ignore_ascii_case(program))
+    })
 }
 
 /// The installed programs winget can update, as the service sees them (`winget export` for
@@ -1432,11 +1478,12 @@ Git                           Git.Git                      < 2.40.0             
         let calls = RefCell::new(0);
         let list = |_: &Path| {
             *calls.borrow_mut() += 1;
-            Ok(vec![InstalledProgram {
+            let program = InstalledProgram {
                 id: "Kakao.KakaoTalk".into(),
                 name: "카카오톡".into(),
                 ..InstalledProgram::default()
-            }])
+            };
+            (vec![program], String::new())
         };
         list_installed_if_asked(&data_directory, &list);
         assert_eq!(*calls.borrow(), 0);
@@ -1454,7 +1501,9 @@ Git                           Git.Git                      < 2.40.0             
         assert!(installed.listed_at.is_some() && installed.error.is_empty());
         // A failed listing is written with its reason.
         request_installed_list(&data_directory).unwrap();
-        list_installed_if_asked(&data_directory, &|_: &Path| Err("winget 없음".to_string()));
+        list_installed_if_asked(&data_directory, &|_: &Path| {
+            (Vec::new(), "winget 없음".to_string())
+        });
         let installed = read_installed_list(&data_directory).unwrap();
         assert!(installed.programs.is_empty());
         assert_eq!(installed.error, "winget 없음");

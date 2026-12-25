@@ -16,7 +16,8 @@
 //! by the service; results in `system_care.json`.
 
 use crate::{
-    change_state, is_program_id, mark_running, read_installed_list, INSTALLED_REQUEST_FILE,
+    change_state, is_program_id, is_windows_id, mark_running, read_installed_list,
+    INSTALLED_REQUEST_FILE,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -80,10 +81,12 @@ pub fn is_protected(program: &str) -> bool {
         || lower.contains("digital-wellbeing")
 }
 
-/// Why `program` may not be uninstalled, or `None` when it may.
+/// Why `program` may not be uninstalled, or `None` when it may. A program only Windows' own
+/// list knows is looked at again when its command is looked up
+/// ([`crate::visible::uninstall_command_for`]): its id does not say what it is.
 pub(crate) fn refusal(program: &str) -> Option<String> {
-    if !is_program_id(program) {
-        return Some("winget 이름의 모양이 아닙니다".into());
+    if !is_program_id(program) && !is_windows_id(program) {
+        return Some("설치된 프로그램의 ID 모양이 아닙니다".into());
     }
     if is_protected(program) {
         return Some("이 프로그램과 winget은 지울 수 없습니다".into());
@@ -119,6 +122,12 @@ pub fn request_uninstall(
     now: DateTime<Utc>,
 ) -> Result<UninstallRequest, String> {
     let listed = listed_program(data_directory, program)?;
+    if is_windows_id(&listed.id) {
+        return Err(format!(
+            "{}은(는) winget에 없어서 창 없이 지울 수 없습니다. \"대신 눌러 주며 지우기\"를 쓰세요",
+            listed.name
+        ));
+    }
     if pending_uninstalls(data_directory)
         .iter()
         .any(|(_, request)| request.program.eq_ignore_ascii_case(&listed.id))

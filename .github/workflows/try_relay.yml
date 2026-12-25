@@ -4,8 +4,12 @@ on:
     branches: ["try/relay-clip-studio"]
 jobs:
   try:
+    strategy:
+      fail-fast: false
+      matrix:
+        clip_studio: [kept, removed]
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     defaults:
       run:
         shell: pwsh
@@ -13,34 +17,37 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
-      - name: Build the relay tests
+      - name: Build
         run: |
           $program = cargo test -p system_care --lib --no-run --message-format=json |
             ForEach-Object { $_ | ConvertFrom-Json } |
             Where-Object { $_.executable -and $_.target.name -eq "system_care" } |
             Select-Object -Last 1 -ExpandProperty executable
           "PROGRAM=$program" | Tee-Object -Append $env:GITHUB_ENV
-      - name: The small installer as SYSTEM
-        if: always()
-        timeout-minutes: 4
-        run: |
-          "TRY desktop there before: $(Test-Path C:\Windows\System32\config\systemprofile\Desktop) $(Test-Path C:\Windows\SysWOW64\config\systemprofile\Desktop)"
-          ..\..\scripts\run_test_as_system.ps1 -TestProgram $env:PROGRAM -Arguments "the_folder_of_a_real_installer --nocapture"
-      - name: Install Clip Studio Paint in another folder, relayed, as SYSTEM
-        if: always()
+          Set-Content C:\installed.ps1 'Get-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*, HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\* -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like "CLIP STUDIO*" } | ForEach-Object { "LEFT $($_.DisplayName) | $($_.InstallLocation)" }'
+      - name: Install 5.1.5
         timeout-minutes: 12
         run: |
-          curl.exe -fsS --retry 5 --retry-all-errors --retry-delay 5 -o C:\csp.exe https://vd.clipstudio.net/clipcontent/paint/app/515/CSP_515w_setup.exe
-          New-Item -ItemType Directory D:\Apps -Force | Out-Null
-          ..\..\scripts\run_test_as_system.ps1 -TestProgram $env:PROGRAM -Arguments "relay_a_command --ignored --nocapture" -Variables @{ DW_RELAY_COMMAND = "C:\csp.exe"; DW_RELAY_FOLDER = "D:\Apps" }
-          Get-ChildItem D:\Apps -Recurse -Depth 1 | Select-Object -First 10 FullName
-      - name: Uninstall it, relayed, as SYSTEM
-        if: always()
+          curl.exe -fsS --retry 5 --retry-all-errors --retry-delay 5 -o C:\csp515.exe https://vd.clipstudio.net/clipcontent/paint/app/515/CSP_515w_setup.exe
+          curl.exe -fsS --retry 5 --retry-all-errors --retry-delay 5 -o C:\csp504.exe https://vd.clipstudio.net/clipcontent/paint/app/504/CSP_504w_setup.exe
+          "exit $((Start-Process C:\csp515.exe -ArgumentList '/s' -Wait -PassThru).ExitCode)"
+          C:\installed.ps1
+      - name: Windows' own list, as SYSTEM
+        run: ..\..\scripts\run_test_as_system.ps1 -TestProgram $env:PROGRAM -Arguments "windows_own_list_is_read --nocapture"
+      - name: Uninstall Paint
         timeout-minutes: 8
         run: |
-          function Installed { Get-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*, HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\* -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like "CLIP STUDIO*" } }
-          $command = (Installed | Where-Object { $_.DisplayName -like "CLIP STUDIO PAINT*" } | Select-Object -First 1).UninstallString
-          "command: $command"
-          ..\..\scripts\run_test_as_system.ps1 -TestProgram $env:PROGRAM -Arguments "relay_a_command --ignored --nocapture" -Variables @{ DW_RELAY_COMMAND = $command }
-          "left:"
-          Installed | Format-List DisplayName
+          ..\..\scripts\run_test_as_system.ps1 -TestProgram $env:PROGRAM -Arguments "relay_a_command --ignored --nocapture" -Variables @{ DW_RELAY_UNINSTALL = "CLIP STUDIO PAINT" }
+          C:\installed.ps1
+      - name: Uninstall CLIP STUDIO
+        if: matrix.clip_studio == 'removed'
+        timeout-minutes: 8
+        run: |
+          ..\..\scripts\run_test_as_system.ps1 -TestProgram $env:PROGRAM -Arguments "relay_a_command --ignored --nocapture" -Variables @{ DW_RELAY_UNINSTALL = "CLIP STUDIO" }
+          C:\installed.ps1
+      - name: Install 5.0.4
+        if: always()
+        timeout-minutes: 10
+        run: |
+          ..\..\scripts\run_test_as_system.ps1 -TestProgram $env:PROGRAM -Arguments "relay_a_command --ignored --nocapture" -Variables @{ DW_RELAY_COMMAND = "C:\csp504.exe" }
+          C:\installed.ps1
