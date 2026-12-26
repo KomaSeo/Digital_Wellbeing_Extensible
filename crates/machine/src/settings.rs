@@ -70,6 +70,15 @@ pub fn direction(name: &str, edit: &Edit, in_force: &Value) -> Direction {
         })
 }
 
+/// `edits` of the settings file `name` in two: those that take effect at once in strict mode and
+/// those that are scheduled ([`setting_edits::split`]; an unknown file: all scheduled).
+pub fn split(name: &str, edits: Vec<Edit>, in_force: &Value) -> (Vec<Edit>, Vec<Edit>) {
+    match SETTINGS_FILES.iter().find(|file| file.name == name) {
+        Some(file) => setting_edits::split(file, edits, in_force),
+        None => (Vec::new(), edits),
+    }
+}
+
 /// "Yes" answers in a row that put a scheduled update in force, for updates scheduled by
 /// versions that did not record their own number.
 const OLD_APPROVALS_NEEDED: usize = 3;
@@ -892,13 +901,14 @@ pub fn put(
             scheduled: None,
         });
     }
-    let (stricter, looser): (Vec<Edit>, Vec<Edit>) = edits.into_iter().partition(|edit| {
-        direction(name, edit, &in_force) != Direction::Looser
-            || (name == ai_window_check::SETTINGS_FILE.name
-                && fix_now
-                    .iter()
-                    .any(|path| edit.path().starts_with(path.as_slice())))
+    let (mut stricter, looser) = split(name, edits, &in_force);
+    let (fixing, looser): (Vec<Edit>, Vec<Edit>) = looser.into_iter().partition(|edit| {
+        name == ai_window_check::SETTINGS_FILE.name
+            && fix_now
+                .iter()
+                .any(|path| edit.path().starts_with(path.as_slice()))
     });
+    stricter.extend(fixing);
     if !stricter.is_empty() {
         apply_edits(data_directory, name, &stricter)?;
     }
@@ -1002,10 +1012,7 @@ pub fn put_separately(
             scheduled: None,
         });
     }
-    let (stricter, looser): (Vec<Edit>, Vec<Edit>) = edits
-        .iter()
-        .cloned()
-        .partition(|edit| direction(name, edit, &in_force) != Direction::Looser);
+    let (stricter, looser) = split(name, edits.to_vec(), &in_force);
     if !stricter.is_empty() {
         apply_edits(data_directory, name, &stricter)?;
     }
@@ -2515,7 +2522,12 @@ mod direction_tests {
             "todo_reviews": { "add": false, "edit": true, "remove": false },
             "confirmations": { "settings_times": 3, "settings_interval_hours": 48 },
             "instructions": { "pick": "" },
-            "cheat": { "mode": "daily", "daily_minutes": 30, "weekly_minutes": 0, "times": ["21:00-22:00"] },
+            "cheat": {
+                "mode": "charge", "charges": ["0123456 05:00 30"], "carry_over": false,
+                "carry_limit_minutes": 60, "hours_limited": true, "hours": ["56 10:00-23:00"],
+                "use_limited": true, "use_minutes": 30, "rest_minutes": 30,
+                "times": ["21:00-22:00"],
+            },
         });
         // (file, field, new value, expected); `+x`/`-x` add or remove the list item `x`.
         let rows: Vec<(&str, &str, Value, Direction)> = vec![
@@ -2605,10 +2617,25 @@ mod direction_tests {
             ("planner", "instructions.pick", json!("mine"), Looser),
             // Cheat time (rc.101): less of it at once, more of it (or another way) scheduled.
             ("planner", "cheat.mode", json!("off"), Stricter),
-            ("planner", "cheat.mode", json!("weekly"), Looser),
-            ("planner", "cheat.daily_minutes", json!(20), Stricter),
-            ("planner", "cheat.daily_minutes", json!(60), Looser),
-            ("planner", "cheat.weekly_minutes", json!(120), Looser),
+            ("planner", "cheat.mode", json!("times"), Looser),
+            (
+                "planner",
+                "cheat.charges",
+                json!("-0123456 05:00 30"),
+                Stricter,
+            ),
+            ("planner", "cheat.charges", json!("+0 18:00 10"), Looser),
+            ("planner", "cheat.carry_over", json!(true), Looser),
+            ("planner", "cheat.carry_limit_minutes", json!(50), Stricter),
+            ("planner", "cheat.carry_limit_minutes", json!(90), Looser),
+            ("planner", "cheat.hours_limited", json!(false), Looser),
+            ("planner", "cheat.hours", json!("-56 10:00-23:00"), Stricter),
+            ("planner", "cheat.hours", json!("+0 10:00-11:00"), Looser),
+            ("planner", "cheat.use_limited", json!(false), Looser),
+            ("planner", "cheat.use_minutes", json!(20), Stricter),
+            ("planner", "cheat.use_minutes", json!(40), Looser),
+            ("planner", "cheat.rest_minutes", json!(60), Stricter),
+            ("planner", "cheat.rest_minutes", json!(0), Looser),
             ("planner", "cheat.times", json!("-21:00-22:00"), Stricter),
             ("planner", "cheat.times", json!("+12:00-13:00"), Looser),
         ];

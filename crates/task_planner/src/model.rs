@@ -418,22 +418,50 @@ impl TodoReviews {
 /// During cheat time the window check and the AI's blocks rest, the current task is paused,
 /// and the screen is not covered even in strict mode. Like every setting, giving more of it is a scheduled update in strict mode
 /// (`settings_file`), giving less applies at once.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+///
+/// The owner: "비상 사용의 사용 조건을 좀 더 커스터마이징을 하고 싶어. 예를 들면 비상 사용 가능
+/// 시간을 설정한다든지 아니면 하루에 여러번 충전된다든지, 몰아서 쓸 수 있다든지". Files from
+/// before that (a daily or weekly budget) are read as one charge ([`CheatConfigFile`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "CheatConfigFile")]
 pub struct CheatConfig {
     pub mode: CheatMode,
-    /// Minutes a day, in [`CheatMode::Daily`].
-    pub daily_minutes: u32,
-    /// Minutes a week, in [`CheatMode::Weekly`]; the week starts at the refill moment.
-    pub weekly_minutes: u32,
-    /// When the budget refills, "HH:MM" in local time (the owner: "긴급 사용 refill 시간을
-    /// 사용자가 정하게"): every day at it, or on [`Self::refill_weekday`] at it for a weekly
-    /// budget. Empty or malformed: midnight.
-    pub refill_time: String,
-    /// The day the weekly budget refills, 0 = Monday (the default) to 6 = Sunday.
-    pub refill_weekday: u8,
+    /// In [`CheatMode::Charge`]: `"<weekdays> HH:MM <minutes>"` in local time, the weekdays as
+    /// digits (0 = Monday), e.g. `"0123456 05:00 60"`. Two of the same moment add up.
+    pub charges: Vec<String>,
+    /// Unused minutes stay when new ones come, up to [`Self::carry_limit_minutes`]; `false`:
+    /// a charge replaces what was left.
+    pub carry_over: bool,
+    /// The most minutes that gather (never less than the largest single charge).
+    pub carry_limit_minutes: u32,
+    /// Cheat time only in [`Self::hours`]; `false`: at any time.
+    pub hours_limited: bool,
+    /// As [`StrictHours::times`].
+    pub hours: Vec<String>,
+    /// One use lasts at most [`Self::use_minutes`], and the next one may start
+    /// [`Self::rest_minutes`] after it ended; `false`: no such limits.
+    pub use_limited: bool,
+    pub use_minutes: u32,
+    pub rest_minutes: u32,
     /// "HH:MM-HH:MM" in local time, the end later the same day, in [`CheatMode::Times`].
     pub times: Vec<String>,
+}
+
+impl Default for CheatConfig {
+    fn default() -> Self {
+        Self {
+            mode: CheatMode::Off,
+            charges: Vec::new(),
+            carry_over: false,
+            carry_limit_minutes: 120,
+            hours_limited: false,
+            hours: Vec::new(),
+            use_limited: false,
+            use_minutes: 30,
+            rest_minutes: 30,
+            times: Vec::new(),
+        }
+    }
 }
 
 /// Responsibility: Name how cheat time is given.
@@ -443,12 +471,144 @@ pub enum CheatMode {
     /// No cheat time.
     #[default]
     Off,
-    /// A budget of minutes a day, started by the user ("비상 사용 시작").
-    Daily,
-    /// A budget of minutes a week, started by the user.
-    Weekly,
+    /// Minutes that come at the times in [`CheatConfig::charges`], used when the user starts
+    /// it ("비상 사용 시작").
+    Charge,
     /// Fixed times of the day, which start and end by themselves.
     Times,
+}
+
+/// Responsibility: Read [`CheatConfig`] as any version wrote it: up to rc.154 the user's
+/// cheat time was a budget a day or a week that refilled at a set time, which is one charge.
+#[derive(Deserialize)]
+#[serde(default)]
+struct CheatConfigFile {
+    mode: CheatModeInFile,
+    charges: Vec<String>,
+    carry_over: bool,
+    carry_limit_minutes: u32,
+    hours_limited: bool,
+    hours: Vec<String>,
+    use_limited: bool,
+    use_minutes: u32,
+    rest_minutes: u32,
+    times: Vec<String>,
+    daily_minutes: u32,
+    weekly_minutes: u32,
+    refill_time: String,
+    refill_weekday: u8,
+}
+
+/// Responsibility: Name every way of giving cheat time a file may hold.
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum CheatModeInFile {
+    #[default]
+    Off,
+    Charge,
+    Times,
+    Daily,
+    Weekly,
+}
+
+impl Default for CheatConfigFile {
+    fn default() -> Self {
+        let CheatConfig {
+            mode: _,
+            charges,
+            carry_over,
+            carry_limit_minutes,
+            hours_limited,
+            hours,
+            use_limited,
+            use_minutes,
+            rest_minutes,
+            times,
+        } = CheatConfig::default();
+        Self {
+            mode: CheatModeInFile::Off,
+            charges,
+            carry_over,
+            carry_limit_minutes,
+            hours_limited,
+            hours,
+            use_limited,
+            use_minutes,
+            rest_minutes,
+            times,
+            daily_minutes: 0,
+            weekly_minutes: 0,
+            refill_time: String::new(),
+            refill_weekday: 0,
+        }
+    }
+}
+
+impl From<CheatConfigFile> for CheatConfig {
+    fn from(file: CheatConfigFile) -> Self {
+        let refill_time = NaiveTime::parse_from_str(file.refill_time.trim(), "%H:%M")
+            .unwrap_or(NaiveTime::MIN)
+            .format("%H:%M");
+        let (mode, budget) = match file.mode {
+            CheatModeInFile::Off => (CheatMode::Off, None),
+            CheatModeInFile::Charge => (CheatMode::Charge, None),
+            CheatModeInFile::Times => (CheatMode::Times, None),
+            CheatModeInFile::Daily => (
+                CheatMode::Charge,
+                (file.daily_minutes > 0)
+                    .then(|| format!("0123456 {refill_time} {}", file.daily_minutes)),
+            ),
+            CheatModeInFile::Weekly => (
+                CheatMode::Charge,
+                (file.weekly_minutes > 0).then(|| {
+                    format!(
+                        "{} {refill_time} {}",
+                        file.refill_weekday % 7,
+                        file.weekly_minutes
+                    )
+                }),
+            ),
+        };
+        let mut charges = file.charges;
+        charges.extend(budget);
+        Self {
+            mode,
+            charges,
+            carry_over: file.carry_over,
+            carry_limit_minutes: file.carry_limit_minutes,
+            hours_limited: file.hours_limited,
+            hours: file.hours,
+            use_limited: file.use_limited,
+            use_minutes: file.use_minutes,
+            rest_minutes: file.rest_minutes,
+            times: file.times,
+        }
+    }
+}
+
+/// Responsibility: Hold the cheat minutes left at one moment and the charge rules that counted
+/// from then on (planner_state.json).
+///
+/// What is left now is worked out from it, the charges since and the cheat times since
+/// (`planner::cheat_wallet`), so the file changes only when the rules do, and two PCs that
+/// share it come to the same number. The rules are kept with it so that new ones count from
+/// the moment they apply, not backwards.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CheatWallet {
+    pub since: DateTime<Utc>,
+    pub seconds: i64,
+    pub rules: ChargeRules,
+}
+
+/// Responsibility: Hold how cheat minutes come and gather.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChargeRules {
+    /// As [`CheatConfig::charges`].
+    pub charges: Vec<String>,
+    pub carry_over: bool,
+    pub carry_limit_minutes: u32,
 }
 
 /// Responsibility: Hold the cheat time running now (planner_state.json).
@@ -465,7 +625,7 @@ pub struct CheatSession {
     pub by_times: bool,
 }
 
-/// Responsibility: Hold one cheat time that ended (for the budgets and the timetable).
+/// Responsibility: Hold one cheat time that ended (for the count of cheat minutes and the timetable).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CheatSpan {
     pub start: DateTime<Utc>,
@@ -478,13 +638,21 @@ pub struct CheatSpan {
 pub struct CheatView {
     pub mode: CheatMode,
     pub running: Option<CheatSession>,
-    /// What is left of the day's or the week's budget (`None` without a budget).
+    /// The minutes left (`None` unless they come by charges).
     pub minutes_left: Option<i64>,
-    /// The day's or the week's budget.
-    pub budget_minutes: u32,
-    /// When the budget refills next (`None` without a budget).
-    #[serde(default)]
-    pub refills_at: Option<DateTime<Utc>>,
+    /// When the next charge comes and its minutes.
+    pub next_charge: Option<(DateTime<Utc>, u32)>,
+    /// The most minutes that gather (`None`: they do not).
+    pub carry_limit_minutes: Option<u32>,
+    /// With hours set ([`CheatConfig::hours`]): inside them now, and when that changes
+    /// (`None`: not within a week).
+    pub inside_hours: Option<bool>,
+    pub hours_change_at: Option<DateTime<Utc>>,
+    /// The longest one use, and the rest after it, when limited.
+    pub use_minutes: Option<u32>,
+    pub rest_minutes: Option<u32>,
+    /// Resting after the last use until then.
+    pub rest_until: Option<DateTime<Utc>>,
     /// [`CheatConfig::times`].
     pub times: Vec<String>,
 }
@@ -1236,6 +1404,9 @@ pub struct PlannerState {
     /// Cheat times that ended, oldest first (the last few weeks).
     #[serde(default)]
     pub cheat_log: VecDeque<CheatSpan>,
+    /// The cheat minutes the user has ([`CheatWallet`]); `None`: none came yet.
+    #[serde(default)]
+    pub cheat_wallet: Option<CheatWallet>,
     /// The user ended a cheat time of the day early: the times of day do not start it again
     /// before this.
     #[serde(default)]

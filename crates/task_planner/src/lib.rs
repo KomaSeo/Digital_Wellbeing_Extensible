@@ -24,6 +24,7 @@ mod planner;
 pub mod reflection;
 mod settings_file;
 pub mod time;
+mod week_hours;
 
 pub use advisor::{
     change_summary, claude_advisor_provider, claude_advisor_provider_labeled, Advisor,
@@ -37,15 +38,16 @@ pub use focus_link::{FocusLink, WatchedTask};
 pub use json_store::JsonStore;
 pub use model::{
     occurrence_day, series_id, weekdays_korean, Appointment, AppointmentInput, Assignment,
-    AssignmentSource, AssignmentSpan, ChangeKind, ChangeRecord, CheatConfig, CheatMode,
-    CheatSession, CheatSpan, CheatView, Confirmations, DoneRecord, EstimateMiss, ExtensionOffer,
-    GraphPlace, IdleSpan, ListedAppointment, MissCause, OffStrictHours, PlannerConfig,
-    PlannerInstructions, PlannerState, PlannerStatus, ProposalInput, ProposalRecord, SplitPart,
-    StrictHours, StrictHoursView, TaskNotes, TaskStep, TimetableEntry, TimetableKind, TodoChange,
-    TodoChangeRecord, TodoItem, TodoListWrite, TodoReviewKind, TodoReviews, UsageRule, WaitingItem,
-    WhenTimeIsUp, APPOINTMENT_GRACE_MINUTES,
+    AssignmentSource, AssignmentSpan, ChangeKind, ChangeRecord, ChargeRules, CheatConfig,
+    CheatMode, CheatSession, CheatSpan, CheatView, CheatWallet, Confirmations, DoneRecord,
+    EstimateMiss, ExtensionOffer, GraphPlace, IdleSpan, ListedAppointment, MissCause,
+    OffStrictHours, PlannerConfig, PlannerInstructions, PlannerState, PlannerStatus, ProposalInput,
+    ProposalRecord, SplitPart, StrictHours, StrictHoursView, TaskNotes, TaskStep, TimetableEntry,
+    TimetableKind, TodoChange, TodoChangeRecord, TodoItem, TodoListWrite, TodoReviewKind,
+    TodoReviews, UsageRule, WaitingItem, WhenTimeIsUp, APPOINTMENT_GRACE_MINUTES,
 };
 pub use phone_list::phone_list;
+pub use planner::cheat_wallet::{parse_charge, week_outlook, ChargeTable, DayOutlook};
 pub use planner::simulation::{
     LogEntry, LogKind, RuleSet, SandboxView, Simulation, SimulationAction, SimulationEvent,
     SimulationSetup, SimulationView, Variability, MAX_AUTO_DAYS, MAX_AUTO_STEPS,
@@ -59,3 +61,4 @@ mod outline_tests;
 mod tests;
 
 pub use settings_file::{list_write_edits, SETTINGS_FILE};
+pub use week_hours::{WeekHours, MINUTES_PER_DAY};

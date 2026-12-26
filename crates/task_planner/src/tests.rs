@@ -3461,8 +3461,8 @@ fn a_daily_cheat_pauses_the_task_rests_the_check_and_ends_with_its_budget() {
     give_cheat(
         &fixture,
         crate::CheatConfig {
-            mode: crate::CheatMode::Daily,
-            daily_minutes: 30,
+            mode: crate::CheatMode::Charge,
+            charges: vec!["0123456 05:00 30".into()],
             ..Default::default()
         },
     );
@@ -3483,7 +3483,7 @@ fn a_daily_cheat_pauses_the_task_rests_the_check_and_ends_with_its_budget() {
     let state = fixture.planner.state_store_for_tests().get();
     let config = fixture.planner.config_store().get().cheat;
     assert_eq!(
-        crate::planner::cheat::minutes_left(&config, &state, minutes(15)),
+        crate::planner::cheat_wallet::minutes_left(&config, &state, minutes(15)),
         Some(20)
     );
 
@@ -3512,8 +3512,8 @@ fn cheat_time_without_a_task_ends_when_the_user_asks_for_work() {
     give_cheat(
         &fixture,
         crate::CheatConfig {
-            mode: crate::CheatMode::Weekly,
-            weekly_minutes: 60,
+            mode: crate::CheatMode::Charge,
+            charges: vec!["0123456 00:00 60".into()],
             ..Default::default()
         },
     );
@@ -3521,7 +3521,7 @@ fn cheat_time_without_a_task_ends_when_the_user_asks_for_work() {
     let session = fixture.planner.start_cheat(noon).unwrap();
     assert!(!session.paused_task);
     assert!(fixture.focus.resting());
-    // Asking for a task ends it after ten minutes; fifty are left this week.
+    // Asking for a task ends it after ten minutes; fifty are left.
     let assignment = fixture
         .planner
         .assign(noon + chrono::Duration::minutes(10))
@@ -3532,7 +3532,11 @@ fn cheat_time_without_a_task_ends_when_the_user_asks_for_work() {
     let state = fixture.planner.state_store_for_tests().get();
     let config = fixture.planner.config_store().get().cheat;
     assert_eq!(
-        crate::planner::cheat::minutes_left(&config, &state, noon + chrono::Duration::minutes(20)),
+        crate::planner::cheat_wallet::minutes_left(
+            &config,
+            &state,
+            noon + chrono::Duration::minutes(20)
+        ),
         Some(50)
     );
 }
@@ -3589,8 +3593,8 @@ fn cheat_time_needs_a_way_of_giving_it_and_shows_in_the_timetable() {
     give_cheat(
         &fixture,
         crate::CheatConfig {
-            mode: crate::CheatMode::Daily,
-            daily_minutes: 20,
+            mode: crate::CheatMode::Charge,
+            charges: vec!["0123456 05:00 20".into()],
             ..Default::default()
         },
     );
@@ -3613,55 +3617,92 @@ fn cheat_time_needs_a_way_of_giving_it_and_shows_in_the_timetable() {
     );
 }
 
+/// The settings edits that turn `before` into `after`, as strict mode would take them: the
+/// cheat settings after the ones applied at once, and after the scheduled ones too.
+fn cheat_in_strict_mode(
+    before: &crate::CheatConfig,
+    after: &crate::CheatConfig,
+) -> (crate::CheatConfig, crate::CheatConfig) {
+    use serde_json::json;
+    let file = &crate::settings_file::SETTINGS_FILE;
+    let mut in_force = json!({ "cheat": before });
+    let edits = setting_edits::diff(&in_force, &json!({ "cheat": after }));
+    let (at_once, scheduled) = setting_edits::split(file, edits, &in_force);
+    setting_edits::apply(&mut in_force, &at_once);
+    let now = serde_json::from_value(in_force["cheat"].clone()).unwrap();
+    setting_edits::apply(&mut in_force, &scheduled);
+    let later = serde_json::from_value(in_force["cheat"].clone()).unwrap();
+    (now, later)
+}
+
 #[test]
 fn giving_less_cheat_time_is_stricter_and_more_is_scheduled() {
-    use serde_json::json;
-    use setting_edits::{direction, Direction, Edit};
-    let in_force = json!({ "cheat": { "mode": "daily", "daily_minutes": 30, "weekly_minutes": 0, "times": ["21:00-22:00"] } });
-    let set = |path: &[&str], value: serde_json::Value| Edit::Set {
-        path: path.iter().map(|part| part.to_string()).collect(),
-        value,
+    let list = |entries: &[&str]| -> Vec<String> {
+        entries.iter().map(|entry| entry.to_string()).collect()
     };
-    let of = |edit: Edit| direction(&crate::settings_file::SETTINGS_FILE, &edit, &in_force);
+    let before = crate::CheatConfig {
+        mode: crate::CheatMode::Charge,
+        charges: list(&["0123456 05:00 60", "56 12:00 30"]),
+        hours_limited: true,
+        hours: list(&["56 10:00-23:00"]),
+        ..Default::default()
+    };
+    // Fewer minutes at one moment and more at another: the fewer at once, the more later, and
+    // never a time without the charge.
+    let wanted = crate::CheatConfig {
+        charges: list(&["0123456 05:00 40", "56 12:00 50"]),
+        ..before.clone()
+    };
+    let (now, later) = cheat_in_strict_mode(&before, &wanted);
+    let table = |charges: &[String]| crate::ChargeTable::of(charges);
     assert_eq!(
-        of(set(&["cheat", "mode"], json!("off"))),
-        Direction::Stricter
+        table(&now.charges),
+        table(&list(&["0123456 05:00 40", "56 12:00 30"]))
     );
-    assert_eq!(
-        of(set(&["cheat", "mode"], json!("times"))),
-        Direction::Looser
-    );
-    assert_eq!(
-        of(set(&["cheat", "daily_minutes"], json!(20))),
-        Direction::Stricter
-    );
-    assert_eq!(
-        of(set(&["cheat", "daily_minutes"], json!(45))),
-        Direction::Looser
-    );
-    // Moving the refill, either way, could bring a new budget sooner.
-    assert_eq!(
-        of(set(&["cheat", "refill_time"], json!("05:00"))),
-        Direction::Looser
-    );
-    assert_eq!(
-        of(set(&["cheat", "refill_weekday"], json!(3))),
-        Direction::Looser
-    );
-    assert_eq!(
-        of(Edit::RemoveItems {
-            path: vec!["cheat".into(), "times".into()],
-            items: vec![json!("21:00-22:00")],
-        }),
-        Direction::Stricter
-    );
-    assert_eq!(
-        of(Edit::AddItems {
-            path: vec!["cheat".into(), "times".into()],
-            items: vec![json!("12:00-13:00")],
-        }),
-        Direction::Looser
-    );
+    assert_eq!(table(&later.charges), table(&wanted.charges));
+    // Another weekday for the same charge: the old weekdays go on meanwhile.
+    let wanted = crate::CheatConfig {
+        charges: list(&["0123456 05:00 60", "456 12:00 30"]),
+        ..before.clone()
+    };
+    let (now, later) = cheat_in_strict_mode(&before, &wanted);
+    assert_eq!(now.charges, before.charges);
+    assert_eq!(later.charges.len(), 2);
+    assert_eq!(table(&later.charges), table(&wanted.charges));
+    // Hours moved an hour later: the hour that goes is gone at once, the new one waits.
+    let wanted = crate::CheatConfig {
+        hours: list(&["56 11:00-00:00"]),
+        ..before.clone()
+    };
+    let (now, later) = cheat_in_strict_mode(&before, &wanted);
+    assert_eq!(now.hours, list(&["56 11:00-23:00"]));
+    assert_eq!(later, wanted);
+    // Setting hours where there were none is stricter as a whole.
+    let free = crate::CheatConfig {
+        hours_limited: false,
+        hours: Vec::new(),
+        ..before.clone()
+    };
+    assert_eq!(cheat_in_strict_mode(&free, &before).0, before);
+    // So is limiting one use; gathering minutes, or any time again, waits.
+    let limited = crate::CheatConfig {
+        use_limited: true,
+        use_minutes: 45,
+        rest_minutes: 10,
+        ..before.clone()
+    };
+    assert_eq!(cheat_in_strict_mode(&before, &limited).0, limited);
+    assert_eq!(cheat_in_strict_mode(&limited, &before).0.use_minutes, 30);
+    assert!(cheat_in_strict_mode(&limited, &before).0.use_limited);
+    let gathering = crate::CheatConfig {
+        carry_over: true,
+        carry_limit_minutes: 300,
+        ..before.clone()
+    };
+    assert_eq!(cheat_in_strict_mode(&before, &gathering).0, before);
+    assert!(!cheat_in_strict_mode(&gathering, &before).0.carry_over);
+    assert_eq!(cheat_in_strict_mode(&free, &before).1, before);
+    assert!(cheat_in_strict_mode(&before, &free).0.hours_limited);
 }
 
 #[test]
@@ -4445,8 +4486,8 @@ fn outside_the_strict_hours_the_check_rests_and_the_task_waits_for_them() {
                 times: vec!["0123456 11:00-12:10".into()],
             };
             config.cheat = crate::CheatConfig {
-                mode: crate::CheatMode::Daily,
-                daily_minutes: 30,
+                mode: crate::CheatMode::Charge,
+                charges: vec!["0123456 05:00 30".into()],
                 ..Default::default()
             };
         })
@@ -4779,65 +4820,191 @@ fn a_sentence_goes_on_its_own_line_and_the_instruction_in_force_is_extended() {
     assert!(instruction_in_force(&instructions, "week_plan").is_none());
 }
 
-#[test]
-fn the_cheat_budget_refills_at_the_chosen_time() {
-    // The owner: "긴급 사용 refill 시간을 사용자가 정하게 만들 수 있나".
-    use crate::planner::cheat::{budget_period, minutes_left};
-    let daily = crate::CheatConfig {
-        mode: crate::CheatMode::Daily,
-        daily_minutes: 30,
-        refill_time: "05:00".into(),
-        ..Default::default()
-    };
-    // Before 05:00 the day's budget is still yesterday's.
-    assert_eq!(
-        budget_period(&daily, local_at(2026, 12, 25, 4, 59)),
-        Some((local_at(2026, 12, 24, 5, 0), local_at(2026, 12, 25, 5, 0)))
-    );
-    assert_eq!(
-        budget_period(&daily, local_at(2026, 12, 25, 5, 0)),
-        Some((local_at(2026, 12, 25, 5, 0), local_at(2026, 12, 26, 5, 0)))
-    );
-    // Cheat time used at 02:00 counts against the budget until 05:00, not after.
+/// A planner state whose user cheated in these stretches.
+fn cheated(stretches: &[(chrono::DateTime<Utc>, chrono::DateTime<Utc>)]) -> crate::PlannerState {
     let mut state = crate::PlannerState::default();
-    state.cheat_log.push_back(crate::CheatSpan {
-        start: local_at(2026, 12, 25, 2, 0),
-        end: local_at(2026, 12, 25, 2, 20),
-    });
-    assert_eq!(
-        minutes_left(&daily, &state, local_at(2026, 12, 25, 4, 0)),
-        Some(10)
-    );
-    assert_eq!(
-        minutes_left(&daily, &state, local_at(2026, 12, 25, 6, 0)),
-        Some(30)
-    );
-    // A weekly budget from Thursday 18:00 (2026-12-24 is a Thursday).
-    let weekly = crate::CheatConfig {
-        mode: crate::CheatMode::Weekly,
-        weekly_minutes: 120,
-        refill_time: "18:00".into(),
-        refill_weekday: 3,
+    for (start, end) in stretches {
+        state.cheat_log.push_back(crate::CheatSpan {
+            start: *start,
+            end: *end,
+        });
+    }
+    state
+}
+
+fn charging(charges: &[&str]) -> crate::CheatConfig {
+    crate::CheatConfig {
+        mode: crate::CheatMode::Charge,
+        charges: charges.iter().map(|charge| charge.to_string()).collect(),
         ..Default::default()
+    }
+}
+
+#[test]
+fn cheat_budgets_of_older_versions_are_read_as_charges() {
+    use serde_json::json;
+    let read =
+        |file: serde_json::Value| -> crate::CheatConfig { serde_json::from_value(file).unwrap() };
+    let daily = read(json!({
+        "mode": "daily", "daily_minutes": 30, "weekly_minutes": 90, "refill_time": "05:00",
+        "refill_weekday": 0, "times": ["21:00-22:00"],
+    }));
+    assert_eq!(daily.mode, crate::CheatMode::Charge);
+    assert_eq!(daily.charges, ["0123456 05:00 30"]);
+    assert_eq!(daily.times, ["21:00-22:00"]);
+    assert!(!daily.carry_over && !daily.hours_limited && !daily.use_limited);
+    // Untouched refill settings: midnight, Monday.
+    let weekly = read(json!({ "mode": "weekly", "weekly_minutes": 120 }));
+    assert_eq!(weekly.charges, ["0 00:00 120"]);
+    let off = read(json!({ "mode": "off", "daily_minutes": 30 }));
+    assert_eq!(off, crate::CheatConfig::default());
+    // Written back and read again it stays the same.
+    assert_eq!(read(serde_json::to_value(&daily).unwrap()), daily);
+}
+
+#[test]
+fn a_charge_replaces_what_was_left_when_nothing_gathers() {
+    use crate::planner::cheat_wallet::minutes_left;
+    // The owner: "긴급 사용 refill 시간을 사용자가 정하게 만들 수 있나".
+    let daily = charging(&["0123456 05:00 30"]);
+    // Cheat time used at 02:00 counts against the day's minutes until 05:00, not after.
+    let state = cheated(&[(local_at(2026, 12, 25, 2, 0), local_at(2026, 12, 25, 2, 20))]);
+    let left = |config: &crate::CheatConfig, day, hour| {
+        minutes_left(config, &state, local_at(2026, 12, day, hour, 0))
+    };
+    assert_eq!(left(&daily, 25, 4), Some(10));
+    assert_eq!(left(&daily, 25, 6), Some(30));
+    // Several times a day (the owner: "하루에 여러번 충전된다든지").
+    let often = charging(&["0123456 00:00 25", "0123456 12:00 15", "0123456 18:00 10"]);
+    assert_eq!(left(&often, 25, 11), Some(5));
+    assert_eq!(left(&often, 25, 12), Some(15));
+    assert_eq!(left(&often, 25, 19), Some(10));
+    // Once a week, Thursday 18:00 (2026-12-24 is a Thursday).
+    let weekly = charging(&["3 18:00 120"]);
+    assert_eq!(left(&weekly, 25, 9), Some(100));
+    assert_eq!(left(&weekly, 31, 19), Some(120));
+}
+
+#[test]
+fn unused_cheat_minutes_gather_up_to_the_limit_from_when_the_rule_applies() {
+    use crate::planner::cheat_wallet::{current_wallet, minutes_left};
+    // The owner: "몰아서 쓸 수 있다든지".
+    let plain = charging(&["0123456 05:00 20"]);
+    let gathering = crate::CheatConfig {
+        carry_over: true,
+        carry_limit_minutes: 50,
+        ..plain.clone()
+    };
+    let mut state = cheated(&[(
+        local_at(2026, 12, 22, 12, 0),
+        local_at(2026, 12, 22, 12, 15),
+    )]);
+    let monday = local_at(2026, 12, 21, 12, 0);
+    state.cheat_wallet = current_wallet(&plain, &state, monday);
+    assert_eq!(state.cheat_wallet.as_ref().unwrap().seconds, 20 * 60);
+    // The rule changes on Monday at 13:00: the weeks before do not count, Monday's 20 do.
+    let changed = local_at(2026, 12, 21, 13, 0);
+    state.cheat_wallet = current_wallet(&gathering, &state, changed);
+    let left =
+        |day, hour| minutes_left(&gathering, &state, local_at(2026, 12, day, hour, 0)).unwrap();
+    assert_eq!(left(21, 14), 20);
+    assert_eq!(left(22, 6), 40);
+    // Fifteen used on Tuesday.
+    assert_eq!(left(22, 13), 25);
+    assert_eq!(left(23, 6), 45);
+    // No more than fifty gather.
+    assert_eq!(left(24, 6), 50);
+    assert_eq!(left(27, 6), 50);
+    // A count made anew after two weeks comes to the same.
+    let later = local_at(2027, 1, 6, 12, 0);
+    let recounted = current_wallet(&gathering, &state, later).unwrap();
+    assert_eq!(recounted.since, later);
+    assert_eq!(recounted.seconds, 50 * 60);
+    // Turned off and on again: nothing comes meanwhile and nothing is lost.
+    let friday = local_at(2026, 12, 23, 12, 0);
+    let mut paused = state.clone();
+    paused.cheat_wallet = current_wallet(&crate::CheatConfig::default(), &paused, friday);
+    let sunday = local_at(2026, 12, 27, 12, 0);
+    assert_eq!(minutes_left(&gathering, &paused, sunday), Some(45));
+    // Gathering no more: what is over one charge goes.
+    assert_eq!(minutes_left(&plain, &state, friday), Some(20));
+    // A gathering limit under one charge does not cut the charge.
+    let small = crate::CheatConfig {
+        carry_limit_minutes: 5,
+        ..gathering.clone()
     };
     assert_eq!(
-        budget_period(&weekly, local_at(2026, 12, 24, 17, 0)),
-        Some((local_at(2026, 12, 17, 18, 0), local_at(2026, 12, 24, 18, 0)))
+        minutes_left(&small, &crate::PlannerState::default(), friday),
+        Some(20)
     );
+}
+
+#[test]
+fn cheat_time_keeps_to_its_hours_and_to_the_longest_use() {
+    // The owner: "비상 사용 가능 시간을 설정한다든지".
+    let fixture = harness(true, &["a"]);
+    let noon = local_noon();
+    let minutes = |count: i64| noon + chrono::Duration::minutes(count);
+    let rules = crate::CheatConfig {
+        hours_limited: true,
+        hours: vec!["0123456 12:10-13:00".into()],
+        use_limited: true,
+        use_minutes: 30,
+        rest_minutes: 15,
+        ..charging(&["0123456 05:00 120"])
+    };
+    give_cheat(&fixture, rules);
+    assert!(matches!(
+        fixture.planner.start_cheat(noon),
+        Err(PlannerError::CheatOffHours(_))
+    ));
+    // At most half an hour.
+    let session = fixture.planner.start_cheat(minutes(10)).unwrap();
+    assert_eq!(session.until, minutes(40));
+    // Ended early, the rest comes all the same.
+    fixture.planner.end_cheat(minutes(20)).unwrap();
+    assert!(matches!(
+        fixture.planner.start_cheat(minutes(34)),
+        Err(PlannerError::CheatResting(_))
+    ));
+    // The end of the hours ends it; what was not used is still there.
+    let session = fixture.planner.start_cheat(minutes(35)).unwrap();
+    assert_eq!(session.until, minutes(60));
+    fixture.planner.resume(minutes(61)).unwrap();
+    assert!(!fixture.planner.cheating());
+    let state = fixture.planner.state_store_for_tests().get();
+    let config = fixture.planner.config_store().get().cheat;
     assert_eq!(
-        budget_period(&weekly, local_at(2026, 12, 27, 9, 0)),
-        Some((local_at(2026, 12, 24, 18, 0), local_at(2026, 12, 31, 18, 0)))
+        crate::planner::cheat_wallet::minutes_left(&config, &state, minutes(61)),
+        Some(120 - 10 - 25)
     );
-    // Untouched settings keep the old periods: midnight, Monday.
-    let old_weekly = crate::CheatConfig {
-        mode: crate::CheatMode::Weekly,
-        weekly_minutes: 120,
-        ..Default::default()
+}
+
+#[test]
+fn the_outlook_says_what_each_weekday_gives() {
+    let outlook = |config: &crate::CheatConfig| -> (Vec<u32>, Vec<u32>) {
+        crate::week_outlook(config)
+            .iter()
+            .map(|day| (day.charged_minutes, day.longest_minutes))
+            .unzip()
+    };
+    let weekend = crate::CheatConfig {
+        carry_over: true,
+        carry_limit_minutes: 140,
+        hours_limited: true,
+        hours: vec!["56 10:00-23:00".into()],
+        ..charging(&["0123456 05:00 20"])
     };
     assert_eq!(
-        budget_period(&old_weekly, local_at(2026, 12, 27, 9, 0)),
-        Some((local_at(2026, 12, 21, 0, 0), local_at(2026, 12, 28, 0, 0)))
+        outlook(&weekend),
+        (vec![20; 7], vec![0, 0, 0, 0, 0, 120, 140])
     );
+    let evening = crate::CheatConfig {
+        hours_limited: true,
+        hours: vec!["0123456 22:30-23:15".into()],
+        ..charging(&["0123456 05:00 60"])
+    };
+    assert_eq!(outlook(&evening), (vec![60; 7], vec![45; 7]));
 }
 
 #[test]

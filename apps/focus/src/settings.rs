@@ -20,7 +20,7 @@ use ai_client::usage::{Totals, UsageLog};
 use ai_window_check::{AiFocusConfig, SavedBlocks};
 use chrono::{DateTime, Datelike, Local, Utc};
 use machine::lockdown::Lockdown;
-use machine::setting_edits::{self, Direction, Edit};
+use machine::setting_edits::{self, Edit};
 use machine::settings::{
     AnswerOutcome, PutOutcome, Reservation, ReservationOrigin, SettingsSnapshot, EDITABLE,
 };
@@ -42,6 +42,7 @@ use task_planner::{
     TODO_EDIT_PROMPT, TODO_REMOVE_PROMPT,
 };
 
+mod cheat;
 mod devices;
 mod programs;
 mod strict_hours;
@@ -347,23 +348,28 @@ fn strict_span_text(text: &str) -> String {
     let Some((days, start, end)) = task_planner::parse_strict_span(text) else {
         return text.to_string();
     };
-    const NAMES: [&str; 7] = ["월", "화", "수", "목", "금", "토", "일"];
-    let days_text = match days.as_slice() {
-        [0, 1, 2, 3, 4, 5, 6] => "매일".to_string(),
-        [0, 1, 2, 3, 4] => "평일".to_string(),
-        [5, 6] => "주말".to_string(),
-        _ => days
-            .iter()
-            .map(|day| NAMES[usize::from(*day)])
-            .collect::<Vec<_>>()
-            .join("·"),
-    };
+    let days_text = weekdays_text(&days);
     let next_day = if end <= start { "다음 날 " } else { "" };
     format!(
         "{days_text} {}~{next_day}{}",
         start.format("%H:%M"),
         end.format("%H:%M")
     )
+}
+
+/// "매일", "평일", "주말" or "월·수" for weekdays in order (0 = Monday).
+fn weekdays_text(weekdays: &[u8]) -> String {
+    const NAMES: [&str; 7] = ["월", "화", "수", "목", "금", "토", "일"];
+    match weekdays {
+        [0, 1, 2, 3, 4, 5, 6] => "매일".to_string(),
+        [0, 1, 2, 3, 4] => "평일".to_string(),
+        [5, 6] => "주말".to_string(),
+        _ => weekdays
+            .iter()
+            .map(|day| NAMES[usize::from(*day)])
+            .collect::<Vec<_>>()
+            .join("·"),
+    }
 }
 
 /// The user's edits not yet applied, by file name: what the drafts file keeps.
@@ -426,7 +432,8 @@ pub struct SettingsTab {
     /// Text typed into the "add" fields of the lists, by list.
     adding: HashMap<&'static str, String>,
     /// The strict hours' week grid and its window.
-    strict_hours_editor: strict_hours::StrictHoursEditor,
+    strict_hours_editor: strict_hours::WeekHoursEditor,
+    cheat_editor: cheat::CheatEditor,
     /// Settings whose edits take effect at once during a lockdown (the API key).
     fix_now: Vec<Vec<String>>,
     /// The last `system_care_status` answer, and when it was fetched.
@@ -539,6 +546,7 @@ impl SettingsTab {
             key_check: Arc::new(Mutex::new(String::new())),
             adding: HashMap::new(),
             strict_hours_editor: Default::default(),
+            cheat_editor: Default::default(),
             fix_now: Vec::new(),
             care: None,
             care_fetched_at: None,
@@ -1579,8 +1587,8 @@ impl SettingsTab {
     fn rules_ui(&mut self, ui: &mut egui::Ui, snapshot: &SettingsSnapshot, protected: bool) {
         crate::style::section(ui, "생활 규칙");
         ui.label(
-            "AI의 모든 결정(지금 할 일 고르기, 변경 요청 심사, 완료 보고 심사, 할 일 변경 심사, 약속 심사)이 따르는 \
-             규칙입니다. 할 일 목록을 바꾸는 심사에서는 시간에 관한 규칙(잠자는 시간 등)을 거절의 이유로 쓰지 \
+            "AI의 모든 결정(지금 할 일 고르기, 변경 요청 심사, 완료 보고 심사, 할 일 변경 심사)이 따르는 규칙입니다. \
+             약속 심사는 이 규칙을 보지 않고 아래의 약속 규칙만 따릅니다. 할 일 목록을 바꾸는 심사에서는 시간에 관한 규칙(잠자는 시간 등)을 거절의 이유로 쓰지 \
              않습니다. 할 일을 적는 것은 그 일을 지금 하는 것이 아니기 때문입니다.",
         );
         if let Some(drafts) = &mut self.drafts {
@@ -1598,7 +1606,8 @@ impl SettingsTab {
         crate::style::section(ui, "약속 규칙");
         ui.label(
             "약속은 정해진 시간에 하던 일을 밀어내고, 그동안 다른 일을 받지 않습니다. 그래서 일을 피하는 데 \
-             쓰일 수 있습니다. 사용자가 약속을 추가하면 AI가 이 규칙과 생활 규칙에 따라 받을지 정합니다.",
+             쓰일 수 있습니다. 사용자가 약속을 추가하면 AI가 이 규칙에 따라 받을지 정합니다. 약속은 다른 사람과 \
+             맞추는 것이므로 생활 규칙은 보지 않습니다. 약속에도 지킬 것이 있으면 여기에 적으세요.",
         );
         if let Some(drafts) = &mut self.drafts {
             ui.add(
@@ -1975,7 +1984,18 @@ impl SettingsTab {
                      시각을 적어서 고치거나, 같은 시간을 다른 요일에도 넣거나, 지울 수 있습니다. 시각은 \
                      15분 단위로 맞춰집니다.",
                 );
-                self.strict_hours_editor.ui(ui, hours);
+                self.strict_hours_editor.ui(
+                    ui,
+                    &mut hours.times,
+                    &strict_hours::HoursWords {
+                        id: "strict_hours_grid",
+                        block: "엄격",
+                        window_title: "엄격 시간대 고치기",
+                        window_note:
+                            "고른 요일마다 이 시간이 엄격 시간대가 됩니다. 시각은 24시간제로 \
+                                      적습니다(자정은 24:00).",
+                    },
+                );
                 if hours.times.is_empty() {
                     ui.colored_label(
                         RED,
@@ -1992,216 +2012,6 @@ impl SettingsTab {
             }
         }
         self.block_bar(ui, &STRICT_HOURS, snapshot, protected);
-    }
-
-    /// Cheat time (the owner: "엄격모드에서 치팅시간을 설정할 수 있도록 해줄래?"): how it is
-    /// given, a daily or weekly budget the user starts with a button, or times of the day that
-    /// start by themselves. More of it is scheduled in strict mode; less applies at once.
-    fn cheat_ui(
-        &mut self,
-        ui: &mut egui::Ui,
-        snapshot: &SettingsSnapshot,
-        protected: bool,
-        cheat_now: Option<CheatNow>,
-    ) {
-        crate::style::section(ui, "비상 사용");
-        ui.label(
-            "비상 사용은 AI의 창 검사와 AI가 건 차단이 쉬는 시간입니다. 그동안 하던 일은 일시 정지했다가 \
-             비상 사용이 끝나면 다시 시작하고, 엄격 모드에서도 화면을 덮지 않습니다. AI에게 묻지 않고, 여기서 정한 시간이 한도입니다.",
-        );
-        if let Some(cheat_now) = cheat_now {
-            self.cheat_now_ui(ui, &cheat_now);
-        }
-        if let Some(drafts) = &mut self.drafts {
-            let cheat = &mut drafts.planner.cheat;
-            ui.horizontal_wrapped(|ui| {
-                ui.radio_value(&mut cheat.mode, CheatMode::Off, "끄기");
-                ui.radio_value(&mut cheat.mode, CheatMode::Daily, "하루 예산");
-                ui.radio_value(&mut cheat.mode, CheatMode::Weekly, "주 예산");
-                ui.radio_value(&mut cheat.mode, CheatMode::Times, "정해진 시간대");
-            });
-            match cheat.mode {
-                CheatMode::Off => {
-                    ui.small("비상 사용이 없습니다.");
-                }
-                CheatMode::Daily => {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label("하루에");
-                        ui.add(
-                            egui::DragValue::new(&mut cheat.daily_minutes)
-                                .range(0..=720)
-                                .suffix("분"),
-                        );
-                        ui.small(
-                            "이 영역의 \"비상 사용 시작\"으로 시작하고, 나누어 쓸 수 있습니다.",
-                        );
-                    });
-                    refill_ui(ui, cheat, false);
-                }
-                CheatMode::Weekly => {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label("한 주에");
-                        ui.add(
-                            egui::DragValue::new(&mut cheat.weekly_minutes)
-                                .range(0..=5040)
-                                .suffix("분"),
-                        );
-                        ui.small(
-                            "이 영역의 \"비상 사용 시작\"으로 시작하고, 나누어 쓸 수 있습니다.",
-                        );
-                    });
-                    refill_ui(ui, cheat, true);
-                }
-                CheatMode::Times => {
-                    ui.small(
-                        "날마다 이 시간대에 비상 사용이 저절로 시작하고 끝납니다. 약속 중에는 시작하지 \
-                         않습니다. 일찍 끝내면 그 시간대에는 다시 시작하지 않습니다.",
-                    );
-                    let mut remove = None;
-                    ui.horizontal_wrapped(|ui| {
-                        for (index, time) in cheat.times.iter().enumerate() {
-                            if ui.small_button(format!("{time}  x")).clicked() {
-                                remove = Some(index);
-                            }
-                        }
-                        if cheat.times.is_empty() {
-                            ui.small("(없음)");
-                        }
-                    });
-                    if let Some(index) = remove {
-                        cheat.times.remove(index);
-                    }
-                    let text = self.adding.entry("cheat_times").or_default();
-                    let parsed = task_planner::parse_time_of_day(text);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(text)
-                                .hint_text("예: 21:00-22:00")
-                                .desired_width(140.0),
-                        );
-                        if ui
-                            .add_enabled(parsed.is_some(), egui::Button::new("추가"))
-                            .clicked()
-                        {
-                            if let Some((start, end)) = parsed {
-                                let time =
-                                    format!("{}-{}", start.format("%H:%M"), end.format("%H:%M"));
-                                if !cheat.times.contains(&time) {
-                                    cheat.times.push(time);
-                                }
-                                text.clear();
-                            }
-                        }
-                        if !text.trim().is_empty() && parsed.is_none() {
-                            ui.colored_label(
-                                RED,
-                                "\"시작-끝\"을 24시간제로 적으세요(끝이 같은 날 시작보다 늦게). 자정을 \
-                                 넘기려면 두 개로 나누세요(23:00-23:59, 00:00-01:00).",
-                            );
-                        }
-                    });
-                }
-            }
-        }
-        if protected {
-            ui.small(
-                "엄격 모드에서는 비상 사용 시간을 줄이거나 끄면 바로 적용되고, 늘리거나 방식을 바꾸면 예약됩니다.",
-            );
-        }
-        self.block_bar(ui, &CHEAT, snapshot, protected);
-    }
-
-    /// The cheat time in force: what is left and "비상 사용 시작" (a budget), when it starts by
-    /// itself (times of day), or, while it runs, when it ends and "비상 사용 끝내기". The buttons
-    /// are here and not in the Work tab (the owner: "치팅 버튼을 일하기가 아니라 설정 창에
-    /// 추가해줄래? 뭔가 치팅을 권장하는 느낌이 드네").
-    fn cheat_now_ui(&mut self, ui: &mut egui::Ui, cheat_now: &CheatNow) {
-        let cheat = &cheat_now.planner.cheat;
-        let ready = !cheat_now.busy;
-        if cheat_now.message.is_empty() {
-            // The last request went through.
-            self.cheat_sent = false;
-        }
-        if let Some(running) = &cheat.running {
-            let minutes_left = (running.until - Utc::now()).num_minutes().max(0) + 1;
-            ui.horizontal_wrapped(|ui| {
-                ui.colored_label(
-                    GREEN,
-                    format!(
-                        "지금 비상 사용 중입니다. {}에 끝납니다({} 남음).",
-                        crate::todo::local_time(running.until),
-                        crate::todo::minutes_text(minutes_left)
-                    ),
-                );
-                if ui
-                    .add_enabled(ready, egui::Button::new("비상 사용 끝내기"))
-                    .clicked()
-                {
-                    self.cheat_request = Some("cheat_end");
-                    self.cheat_sent = true;
-                }
-            });
-        } else {
-            match cheat.mode {
-                CheatMode::Off => {}
-                CheatMode::Daily | CheatMode::Weekly => {
-                    let left = cheat.minutes_left.unwrap_or_default();
-                    let appointment = cheat_now
-                        .planner
-                        .assignment
-                        .as_ref()
-                        .is_some_and(|assignment| assignment.appointment_id.is_some());
-                    ui.horizontal_wrapped(|ui| {
-                        let start = ui
-                            .add_enabled(ready && left > 0 && !appointment, egui::Button::new("비상 사용 시작"))
-                            .on_hover_text(
-                                "남은 비상 사용 시간만큼 AI의 창 검사와 AI가 건 차단을 쉽니다. 하던 일은 \
-                                 일시 정지하고, 비상 사용이 끝나면 다시 시작합니다.",
-                            )
-                            .on_disabled_hover_text(if appointment {
-                                "약속 중에는 비상 사용을 시작할 수 없습니다."
-                            } else {
-                                "남은 비상 사용 시간이 없습니다."
-                            });
-                        if start.clicked() {
-                            self.cheat_request = Some("cheat_start");
-                            self.cheat_sent = true;
-                        }
-                        ui.label(format!(
-                            "남은 비상 사용 시간 {} (모두 {}){}",
-                            crate::todo::minutes_text(left),
-                            crate::todo::minutes_text(i64::from(cheat.budget_minutes)),
-                            cheat.refills_at.map_or_else(String::new, |refill| {
-                                let local = refill.with_timezone(&Local);
-                                format!(
-                                    ", {} ({}) {}에 다시 채워집니다",
-                                    local.format("%m-%d"),
-                                    crate::timetable::weekday_korean(local.date_naive()),
-                                    local.format("%H:%M")
-                                )
-                            })
-                        ));
-                    });
-                }
-                CheatMode::Times => {
-                    ui.label(format!(
-                        "지금은 날마다 {}에 비상 사용이 저절로 시작합니다.",
-                        if cheat.times.is_empty() {
-                            "(정한 시간대 없음)".to_string()
-                        } else {
-                            cheat.times.join(", ")
-                        }
-                    ));
-                }
-            }
-        }
-        if self.cheat_sent && !cheat_now.message.is_empty() {
-            ui.colored_label(RED, cheat_now.message);
-        }
-        if cheat.mode != CheatMode::Off || cheat.running.is_some() {
-            ui.add_space(6.0);
-            ui.small("아래에서 비상 사용 시간을 주는 방식을 바꿉니다.");
-        }
     }
 
     // --- blocking -----------------------------------------------------------------------
@@ -2842,7 +2652,12 @@ impl SettingsTab {
                 .cloned()
                 .unwrap_or(Value::Null);
             let in_force = machine::settings::normalize(block.file, &in_force).unwrap_or(in_force);
-            for edit in &edits {
+            let (at_once, scheduled) = if protected {
+                machine::settings::split(block.file, edits.clone(), &in_force)
+            } else {
+                (edits.clone(), Vec::new())
+            };
+            for edit in at_once.iter().chain(&scheduled) {
                 let fixes_the_lockdown = block.file == "ai_focus"
                     && self
                         .fix_now
@@ -2853,13 +2668,16 @@ impl SettingsTab {
                 } else if fixes_the_lockdown {
                     (GREEN, "적용하면 바로(잠금을 풀기 위한 변경)")
                 } else {
-                    match machine::settings::direction(block.file, edit, &in_force) {
-                        Direction::Looser => (YELLOW, "적용하면 예약"),
-                        _ => (GREEN, "적용하면 바로"),
+                    if scheduled.contains(edit) {
+                        (YELLOW, "적용하면 예약")
+                    } else {
+                        (GREEN, "적용하면 바로")
                     }
                 };
                 let described = if block.id == USAGE_RULES.id {
                     usage_rule_edit_text(edit, &current[index], &in_force)
+                } else if block.id == CHEAT.id {
+                    cheat::edit_text(edit)
                 } else {
                     redact(&edit.describe())
                 };
@@ -3084,8 +2902,14 @@ impl SettingsTab {
                     .default_open(reservation.question_due(now))
                     .id_salt(("changes", &reservation.id))
                     .show(ui, |ui| {
-                        for line in reservation.describe() {
-                            ui.label(redact(&line));
+                        for edit in &reservation.edits {
+                            let of_cheat_time =
+                                reservation.name == CHEAT.file && in_block(edit.path(), &CHEAT);
+                            ui.label(if of_cheat_time {
+                                cheat::edit_text(edit)
+                            } else {
+                                redact(&edit.describe())
+                            });
                         }
                     });
                 if reservation.question_due(now) {
@@ -3596,49 +3420,6 @@ fn local_moment(moment: DateTime<Utc>) -> String {
     } else {
         local.format("%-m월 %-d일 %H:%M").to_string()
     }
-}
-
-/// When the cheat budget refills (the owner: "긴급 사용 refill 시간을 사용자가 정하게"): a
-/// time of day, and for a weekly budget the weekday. Moving it is a looser edit in strict mode
-/// (a new budget could come sooner), so it is scheduled.
-fn refill_ui(ui: &mut egui::Ui, cheat: &mut task_planner::CheatConfig, weekly: bool) {
-    const WEEKDAYS: [&str; 7] = [
-        "월요일",
-        "화요일",
-        "수요일",
-        "목요일",
-        "금요일",
-        "토요일",
-        "일요일",
-    ];
-    ui.horizontal_wrapped(|ui| {
-        ui.label("다시 채워지는 때");
-        if weekly {
-            let index = usize::from(cheat.refill_weekday.min(6));
-            egui::ComboBox::from_id_salt("cheat_refill_weekday")
-                .selected_text(WEEKDAYS[index])
-                .show_ui(ui, |ui| {
-                    for (day, name) in WEEKDAYS.iter().enumerate() {
-                        ui.selectable_value(&mut cheat.refill_weekday, day as u8, *name);
-                    }
-                });
-        } else {
-            ui.label("매일");
-        }
-        ui.add(
-            egui::TextEdit::singleline(&mut cheat.refill_time)
-                .hint_text("00:00")
-                .desired_width(60.0),
-        );
-        let time = cheat.refill_time.trim();
-        if !time.is_empty() && chrono::NaiveTime::parse_from_str(time, "%H:%M").is_err() {
-            ui.colored_label(RED, "시각은 05:00처럼 적으세요(비우면 자정)");
-        }
-    });
-    ui.small(
-        "이 시각에 남은 시간이 버려지고 예산이 다시 가득 찹니다. 비우면 자정입니다. 엄격 모드에서는 이때를 \
-         바꾸면 예산을 더 일찍 받을 수 있으므로 예약됩니다.",
-    );
 }
 
 #[cfg(test)]

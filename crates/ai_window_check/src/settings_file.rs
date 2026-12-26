@@ -14,6 +14,7 @@ pub const SETTINGS_FILE: SettingsFile = SettingsFile {
     file_name: "ai_focus.json",
     normalize: round_trip::<AiFocusConfig>,
     direction,
+    split_lists: &[],
 };
 
 fn direction(path: &[&str], edit: &Edit, in_force: &Value) -> Direction {

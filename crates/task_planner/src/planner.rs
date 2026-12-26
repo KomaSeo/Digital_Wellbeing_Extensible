@@ -40,6 +40,7 @@ use thiserror::Error;
 use tracing::info;
 
 pub(crate) mod cheat;
+pub(crate) mod cheat_wallet;
 mod choice;
 pub(crate) mod reflection;
 pub(crate) mod simulation;
@@ -106,12 +107,17 @@ pub enum PlannerError {
     NoLongerUsed,
     #[error("지금 할 일이 없습니다")]
     NothingAssigned,
-    #[error("비상 사용이 꺼져 있습니다(설정 → AI 규칙 → 비상 사용)")]
+    #[error("비상 사용이 꺼져 있습니다(설정 → 엄격 모드 → 비상 사용)")]
     CheatOff,
     #[error("비상 사용은 정해진 시간대에 저절로 시작합니다")]
     CheatByTimes,
     #[error("남은 비상 사용 시간이 없습니다")]
     NoCheatLeft,
+    /// Holds ". <when>부터 쓸 수 있습니다", or nothing when no hours come within a week.
+    #[error("지금은 비상 사용을 쓸 수 있는 시간이 아닙니다{0}")]
+    CheatOffHours(String),
+    #[error("비상 사용이 끝난 뒤 쉬는 중입니다. {0}부터 다시 시작할 수 있습니다")]
+    CheatResting(String),
     #[error("약속 중에는 비상 사용을 시작할 수 없습니다")]
     CheatDuringAppointment,
     #[error("{0}")]
@@ -1323,7 +1329,6 @@ impl TaskPlanner {
                 instructions: config.instructions.appointment_review_or_default(),
                 now_local: &now_local,
                 appointment_rules: &config.appointment_rules,
-                life_rules: &config.life_rules,
                 appointment,
                 replaces,
                 removing,

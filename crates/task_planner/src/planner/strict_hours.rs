@@ -36,7 +36,7 @@ pub fn parse_strict_span(text: &str) -> Option<(Vec<u8>, NaiveTime, NaiveTime)> 
 
 /// `day` at `time` in local time, as UTC (the earlier one in a fold; a time skipped by a
 /// clock change is taken an hour later).
-fn local_moment(day: NaiveDate, time: NaiveTime) -> DateTime<Utc> {
+pub(super) fn local_moment(day: NaiveDate, time: NaiveTime) -> DateTime<Utc> {
     let naive = day.and_time(time);
     Local
         .from_local_datetime(&naive)
@@ -50,7 +50,7 @@ fn local_moment(day: NaiveDate, time: NaiveTime) -> DateTime<Utc> {
 }
 
 /// The stretches of `times` that touch `from`..`to`, merged and in order.
-fn strict_stretches(
+pub(super) fn strict_stretches(
     times: &[String],
     from: DateTime<Utc>,
     to: DateTime<Utc>,

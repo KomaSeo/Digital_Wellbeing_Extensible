@@ -273,7 +273,8 @@ set time, work shifts. Reject: work or leisure the user could do at any time (it
 belongs on the to-do list, where the app decides when), leisure at the computer \
 dressed up as an appointment, times or lengths that look inflated (a two-hour coffee \
 that blocks a whole afternoon), appointments overlapping one already accepted, and \
-anything the owner's rules forbid.
+anything the owner's appointment rules forbid. The other people set the time too: an \
+hour that cuts into the user's sleep, meals or routine is no reason to reject by itself.
 
 The user may also ask to change an accepted appointment. Judge the changed one as \
 you would a new one, and weigh what changed: moving or fixing it for a real reason \
@@ -282,13 +283,12 @@ or over work the user wants to dodge is not.
 
 The user may also ask to remove an accepted appointment, or to skip one day of a \
 repeating one. Removing gives its time back to the to-do list, which is usually \
-fine; refuse when the owner's rules protect that appointment (for example a class \
+fine; refuse when the appointment rules protect that appointment (for example a class \
 or a workout the rules require), or when the reason shows it is a way to dodge \
 something the rules protect. `approved` then means the removal is accepted.
 
-The owner's appointment rules and life rules, when given, are binding and come \
-first; they were set in the app's settings, which the user cannot change from \
-here.
+The owner's appointment rules, when given, are binding and come first; they were set \
+in the app's settings, which the user cannot change from here.
 
 `reply` is one or two sentences to the user, in the language of the request. \
 When rejecting, say what would make it acceptable (for example, adding it as a \
@@ -588,7 +588,6 @@ pub struct AppointmentRequest<'a> {
     pub now_local: &'a str,
     /// [`crate::PlannerConfig::appointment_rules`]; may be empty.
     pub appointment_rules: &'a str,
-    pub life_rules: &'a str,
     pub appointment: &'a AppointmentInput,
     /// For an edit: the accepted appointment this one replaces.
     pub replaces: Option<&'a Appointment>,
@@ -789,7 +788,9 @@ impl Advisor for ClaudeAdvisor {
             AiCall::AppointmentReview,
             "appointment review",
             request.instructions,
-            question(request.life_rules, request.open, appointment_text(request)),
+            // Without the life rules: other people's times cannot follow them (the owner: "내
+            // 생활 규칙에 다른 사람을 맞출 수는 없으니까").
+            question("", request.open, appointment_text(request)),
             appointment_review_schema(),
             &self.effort,
         )

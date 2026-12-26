@@ -1,50 +1,83 @@
-//! Responsibility: Run cheat time: start and end it, keep it to the owner's budget or times of
-//! day, and show what is left (the owner: "엄격모드에서 치팅시간을 설정할 수 있도록 해줄래?").
+//! Responsibility: Run cheat time: start and end it, keep it to the minutes the owner's charges
+//! give (`cheat_wallet`), the hours and the length of one use they set, or to times of day, and
+//! show what is left (the owner: "엄격모드에서 치팅시간을 설정할 수 있도록 해줄래?").
 //!
 //! During cheat time the current task is paused, the focus check and the blocks the AI made
 //! rest ([`crate::FocusLink::rest`]), and the screen is not covered even in strict mode
 //! (`machine::lockdown`). It needs no AI:
-//! the budget, or the times of day, are the limit, and they change only in the settings.
+//! the settings are the limit, and they change only in the settings.
 
+use super::cheat_wallet::{current_wallet, minutes_left, next_charge};
 use super::{PlannerError, TaskPlanner};
 use crate::model::{
-    CheatConfig, CheatMode, CheatSession, CheatSpan, CheatView, PlannerState, TimetableEntry,
-    TimetableKind,
+    CheatConfig, CheatMode, CheatSession, CheatSpan, CheatView, PlannerState, StrictHours,
+    TimetableEntry, TimetableKind,
 };
-use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, NaiveTime, TimeZone, Utc};
+use chrono::{DateTime, Duration, Local, NaiveTime, TimeZone, Utc};
 use tracing::info;
 
-/// How long ended cheat times are kept (enough for a weekly budget and the timetable).
+/// How long ended cheat times are kept (enough for the count of cheat minutes and the timetable).
 const CHEAT_LOG_DAYS: i64 = 35;
 
 impl TaskPlanner {
-    /// The user starts cheat time ("비상 사용 시작"): with a daily or weekly budget only, for what
-    /// is left of it. A cheat time already running is returned as it is.
+    /// The user starts cheat time ("비상 사용 시작"): only when it is given by charges, for what
+    /// is left, and no longer than the hours it may be used in and the longest use allow. A
+    /// cheat time already running is returned as it is.
     pub fn start_cheat(&self, now: DateTime<Utc>) -> Result<CheatSession, PlannerError> {
         let _busy = self.busy.lock();
-        let state = self.state.get();
-        if let Some(running) = state.cheat {
+        if let Some(running) = self.state.get().cheat {
             return Ok(running);
         }
         let config = self.config.get().cheat;
-        let minutes = match config.mode {
+        match config.mode {
             CheatMode::Off => return Err(PlannerError::CheatOff),
             CheatMode::Times => return Err(PlannerError::CheatByTimes),
-            CheatMode::Daily | CheatMode::Weekly => {
-                minutes_left(&config, &state, now).unwrap_or_default()
-            }
-        };
+            CheatMode::Charge => {}
+        }
+        self.settle_wallet(&config, now)?;
+        let state = self.state.get();
+        let minutes = minutes_left(&config, &state, now).unwrap_or_default();
         if minutes < 1 {
             return Err(PlannerError::NoCheatLeft);
         }
         if appointment_running(&state) {
             return Err(PlannerError::CheatDuringAppointment);
         }
-        // Outside the strict hours everything rests already: the budget is not spent on it.
+        // Outside the strict hours everything rests already: the minutes are not spent on it.
         if self.off_strict_hours(now) {
             return Err(PlannerError::CheatOffStrictHours);
         }
-        self.begin_cheat(now, now + Duration::minutes(minutes), false)
+        let hours = hours_of(&config);
+        let hours_change_at = hours.next_change(now);
+        if !hours.holds_at(now) {
+            return Err(PlannerError::CheatOffHours(
+                hours_change_at.map_or_else(String::new, |opens| {
+                    format!(". {}부터 쓸 수 있습니다", moment_text(opens))
+                }),
+            ));
+        }
+        if let Some(rest_until) = rest_until(&config, &state, now) {
+            return Err(PlannerError::CheatResting(moment_text(rest_until)));
+        }
+        let mut until = now + Duration::minutes(minutes);
+        if let Some(closes) = hours_change_at {
+            until = until.min(closes);
+        }
+        if config.use_limited {
+            until = until.min(now + Duration::minutes(i64::from(config.use_minutes.max(1))));
+        }
+        self.begin_cheat(now, until, false)
+    }
+
+    /// Keep the wallet in the file up to the rules in force ([`current_wallet`]).
+    fn settle_wallet(&self, config: &CheatConfig, now: DateTime<Utc>) -> Result<(), PlannerError> {
+        let state = self.state.get();
+        let wallet = current_wallet(config, &state, now);
+        if wallet != state.cheat_wallet {
+            self.state
+                .update(|planner_state| planner_state.cheat_wallet = wallet)?;
+        }
+        Ok(())
     }
 
     /// The user ends cheat time early ("비상 사용 끝내기"). A time of day ended early does not start
@@ -156,6 +189,7 @@ impl TaskPlanner {
     /// runs (after a restart too).
     pub(super) fn keep_cheat(&self, now: DateTime<Utc>) -> Result<(), PlannerError> {
         let config = self.config.get().cheat;
+        self.settle_wallet(&config, now)?;
         let state = self.state.get();
         match &state.cheat {
             Some(session) => {
@@ -189,19 +223,56 @@ impl TaskPlanner {
     /// What the Focus app shows about cheat time.
     pub(super) fn cheat_view(&self, state: &PlannerState, now: DateTime<Utc>) -> CheatView {
         let config = self.config.get().cheat;
+        let charged = config.mode == CheatMode::Charge;
+        let hours = hours_of(&config);
+        let with_hours = charged && config.hours_limited;
+        let limited = charged && config.use_limited;
         CheatView {
             mode: config.mode,
             running: state.cheat.clone(),
             minutes_left: minutes_left(&config, state, now),
-            refills_at: budget_period(&config, now).map(|(_, next)| next),
-            budget_minutes: match config.mode {
-                CheatMode::Daily => config.daily_minutes,
-                CheatMode::Weekly => config.weekly_minutes,
-                _ => 0,
-            },
+            next_charge: next_charge(&config, now),
+            carry_limit_minutes: (charged && config.carry_over)
+                .then(|| super::cheat_wallet::capacity_minutes(&config)),
+            inside_hours: with_hours.then(|| hours.holds_at(now)),
+            hours_change_at: with_hours.then(|| hours.next_change(now)).flatten(),
+            use_minutes: limited.then_some(config.use_minutes.max(1)),
+            rest_minutes: limited.then_some(config.rest_minutes),
+            rest_until: rest_until(&config, state, now),
             times: config.times,
         }
     }
+}
+
+/// The hours cheat time may be used in, as the strict hours are kept.
+fn hours_of(config: &CheatConfig) -> StrictHours {
+    StrictHours {
+        limited: config.hours_limited,
+        times: config.hours.clone(),
+    }
+}
+
+/// The end of the rest after the last use, while it lasts. Every use is followed by it, also
+/// one ended early, or ending one a minute early would get around the longest use.
+fn rest_until(
+    config: &CheatConfig,
+    state: &PlannerState,
+    now: DateTime<Utc>,
+) -> Option<DateTime<Utc>> {
+    if config.mode != CheatMode::Charge || !config.use_limited || state.cheat.is_some() {
+        return None;
+    }
+    let last_end = state.cheat_log.iter().map(|span| span.end).max()?;
+    let rested = last_end + Duration::minutes(i64::from(config.rest_minutes));
+    (rested > now).then_some(rested)
+}
+
+/// "12-26 18:00" in local time.
+fn moment_text(moment: DateTime<Utc>) -> String {
+    moment
+        .with_timezone(&Local)
+        .format("%m-%d %H:%M")
+        .to_string()
 }
 
 /// An appointment runs (cheat time does not start during one).
@@ -210,80 +281,6 @@ fn appointment_running(state: &PlannerState) -> bool {
         .assignment
         .as_ref()
         .is_some_and(|assignment| assignment.appointment_id.is_some())
-}
-
-/// The budget's period around `now`: from the last refill to the next one (local time; a day,
-/// or a week from the refill weekday); `None` without a budget.
-pub(crate) fn budget_period(
-    config: &CheatConfig,
-    now: DateTime<Utc>,
-) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
-    let refill =
-        NaiveTime::parse_from_str(config.refill_time.trim(), "%H:%M").unwrap_or(NaiveTime::MIN);
-    let today = now.with_timezone(&Local).date_naive();
-    let length = match config.mode {
-        CheatMode::Daily => 1,
-        CheatMode::Weekly => 7,
-        CheatMode::Off | CheatMode::Times => return None,
-    };
-    let mut day = if length == 7 {
-        let back =
-            (today.weekday().num_days_from_monday() + 7 - u32::from(config.refill_weekday % 7)) % 7;
-        today - Duration::days(i64::from(back))
-    } else {
-        today
-    };
-    if local_moment(day, refill) > now {
-        day -= Duration::days(length);
-    }
-    Some((
-        local_moment(day, refill),
-        local_moment(day + Duration::days(length), refill),
-    ))
-}
-
-/// What is left of the budget at `now`, counted from the last refill ([`budget_period`]), the
-/// running cheat time counted up to `now`; `None` without a budget.
-pub(crate) fn minutes_left(
-    config: &CheatConfig,
-    state: &PlannerState,
-    now: DateTime<Utc>,
-) -> Option<i64> {
-    let budget = match config.mode {
-        CheatMode::Daily => config.daily_minutes,
-        CheatMode::Weekly => config.weekly_minutes,
-        CheatMode::Off | CheatMode::Times => return None,
-    };
-    let (from, _) = budget_period(config, now)?;
-    let spans = state
-        .cheat_log
-        .iter()
-        .cloned()
-        .chain(state.cheat.as_ref().map(|running| CheatSpan {
-            start: running.started,
-            end: now.min(running.until),
-        }));
-    let used_seconds: i64 = spans
-        .map(|span| {
-            (span.end.min(now) - span.start.max(from))
-                .num_seconds()
-                .max(0)
-        })
-        .sum();
-    // A started minute counts as used.
-    let used_minutes = (used_seconds + 59) / 60;
-    Some((i64::from(budget) - used_minutes).max(0))
-}
-
-/// `time` on `day` in local time, as UTC.
-fn local_moment(day: NaiveDate, time: NaiveTime) -> DateTime<Utc> {
-    Local
-        .from_local_datetime(&day.and_time(time))
-        .earliest()
-        .map_or_else(
-            || day.and_time(time).and_utc(),
-            |moment| moment.with_timezone(&Utc),
-        )
 }
 
 /// A time of day "HH:MM-HH:MM" (the end later the same day); `None` when malformed.

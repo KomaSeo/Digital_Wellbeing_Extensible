@@ -1,11 +1,11 @@
 //! Responsibility: Describe `planner.json` to the settings code: its name, how to read it,
 //! and which edits make the rules stricter.
 
-use crate::{PlannerConfig, TodoListWrite};
+use crate::{ChargeTable, PlannerConfig, TodoListWrite, WeekHours};
 use serde_json::Value;
 use setting_edits::{
-    adding_is_stricter, larger_is_stricter, removing_is_stricter, round_trip, smaller_is_stricter,
-    true_is_stricter, Direction, Edit, SettingsFile,
+    adding_is_stricter, false_is_stricter, larger_is_stricter, removing_is_stricter, round_trip,
+    smaller_is_stricter, true_is_stricter, Direction, Edit, SettingsFile, SplitList,
 };
 
 /// The task planner's settings file (to-dos, appointments, life rules, instructions).
@@ -14,7 +14,51 @@ pub const SETTINGS_FILE: SettingsFile = SettingsFile {
     file_name: "planner.json",
     normalize: round_trip::<PlannerConfig>,
     direction,
+    split_lists: &[
+        SplitList {
+            path: &["cheat", "charges"],
+            no_looser: smaller_charges,
+        },
+        SplitList {
+            path: &["cheat", "hours"],
+            no_looser: fewer_hours,
+        },
+    ],
 };
+
+/// At every moment the smaller of the charges in force and the ones wanted.
+fn smaller_charges(before: &Value, after: &Value, _in_force: &Value) -> Value {
+    let wanted = ChargeTable::of(&strings(after));
+    let smaller = wanted.smaller_of(&ChargeTable::of(&strings(before)));
+    if smaller == wanted {
+        after.clone()
+    } else {
+        Value::from(smaller.entries())
+    }
+}
+
+/// The hours wanted that were allowed before too (all of them while the hours are not limited).
+fn fewer_hours(before: &Value, after: &Value, in_force: &Value) -> Value {
+    if !cheat_switch(in_force, "hours_limited") {
+        return after.clone();
+    }
+    let wanted = WeekHours::of(&strings(after));
+    let kept = wanted.within(&WeekHours::of(&strings(before)));
+    if kept == wanted {
+        after.clone()
+    } else {
+        Value::from(kept.entries())
+    }
+}
+
+fn strings(list: &Value) -> Vec<String> {
+    serde_json::from_value(list.clone()).unwrap_or_default()
+}
+
+/// Is the switch `cheat.<name>` on in the file in force?
+fn cheat_switch(in_force: &Value, name: &str) -> bool {
+    in_force["cheat"][name].as_bool() == Some(true)
+}
 
 fn direction(path: &[&str], edit: &Edit, in_force: &Value) -> Direction {
     match path {
@@ -29,11 +73,16 @@ fn direction(path: &[&str], edit: &Edit, in_force: &Value) -> Direction {
             Edit::Set { value, .. } if value.as_str() == Some("off") => Direction::Stricter,
             _ => Direction::Looser,
         },
-        ["cheat", "daily_minutes" | "weekly_minutes"] => smaller_is_stricter(edit, in_force),
-        ["cheat", "times"] => removing_is_stricter(edit),
-        // Moving the refill can start a new budget sooner: any change is scheduled (the
-        // fallthrough below, said here so it is not missed).
-        ["cheat", "refill_time" | "refill_weekday"] => Direction::Looser,
+        ["cheat", "times" | "charges" | "hours"] => removing_is_stricter(edit),
+        ["cheat", "carry_over"] => false_is_stricter(edit),
+        ["cheat", "carry_limit_minutes"] => smaller_is_stricter(edit, in_force),
+        ["cheat", "hours_limited" | "use_limited"] => true_is_stricter(edit),
+        // The numbers of a limit that is off change nothing yet, and turning it on is stricter.
+        ["cheat", "use_minutes" | "rest_minutes"] if !cheat_switch(in_force, "use_limited") => {
+            Direction::Neutral
+        }
+        ["cheat", "use_minutes"] => smaller_is_stricter(edit, in_force),
+        ["cheat", "rest_minutes"] => larger_is_stricter(edit, in_force),
         // Strict all day, or more strict hours, is stricter (at once); limiting them, or
         // fewer, is scheduled.
         ["strict_hours", "limited"] => match edit {

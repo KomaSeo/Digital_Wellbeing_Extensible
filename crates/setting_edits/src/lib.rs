@@ -334,6 +334,21 @@ pub struct SettingsFile {
     /// Which way an edit of `path` (object keys from the file's root) goes, given the file in
     /// force. Fields the rule does not name count as [`Direction::Looser`].
     pub direction: fn(path: &[&str], edit: &Edit, in_force: &Value) -> Direction,
+    /// Lists whose items only mean something together ([`SplitList`]); empty for most rules.
+    pub split_lists: &'static [SplitList],
+}
+
+/// Responsibility: Describe a list in which a change is written as items removed and added,
+/// though it only makes one thing smaller or larger ("60 minutes at 05:00" becoming 30).
+///
+/// Judged item by item, the removal would take effect at once and the addition would wait, and
+/// until then there would be neither. [`split`] puts [`Self::no_looser`] in force at once and
+/// schedules the way from there to the whole change.
+pub struct SplitList {
+    /// Object keys from the file's root.
+    pub path: &'static [&'static str],
+    /// The part of the list `after` that is no looser than `before`, given the file in force.
+    pub no_looser: fn(before: &Value, after: &Value, in_force: &Value) -> Value,
 }
 
 /// [`SettingsFile::normalize`] for a settings type `T`.
@@ -352,6 +367,45 @@ pub fn direction(file: &SettingsFile, edit: &Edit, in_force: &Value) -> Directio
         return Direction::Neutral;
     }
     (file.direction)(&path, edit, in_force)
+}
+
+/// `edits` of `file` in two: those that take effect at once (stricter ones, and ones that move
+/// nothing) and those that are scheduled.
+pub fn split(file: &SettingsFile, edits: Vec<Edit>, in_force: &Value) -> (Vec<Edit>, Vec<Edit>) {
+    let (mut at_once, mut scheduled) = (Vec::new(), Vec::new());
+    let list_of = |edit: &Edit| {
+        file.split_lists
+            .iter()
+            .position(|list| edit.path().iter().eq(list.path.iter()))
+    };
+    let mut done = Vec::new();
+    for edit in &edits {
+        let Some(index) = list_of(edit) else {
+            if direction(file, edit, in_force) == Direction::Looser {
+                scheduled.push(edit.clone());
+            } else {
+                at_once.push(edit.clone());
+            }
+            continue;
+        };
+        if done.contains(&index) {
+            continue;
+        }
+        done.push(index);
+        let of_list: Vec<Edit> = edits
+            .iter()
+            .filter(|edit| list_of(edit) == Some(index))
+            .cloned()
+            .collect();
+        let mut wanted = in_force.clone();
+        apply(&mut wanted, &of_list);
+        let before = lookup(in_force, edit.path());
+        let after = lookup(&wanted, edit.path());
+        let now_part = (file.split_lists[index].no_looser)(&before, &after, in_force);
+        diff_at(&mut edit.path().to_vec(), &before, &now_part, &mut at_once);
+        diff_at(&mut edit.path().to_vec(), &now_part, &after, &mut scheduled);
+    }
+    (at_once, scheduled)
 }
 
 /// The number the edit sets, if it sets one.

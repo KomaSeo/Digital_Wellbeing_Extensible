@@ -115,7 +115,8 @@ pub struct SyncReport {
 pub fn atomic_keys(document_name: &str) -> &'static [&'static str] {
     match document_name {
         // One device's task with the other's end time would be a task nobody chose.
-        "planner_state.json" => &["assignment", "choice"],
+        // Cheat minutes counted under one device's rules make no sense with the other's.
+        "planner_state.json" => &["assignment", "choice", "cheat_wallet"],
         "settings_protection.json" => &["protected_since"],
         _ => &[],
     }

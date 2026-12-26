@@ -39,7 +39,7 @@
 //! | `simulation_status` / `simulation_stop` / `simulation_end` | `{}` | `{ active, view?, cost? }` |
 //! | `phone_code` | `{}` (a one-time code a phone joins with; this PC must sync) | `{ code, expires_at, server, app }` |
 //! | `phone_remove` | `{ id }` (takes a phone off) | `{ ok }` |
-//! | `cheat_start` | `{}` (cheat time with a daily or weekly budget; no AI) | [`Status`] |
+//! | `cheat_start` | `{}` (cheat time given by charges, for what is left; no AI) | [`Status`] |
 //! | `cheat_end` | `{}` (ends cheat time early) | [`Status`] |
 //! | `settings_get`   | `{}`                                     | [`machine::settings::SettingsSnapshot`] |
 //! | `settings_put`   | `{ "name": "ai_focus"\|"planner", "content": {…}, "via": "…" }` | [`machine::settings::PutOutcome`] (what is in force now, what was scheduled) |
