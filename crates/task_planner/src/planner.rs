@@ -37,7 +37,7 @@ use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use thiserror::Error;
-use tracing::info;
+use tracing::{info, warn};
 
 pub(crate) mod cheat;
 pub(crate) mod cheat_wallet;
@@ -1016,7 +1016,13 @@ impl TaskPlanner {
         // Where to-dos sit and what they wait for is checked whoever reviews the change.
         check_placement(&change, target.as_ref(), &open)?;
 
-        let recent: Vec<TodoChangeRecord> = state.todo_changes.iter().rev().cloned().collect();
+        let recent: Vec<TodoChangeRecord> = state
+            .todo_changes
+            .iter()
+            .rev()
+            .filter(|record| record.went_to_the_ai())
+            .cloned()
+            .collect();
         let history = self.focus.recent_activity();
         let now_local = local_now_text(now);
         let config = self.config.get();
@@ -1084,6 +1090,7 @@ impl TaskPlanner {
                 via: via.trim().chars().take(40).collect(),
                 approved: true,
                 ai_failed: false,
+                without_review: true,
                 before: target,
                 after,
                 scheduled_update: None,
@@ -1142,6 +1149,7 @@ impl TaskPlanner {
             approved,
             reply,
             ai_failed,
+            without_review: false,
             before: target,
             after,
             scheduled_update: None,
@@ -1176,6 +1184,7 @@ impl TaskPlanner {
                 .cloned()
         };
         let mut appointment_before = None;
+        let mut asked_the_ai = false;
         let (approved, reply, ai_failed, appointment) = match &change {
             TodoChange::AddAppointment { appointment }
             | TodoChange::EditAppointment { appointment, .. } => {
@@ -1199,6 +1208,7 @@ impl TaskPlanner {
                         false,
                     )
                 } else {
+                    asked_the_ai = true;
                     self.ask_appointment_review(
                         now,
                         appointment,
@@ -1253,6 +1263,7 @@ impl TaskPlanner {
                             away_from_computer: None,
                             repeat_weekdays: removed.repeat_weekdays.clone(),
                         };
+                        asked_the_ai = true;
                         self.ask_appointment_review(
                             now,
                             &input,
@@ -1291,6 +1302,7 @@ impl TaskPlanner {
             approved,
             reply,
             ai_failed,
+            without_review: !asked_the_ai,
             before: None,
             after: None,
             scheduled_update: None,
@@ -1997,13 +2009,7 @@ impl TaskPlanner {
             );
         }
         let open = self.open_todos();
-        let target_title = match &request {
-            ChangeKind::SwitchTodo { todo_id } => open
-                .iter()
-                .find(|todo| &todo.id == todo_id)
-                .map(|todo| todo.title.clone()),
-            _ => None,
-        };
+        let target_title = target_title(&request, &open);
 
         let state = self.state.get();
         let recent: Vec<ChangeRecord> = state.requests.iter().rev().cloned().collect();
@@ -2214,6 +2220,7 @@ impl TaskPlanner {
             list_writes,
             list_summary,
             at: now,
+            target_title: target_title(&request, open),
             request: request.clone(),
             from_task: state
                 .assignment
@@ -3425,6 +3432,16 @@ fn local_midnight_for(day: NaiveDate) -> DateTime<Utc> {
             || day.and_time(chrono::NaiveTime::MIN).and_utc(),
             |midnight| midnight.with_timezone(&Utc),
         )
+}
+
+/// The title of the to-do `request` switches to.
+fn target_title(request: &ChangeKind, open: &[TodoItem]) -> Option<String> {
+    let ChangeKind::SwitchTodo { todo_id } = request else {
+        return None;
+    };
+    open.iter()
+        .find(|todo| &todo.id == todo_id)
+        .map(|todo| todo.title.clone())
 }
 
 fn local_now_text(now: DateTime<Utc>) -> String {

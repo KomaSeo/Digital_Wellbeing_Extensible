@@ -10,6 +10,7 @@ use ai_client::states::{self, one_line, AiCall, NewState, StatePrompt};
 
 /// The longest purpose (and state description) passed on, in characters.
 const PURPOSE_CHARS: usize = 200;
+use chrono::Local;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -178,7 +179,7 @@ fn request_text(request: &AccessRequest) -> String {
         .map(|entry| {
             format!(
                 "- {} | {} | purpose \"{}\" | {:?} | {}",
-                entry.at.format("%Y-%m-%d %H:%M UTC"),
+                entry.at.with_timezone(&Local).format("%Y-%m-%d %H:%M"),
                 entry.target.label(),
                 entry.purpose,
                 entry.event,

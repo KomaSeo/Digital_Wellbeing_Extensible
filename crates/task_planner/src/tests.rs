@@ -48,6 +48,10 @@ struct FakeAdvisor {
     rules_fail: AtomicBool,
     /// To-dos the pick offers after the first open one.
     also_offers: parking_lot::Mutex<Vec<String>>,
+    /// The question of the last review of a to-do, an appointment or the running task.
+    saw_question: parking_lot::Mutex<String>,
+    /// This many picks name no to-do, like a broken answer of the AI.
+    empty_picks: AtomicUsize,
     /// The time and the life rules of every pick, in order.
     saw_picks: parking_lot::Mutex<Vec<(chrono::DateTime<Utc>, String)>>,
 }
@@ -66,7 +70,14 @@ impl Advisor for FakeAdvisor {
             .iter()
             .map(|appointment| appointment.title.clone())
             .collect();
-        let todo_id = if self.bogus_pick.load(Ordering::SeqCst) {
+        let empty = self
+            .empty_picks
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                left.checked_sub(1)
+            });
+        let todo_id = if empty.is_ok() {
+            String::new()
+        } else if self.bogus_pick.load(Ordering::SeqCst) {
             "nope".into()
         } else {
             request.open[0].id.clone()
@@ -133,6 +144,7 @@ impl Advisor for FakeAdvisor {
         request: &AppointmentRequest,
     ) -> Result<AppointmentReview, JudgeError> {
         self.reviews.fetch_add(1, Ordering::SeqCst);
+        *self.saw_question.lock() = crate::advisor::appointment_text(request);
         *self.saw_appointment_rules.lock() = request.appointment_rules.to_string();
         *self.saw_replaced.lock() = request
             .replaces
@@ -157,6 +169,7 @@ impl Advisor for FakeAdvisor {
     fn review_todo_change(&self, request: &TodoChangeRequest) -> Result<TodoReview, JudgeError> {
         self.reviews.fetch_add(1, Ordering::SeqCst);
         *self.saw_rules.lock() = request.life_rules.to_string();
+        *self.saw_question.lock() = crate::advisor::todo_change_text(request);
         *self.saw_todo_rules.lock() = request.todo_rules.to_string();
         if self.fail.load(Ordering::SeqCst) {
             return Err(JudgeError::NoApiKey);
@@ -182,6 +195,7 @@ impl Advisor for FakeAdvisor {
 
     fn review(&self, request: &ReviewRequest) -> Result<Review, JudgeError> {
         self.reviews.fetch_add(1, Ordering::SeqCst);
+        *self.saw_question.lock() = crate::advisor::review_text(request);
         *self.saw_rules.lock() = request.life_rules.to_string();
         *self.saw_instructions.lock() = request.instructions.to_string();
         self.saw_current_away.store(
@@ -303,6 +317,8 @@ fn harness_with_state(enabled: bool, ids: &[&str], state: JsonStore<PlannerState
         list_changes: parking_lot::Mutex::new(Vec::new()),
         usage_rules: parking_lot::Mutex::new(Vec::new()),
         rule_choices: AtomicUsize::new(0),
+        saw_question: parking_lot::Mutex::new(String::new()),
+        empty_picks: AtomicUsize::new(0),
         saw_rules_task: parking_lot::Mutex::new(String::new()),
         rules_fail: AtomicBool::new(false),
         also_offers: parking_lot::Mutex::new(Vec::new()),
@@ -425,6 +441,105 @@ fn bogus_pick_is_refused() {
         Err(PlannerError::BadPick(_))
     ));
     assert!(!fixture.focus.state().session_active);
+}
+
+#[test]
+fn a_pick_that_names_no_to_do_is_asked_for_once_more() {
+    let fixture = harness(true, &["a"]);
+    fixture.advisor.empty_picks.store(1, Ordering::SeqCst);
+    let assignment = fixture.planner.assign(Utc::now()).unwrap();
+    assert_eq!(assignment.todo_id.as_deref(), Some("a"));
+    assert_eq!(fixture.advisor.picks.load(Ordering::SeqCst), 2);
+}
+
+/// The lines of the earlier requests in the last question, without their times.
+fn earlier_requests(fixture: &Harness) -> Vec<String> {
+    fixture
+        .advisor
+        .saw_question
+        .lock()
+        .lines()
+        .filter_map(|line| line.strip_prefix("- ")?.split_once(" | "))
+        .map(|(_, request)| request.to_string())
+        .collect()
+}
+
+/// The owner agreed to four corrections of the earlier requests a review sees: only what went
+/// to the AI, "not reviewed" apart from "rejected", titles, and local time.
+#[test]
+fn a_review_sees_the_earlier_requests_that_went_to_the_ai() {
+    let fixture = harness(true, &["a", "b"]);
+    let start = Utc::now();
+    let change = |minute: i64, change: TodoChange, reason: &str| {
+        let at = start + chrono::Duration::minutes(minute);
+        fixture
+            .planner
+            .review_todo_change(at, change, reason, "to-do tab")
+            .unwrap()
+    };
+    fixture.advisor.approve.store(false, Ordering::SeqCst);
+    change(0, add("Play a game"), "just once");
+    fixture.advisor.fail.store(true, Ordering::SeqCst);
+    change(1, add("Buy milk"), "none left");
+    fixture.advisor.fail.store(false, Ordering::SeqCst);
+    fixture.advisor.approve.store(true, Ordering::SeqCst);
+    // Twelve moves would have pushed the others out of the ten that are shown.
+    for minute in 2..14 {
+        let moved = change(
+            minute,
+            TodoChange::Move {
+                todo_id: "b".into(),
+                parent: None,
+                before: Some("a".into()),
+            },
+            "",
+        );
+        assert!(moved.without_review);
+    }
+    change(20, add("Read"), "");
+    assert_eq!(
+        earlier_requests(&fixture),
+        [
+            "add \"Buy milk\" | reason: \"none left\" | not reviewed (the AI could not answer)",
+            "add \"Play a game\" | reason: \"just once\" | rejected",
+        ]
+    );
+    // In the user's own time, like "Now".
+    let local = start
+        .with_timezone(&chrono::Local)
+        .format("- %Y-%m-%d %H:%M | add");
+    let question = fixture.advisor.saw_question.lock().clone();
+    assert!(question.contains(&local.to_string()), "{question}");
+    assert!(!question.contains("UTC"), "{question}");
+}
+
+#[test]
+fn an_earlier_switch_is_told_by_the_title_of_its_to_do() {
+    let fixture = harness(true, &["a", "b"]);
+    fixture.planner.assign(Utc::now()).unwrap();
+    let title = fixture.planner.status().open_todos[1].title.clone();
+    fixture.advisor.approve.store(false, Ordering::SeqCst);
+    let ask = |request: ChangeKind| {
+        fixture
+            .planner
+            .request_change(Utc::now(), request, "because I want to")
+            .unwrap()
+    };
+    ask(ChangeKind::SwitchTodo {
+        todo_id: "b".into(),
+    });
+    // Off the list by now: the record itself kept the title.
+    fixture
+        .planner
+        .config_store()
+        .update(|config| config.todos.retain(|todo| todo.id != "b"))
+        .unwrap();
+    ask(ChangeKind::Repick);
+    let earlier = earlier_requests(&fixture);
+    assert!(
+        earlier[0].starts_with(&format!("switch to the to-do \"{title}\"")),
+        "{earlier:?}"
+    );
 }
 
 #[test]

@@ -988,6 +988,10 @@ pub enum ChangeKind {
 pub struct ChangeRecord {
     pub at: DateTime<Utc>,
     pub request: ChangeKind,
+    /// The to-do [`ChangeKind::SwitchTodo`] names, by its title: later reviews see it, when
+    /// it may be off the list.
+    #[serde(default)]
+    pub target_title: Option<String>,
     /// Assigned task at the time of the request.
     pub from_task: String,
     pub reason: String,
@@ -1113,6 +1117,10 @@ pub struct TodoChangeRecord {
     /// The AI could not review it (no key, no network); the user may schedule it.
     #[serde(default)]
     pub ai_failed: bool,
+    /// Put in force without asking the AI (no strict mode, this review turned off, or a
+    /// change that needs none): not among the earlier requests a review sees.
+    #[serde(default)]
+    pub without_review: bool,
     /// The to-do as it was (edit, remove).
     #[serde(default)]
     pub before: Option<TodoItem>,
@@ -1132,6 +1140,18 @@ pub struct TodoChangeRecord {
     /// The to-dos a split made, one for each part that becomes a new to-do.
     #[serde(default)]
     pub created: Vec<TodoItem>,
+}
+
+impl TodoChangeRecord {
+    /// Did this go to the AI? Moves, the order and splits never do (records of older versions
+    /// do not say so themselves).
+    pub fn went_to_the_ai(&self) -> bool {
+        !self.without_review
+            && !matches!(
+                self.change,
+                TodoChange::Move { .. } | TodoChange::SetAfter { .. } | TodoChange::Split { .. }
+            )
+    }
 }
 
 /// Responsibility: Name one write to the to-do list that applies a [`TodoChangeRecord`].

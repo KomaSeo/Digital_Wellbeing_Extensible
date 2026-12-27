@@ -6,6 +6,7 @@ use base64::Engine;
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 use std::time::Duration;
+use tracing::warn;
 
 const API_BASE: &str = "https://api.anthropic.com";
 
@@ -220,8 +221,19 @@ impl ClaudeClient {
         schema: Value,
         effort: &str,
     ) -> Result<T, JudgeError> {
-        let response = self.send(purpose, &self.body(system, content, schema, effort))?;
-        parse_structured(&response)
+        let body = self.body(system, content, schema, effort);
+        self.usable_answer(purpose, &body).map(|(answer, _)| answer)
+    }
+
+    /// Send `body` and read its answer, asking once more when the answer is broken
+    /// ([`ask_again_when_broken`]).
+    fn usable_answer<T: DeserializeOwned>(
+        &self,
+        purpose: &str,
+        body: &Value,
+    ) -> Result<(T, crate::states::StateChanges), JudgeError> {
+        let schema = &body["output_config"]["format"]["schema"];
+        ask_again_when_broken(purpose, schema, || self.send(purpose, body))
     }
 
     /// [`Self::structured`] for one kind of AI call, with the temporary states: the states in
@@ -278,12 +290,7 @@ impl ClaudeClient {
             states::schema_with_changes(schema),
             effort,
         );
-        let response = self.send(purpose, &body)?;
-        let mut answer: Value = parse_structured(&response)?;
-        let changes = states::take_changes(&mut answer);
-        let answer = serde_json::from_value(answer)
-            .map_err(|error| JudgeError::BadResponse(error.to_string()))?;
-        Ok((answer, changes))
+        self.usable_answer(purpose, &body)
     }
 
     /// The model every request of this client uses.
@@ -350,6 +357,110 @@ pub fn supports_server_fallback(model: &str) -> bool {
         "claude-sonnet-5-5",
     ]
     .contains(&model)
+}
+
+/// Read the answer `send` brings, and call `send` once more when it is broken: cut off, not
+/// the JSON asked for, or JSON whose texts are damaged ([`damage`]). The model now and then
+/// writes such an answer, and the same question then gets a good one. The second answer
+/// counts even when damaged; when there is none, a damaged first one does. A refusal or a
+/// failed request is not asked again.
+fn ask_again_when_broken<T: DeserializeOwned>(
+    purpose: &str,
+    schema: &Value,
+    mut send: impl FnMut() -> Result<Value, JudgeError>,
+) -> Result<(T, crate::states::StateChanges), JudgeError> {
+    type Read<T> = (T, crate::states::StateChanges);
+    let mut attempt = || -> Result<(Read<T>, Option<String>), JudgeError> {
+        let mut answer: Value = parse_structured(&send()?)?;
+        let problem = damage(&answer, schema);
+        let changes = crate::states::take_changes(&mut answer);
+        let answer = serde_json::from_value(answer)
+            .map_err(|error| JudgeError::BadResponse(error.to_string()))?;
+        Ok(((answer, changes), problem))
+    };
+    let first = attempt();
+    let problem = match &first {
+        Ok((_, Some(problem))) => problem.clone(),
+        Err(error @ (JudgeError::Truncated | JudgeError::BadResponse(_))) => error.to_string(),
+        Ok((_, None)) | Err(_) => return first.map(|(read, _)| read),
+    };
+    warn!("{purpose}: a broken answer, asking again: {problem}");
+    attempt().or(first).map(|(read, _)| read)
+}
+
+/// Answer fields that always say something.
+const NEVER_EMPTY: &[&str] = &["reply", "task"];
+
+/// What is wrong with the texts of an answer that is valid JSON; `None` when nothing is.
+/// Seen from the real API: a field's name in place of its text, the rest of the JSON written
+/// into a text, one sentence over and over, an empty reply.
+fn damage(answer: &Value, schema: &Value) -> Option<String> {
+    let mut names = std::collections::BTreeSet::new();
+    let mut choices = std::collections::BTreeSet::new();
+    collect_names(schema, &mut names, &mut choices);
+    // A word the answer may choose is no sign of damage.
+    names.retain(|name| !choices.contains(name));
+    damaged_text("", answer, &names)
+}
+
+fn collect_names<'schema>(
+    schema: &'schema Value,
+    names: &mut std::collections::BTreeSet<&'schema str>,
+    choices: &mut std::collections::BTreeSet<&'schema str>,
+) {
+    if let Some(properties) = schema["properties"].as_object() {
+        for (name, property) in properties {
+            names.insert(name);
+            collect_names(property, names, choices);
+        }
+    }
+    if let Some(values) = schema["enum"].as_array() {
+        choices.extend(values.iter().filter_map(Value::as_str));
+    }
+    if schema["items"].is_object() {
+        collect_names(&schema["items"], names, choices);
+    }
+}
+
+fn damaged_text(
+    field: &str,
+    value: &Value,
+    names: &std::collections::BTreeSet<&str>,
+) -> Option<String> {
+    const TAIL_CHARS: usize = 20;
+    match value {
+        Value::Object(fields) => fields
+            .iter()
+            .find_map(|(name, inner)| damaged_text(name, inner, names)),
+        Value::Array(items) => items
+            .iter()
+            .find_map(|inner| damaged_text(field, inner, names)),
+        Value::String(text) => {
+            let text = text.trim();
+            if text.is_empty() {
+                return NEVER_EMPTY
+                    .contains(&field)
+                    .then(|| format!("`{field}` is empty"));
+            }
+            if names.contains(text) {
+                return Some(format!("`{field}` holds the field name `{text}`"));
+            }
+            if names
+                .iter()
+                .any(|name| text.contains(&format!("\"{name}\":")))
+            {
+                return Some(format!("`{field}` holds JSON"));
+            }
+            let length = text.chars().count();
+            let tail: String = text
+                .chars()
+                .skip(length.saturating_sub(TAIL_CHARS))
+                .collect();
+            (length >= 3 * TAIL_CHARS && text.matches(&tail).count() >= 3)
+                .then(|| format!("`{field}` repeats itself"))
+        }
+        _ => None,
+    }
 }
 
 /// Check the stop reason, then parse the answer as `T`.
@@ -537,6 +648,64 @@ mod tests {
             parse_structured::<Answer>(&response).unwrap(),
             Answer { ok: true }
         );
+    }
+
+    /// The answers of the real API that broke the end-to-end test.
+    #[test]
+    fn a_broken_answer_is_asked_for_once_more() {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "kind": { "type": "string", "enum": ["task", "rest"] },
+                "task": { "type": "string" },
+                "todo_id": { "type": "string" },
+                "why": { "type": "string" },
+            },
+        });
+        let answered = |answer: &Value| {
+            json!({ "stop_reason": "end_turn", "content": [
+            { "type": "text", "text": answer.to_string() }
+        ] })
+        };
+        let good = json!({ "kind": "task", "task": "Write", "todo_id": "", "why": "Due today." });
+        let with = |field: &str, text: &str| {
+            let mut answer = good.clone();
+            answer[field] = json!(text);
+            answered(&answer)
+        };
+        let cut_off = json!({ "stop_reason": "max_tokens", "content": [] });
+        let ask = |answers: Vec<Result<Value, JudgeError>>| {
+            let mut answers = answers.into_iter();
+            let mut sent = 0;
+            let answer = ask_again_when_broken::<Value>("test", &schema, || {
+                sent += 1;
+                answers.next().expect("asked too often")
+            });
+            (answer.map(|(answer, _)| answer), sent)
+        };
+
+        let (answer, sent) = ask(vec![Ok(answered(&good))]);
+        assert_eq!((answer.unwrap(), sent), (good.clone(), 1));
+        for broken in [
+            cut_off.clone(),
+            with("task", "todo_id"),
+            with("task", ""),
+            with("why", "It is due.\"}],\"why\":\"The report is"),
+            with("why", &"It is your only open to-do, due soon.".repeat(4)),
+        ] {
+            let (answer, sent) = ask(vec![Ok(broken), Ok(answered(&good))]);
+            assert_eq!((answer.unwrap(), sent), (good.clone(), 2));
+        }
+        // Twice broken: what can be read counts, else the error.
+        let (answer, _) = ask(vec![Ok(with("task", "todo_id")), Ok(cut_off.clone())]);
+        assert_eq!(answer.unwrap()["task"], "todo_id");
+        let (answer, sent) = ask(vec![Ok(cut_off.clone()), Ok(cut_off)]);
+        assert!(matches!(answer, Err(JudgeError::Truncated)));
+        assert_eq!(sent, 2);
+        // A refusal or a lost connection is not a broken answer.
+        for error in [JudgeError::Refused, JudgeError::Transport("lost".into())] {
+            assert_eq!(ask(vec![Err(error)]).1, 1);
+        }
     }
 
     #[test]

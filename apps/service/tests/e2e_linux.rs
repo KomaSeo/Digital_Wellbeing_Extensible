@@ -1205,13 +1205,14 @@ fn filling_the_blanks_suggests_what_was_left_empty(session: u32) {
 
 /// Real AI: "할 일 받기" offers one to-do when it is clearly the one, several when any would do
 /// (the owner: "지금 해야하는 일이 분명히 하나 밖에 없으면 그걸 뽑고 아니면 여러 개를
-/// 뽑아주는 걸로"). No life rules, and a deadline that has passed, so it holds at any hour.
+/// 뽑아주는 걸로"). No life rules, and a deadline that has passed, so it holds at any hour. The
+/// chores have no order of their own (chapters 1 to 3 do: the AI then rightly offers the first).
 fn one_or_several_to_dos_are_offered(session: u32) {
-    let chapters = |first_due: Option<i64>| {
+    let chores = |first_due: Option<i64>| {
         [
-            todo("o-1", "1장 교정하기", "한 시간쯤 걸림", first_due, 3),
-            todo("o-2", "2장 교정하기", "한 시간쯤 걸림", None, 3),
-            todo("o-3", "3장 교정하기", "한 시간쯤 걸림", None, 3),
+            todo("o-1", "옷장 정리하기", "30분쯤 걸림", first_due, 3),
+            todo("o-2", "책상 서랍 정리하기", "30분쯤 걸림", None, 3),
+            todo("o-3", "컴퓨터 사진 폴더 정리하기", "30분쯤 걸림", None, 3),
         ]
     };
     for (first_due, several) in [(Some(-1), false), (None, true)] {
@@ -1221,7 +1222,7 @@ fn one_or_several_to_dos_are_offered(session: u32) {
             "request_change",
             json!({ "request": { "kind": "not_finished" }, "reason": "stopping here" }),
         );
-        load_planner(session, &chapters(first_due), "");
+        load_planner(session, &chores(first_due), "");
         wait_for(Duration::from_secs(15), || {
             let planner = call(session, "status", json!({})).ok()?.planner?;
             let first = planner.open_todos.iter().find(|todo| todo.id == "o-1")?;

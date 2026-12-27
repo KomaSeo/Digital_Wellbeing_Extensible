@@ -14,7 +14,7 @@ use crate::config::AiFocusConfig;
 use crate::grants::{GrantLogEntry, GrantTarget};
 use ai_client::states::one_line;
 use browser_pages::youtube;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Local, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -103,7 +103,7 @@ fn request_text(request: &PrivacyRequest) -> String {
         .map(|entry| {
             format!(
                 "- {} | {} | reason \"{}\" | {}",
-                entry.at.format("%Y-%m-%d %H:%M UTC"),
+                entry.at.with_timezone(&Local).format("%Y-%m-%d %H:%M"),
                 entry.target.label(),
                 entry.purpose,
                 if entry.is_approved() {

@@ -97,7 +97,7 @@ impl TaskPlanner {
             group_accuracy: status.group_accuracy,
             misses: state.estimate_misses.iter().cloned().collect(),
         };
-        let answer = advisor.pick(&PickRequest {
+        let request = PickRequest {
             now,
             instructions: config.instructions.pick_or_default(),
             now_local: &now_local,
@@ -110,24 +110,17 @@ impl TaskPlanner {
             appointments: &self.appointments(now),
             situation: &state.situation,
             time: &time,
-        })?;
-        // A to-do that is not on the list, or waits for another, is left out; when that
-        // leaves nothing, the first one's problem is the answer.
-        let mut candidates: Vec<Candidate> = Vec::new();
-        let mut problem = PlannerError::BadPick(String::new());
-        for candidate in answer.candidates.into_iter().rev() {
-            if !open.iter().any(|todo| todo.id == candidate.todo_id) {
-                problem = PlannerError::BadPick(candidate.todo_id);
-            } else if let Err(error) = check_ready(&open, &candidate.todo_id) {
-                problem = error;
-            } else {
-                candidates.retain(|other| other.todo_id != candidate.todo_id);
-                candidates.insert(0, candidate);
+        };
+        // Now and then no to-do it names can be started (an empty id): it is asked once more.
+        let mut answer = advisor.pick(&request)?;
+        let mut candidates = match usable_candidates(&open, answer.candidates) {
+            Ok(candidates) => candidates,
+            Err(problem) => {
+                warn!("asking for a pick again: {problem}");
+                answer = advisor.pick(&request)?;
+                usable_candidates(&open, answer.candidates)?
             }
-        }
-        if candidates.is_empty() {
-            return Err(problem);
-        }
+        };
         candidates.truncate(MAX_CANDIDATES);
         info!(
             "offered: {}",
@@ -198,5 +191,30 @@ impl TaskPlanner {
         );
         self.apply(assignment.clone())?;
         Ok(assignment)
+    }
+}
+
+/// The candidates that can be started: one that is not on the list, or waits for another, is
+/// left out. When that leaves nothing, the first one's problem.
+fn usable_candidates(
+    open: &[TodoItem],
+    offered: Vec<Candidate>,
+) -> Result<Vec<Candidate>, PlannerError> {
+    let mut candidates: Vec<Candidate> = Vec::new();
+    let mut problem = PlannerError::BadPick(String::new());
+    for candidate in offered.into_iter().rev() {
+        if !open.iter().any(|todo| todo.id == candidate.todo_id) {
+            problem = PlannerError::BadPick(candidate.todo_id);
+        } else if let Err(error) = check_ready(open, &candidate.todo_id) {
+            problem = error;
+        } else {
+            candidates.retain(|other| other.todo_id != candidate.todo_id);
+            candidates.insert(0, candidate);
+        }
+    }
+    if candidates.is_empty() {
+        Err(problem)
+    } else {
+        Ok(candidates)
     }
 }

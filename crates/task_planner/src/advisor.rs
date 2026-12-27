@@ -889,19 +889,7 @@ pub(crate) fn appointment_text(request: &AppointmentRequest) -> String {
         .recent_changes
         .iter()
         .take(10)
-        .map(|record| {
-            format!(
-                "- {} | {} | reason: \"{}\" | {}",
-                record.at.format("%Y-%m-%d %H:%M UTC"),
-                change_summary(&record.change, record.before.as_ref()),
-                record.reason,
-                if record.approved {
-                    "approved"
-                } else {
-                    "rejected"
-                }
-            )
-        })
+        .map(past_change_line)
         .collect();
     let rules = if request.appointment_rules.trim().is_empty() {
         String::new()
@@ -1324,7 +1312,7 @@ pub(crate) fn pick_text(request: &PickRequest) -> String {
             format!(
                 "- {} (done {})",
                 done_record.title,
-                done_record.at.format("%Y-%m-%d %H:%M UTC")
+                local_minute(done_record.at)
             )
         })
         .collect();
@@ -1413,6 +1401,73 @@ fn describe(request: &ChangeKind, target_title: Option<&str>) -> String {
     }
 }
 
+/// An earlier request as it was asked: a switch names its to-do by the title kept with it, or
+/// (older records) by the one on the list.
+fn describe_past(change: &crate::model::ChangeRecord, open: &[TodoItem]) -> String {
+    let ChangeKind::SwitchTodo { todo_id } = &change.request else {
+        return describe(&change.request, None);
+    };
+    let title = change.target_title.as_deref().or_else(|| {
+        open.iter()
+            .find(|todo| &todo.id == todo_id)
+            .map(|todo| todo.title.as_str())
+    });
+    match title {
+        Some(title) => describe(&change.request, Some(title)),
+        None => "switch to another to-do (no longer on the list)".into(),
+    }
+}
+
+/// A time in the user's own time zone, like "Now" in the same question.
+fn local_minute(time: DateTime<Utc>) -> String {
+    time.with_timezone(&Local)
+        .format("%Y-%m-%d %H:%M")
+        .to_string()
+}
+
+/// One earlier to-do or appointment change, for the review of a new one.
+fn past_change_line(record: &TodoChangeRecord) -> String {
+    let title = |appointment: &Option<Appointment>| {
+        appointment
+            .as_ref()
+            .map(|appointment| appointment.title.clone())
+    };
+    // An appointment is told by its title: the change itself has only its id.
+    let summary = match &record.change {
+        TodoChange::EditAppointment { appointment, .. } => {
+            title(&record.appointment_before).map(|before| {
+                format!(
+                    "change the appointment \"{before}\" into \"{}\" ({})",
+                    appointment.title,
+                    local_minute(appointment.start)
+                )
+            })
+        }
+        TodoChange::RemoveAppointment { appointment_id } => {
+            title(&record.appointment).map(|removed| match occurrence_day(appointment_id) {
+                Some(day) => {
+                    format!("skip the repeating appointment \"{removed}\" on {day} only")
+                }
+                None => format!("remove the appointment \"{removed}\""),
+            })
+        }
+        _ => None,
+    };
+    format!(
+        "- {} | {} | reason: \"{}\" | {}",
+        local_minute(record.at),
+        summary.unwrap_or_else(|| change_summary(&record.change, record.before.as_ref())),
+        record.reason,
+        if record.approved {
+            "approved"
+        } else if record.ai_failed {
+            "not reviewed (the AI could not answer)"
+        } else {
+            "rejected"
+        }
+    )
+}
+
 pub(crate) fn review_text(request: &ReviewRequest) -> String {
     let past: Vec<String> = request
         .recent_requests
@@ -1421,8 +1476,8 @@ pub(crate) fn review_text(request: &ReviewRequest) -> String {
         .map(|change| {
             format!(
                 "- {} | {} | reason: \"{}\" | {}",
-                change.at.format("%Y-%m-%d %H:%M UTC"),
-                describe(&change.request, None),
+                local_minute(change.at),
+                describe_past(change, request.open),
                 change.reason,
                 if change.approved {
                     "approved"
@@ -1512,19 +1567,7 @@ pub(crate) fn todo_change_text(request: &TodoChangeRequest) -> String {
         .recent_changes
         .iter()
         .take(10)
-        .map(|record| {
-            format!(
-                "- {} | {} | reason: \"{}\" | {}",
-                record.at.format("%Y-%m-%d %H:%M UTC"),
-                change_summary(&record.change, record.before.as_ref()),
-                record.reason,
-                if record.approved {
-                    "approved"
-                } else {
-                    "rejected"
-                }
-            )
-        })
+        .map(past_change_line)
         .collect();
     // Where a to-do sits and what it waits for are told in words below, not as ids.
     let draft = |todo: &crate::model::ProposalInput| {
