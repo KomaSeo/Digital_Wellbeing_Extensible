@@ -166,6 +166,16 @@ jobs:
             Where-Object { $_.executable -and $_.target.name -eq "system_care" } |
             Select-Object -Last 1 -ExpandProperty executable
           & ..\..\scripts\run_test_as_system.ps1 -TestProgram $program -Arguments "the_folder_of_a_real_installer --nocapture"
+      # As the agent starts the Focus app.
+      - name: A program started as the user from session 0
+        shell: pwsh
+        working-directory: apps/service
+        run: |
+          $program = cargo test -p digital-wellbeing-service --locked --release --no-run --message-format=json 2>$null |
+            ForEach-Object { $_ | ConvertFrom-Json } |
+            Where-Object { $_.executable -and $_.profile.test -and $_.target.name -eq "digital-wellbeing-service" } |
+            Select-Object -Last 1 -ExpandProperty executable
+          & ..\..\scripts\run_test_as_system.ps1 -TestProgram $program -Arguments "a_program_started_as_the_user --ignored --nocapture"
       - name: Build
         run: cargo build --release --workspace --locked
 
@@ -385,7 +395,17 @@ jobs:
             if ((Get-Date) -gt $deadline) { throw "the agent did not start the Focus app" }
             Start-Sleep -Seconds 1
           }
+          # Without OpenGL the Focus app ends at once here. Started by the user's own hand it
+          # must end the same way: then the agent's way of starting it is not the reason.
+          Start-Sleep -Seconds 9
+          Select-String -Path $log -Pattern "the Focus app" | ForEach-Object { Write-Host $_.Line }
           $focus = @(Get-Process digital-wellbeing-focus -IncludeUserName -ErrorAction SilentlyContinue)
+          if (-not $focus) {
+            $byHand = Start-Process "$env:ProgramFiles\DigitalWellbeing\digital-wellbeing-focus.exe" -PassThru -RedirectStandardError "$work\focus-error.txt"
+            $null = $byHand.Handle  # keeps the exit code readable
+            if (-not $byHand.WaitForExit(20000)) { throw "the Focus app stays open when started by hand, but not when the agent starts it" }
+            Write-Host "Focus app started by hand: code $($byHand.ExitCode): $(Get-Content "$work\focus-error.txt" -Raw)"
+          }
           Write-Host "Focus app: $($focus | ForEach-Object { "pid $($_.Id), run by $($_.UserName)" })"
           if ($focus | Where-Object { $_.UserName -match "SYSTEM" }) { throw "the Focus app runs as SYSTEM" }
           Start-Sleep -Seconds 3

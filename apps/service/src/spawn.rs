@@ -330,3 +330,61 @@ pub fn run_visible(
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Run as SYSTEM in session 0, as the service runs (`scripts/run_test_as_system.ps1`): the
+    /// program gets the user's name, session, folders and desktop, so it can show a window.
+    #[test]
+    #[ignore = "needs SYSTEM and a logged-on user (CI)"]
+    fn a_program_started_as_the_user_shows_a_window_on_their_desktop() {
+        let session = user_sessions()
+            .into_iter()
+            .find(|session| session.active)
+            .expect("no user is logged on");
+        let answer = Path::new("C:\\Users\\Public\\dw-started-as-user.txt");
+        let _ = std::fs::remove_file(answer);
+        let script = format!(
+            "Add-Type -AssemblyName System.Windows.Forms; \
+             $form = New-Object System.Windows.Forms.Form; $form.Show(); \
+             [System.Windows.Forms.Application]::DoEvents(); \
+             $me = Get-Process -Id $PID; \
+             @($env:USERNAME, [Security.Principal.WindowsIdentity]::GetCurrent().Name, \
+             $me.SessionId, ($form.Visible -and $form.Handle -ne 0), \
+             (Test-Path $env:LOCALAPPDATA), $env:LOCALAPPDATA) -join '|' | \
+             Set-Content -Encoding utf8 '{}'",
+            answer.display()
+        );
+        let powershell =
+            Path::new("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+        let child = spawn_as_user(
+            session.id,
+            powershell,
+            &format!("-NoProfile -ExecutionPolicy Bypass -Command \"{script}\""),
+        )
+        .expect("could not start a program as the user");
+        for _ in 0..120 {
+            if !child.is_running() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        let text = std::fs::read_to_string(answer).expect("the program wrote no answer");
+        let _ = std::fs::remove_file(answer);
+        println!("{} (code {:?})", text.trim(), child.exit_code());
+        let parts: Vec<&str> = text
+            .trim()
+            .trim_start_matches('\u{feff}')
+            .split('|')
+            .collect();
+        assert_eq!(parts[0].to_lowercase(), session.user.to_lowercase());
+        assert!(parts[1]
+            .to_lowercase()
+            .ends_with(&format!("\\{}", session.user.to_lowercase())));
+        assert_eq!(parts[2], session.id.to_string());
+        assert_eq!(parts[3], "True", "no window");
+        assert_eq!(parts[4], "True", "no folder of the user");
+    }
+}

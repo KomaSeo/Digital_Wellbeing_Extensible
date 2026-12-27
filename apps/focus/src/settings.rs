@@ -2793,7 +2793,7 @@ impl SettingsTab {
                 match waits {
                     None => "적용했습니다. 지금부터 효력이 있습니다.".to_string(),
                     Some(scheduled) => format!(
-                        "예약했습니다. 확인 질문에 모두 \"네\"라고 답하면 이 항목의 변경이 한꺼번에 \
+                        "예약했습니다. 확인 질문에 모두 \"예\"라고 답하면 이 항목의 변경이 한꺼번에 \
                          적용되고, 그때까지는 지금 설정이 그대로 이어집니다. 첫 질문은 {}에 옵니다.",
                         local(scheduled.first_question_at)
                     ),

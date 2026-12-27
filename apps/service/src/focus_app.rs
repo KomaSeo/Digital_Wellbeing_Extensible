@@ -24,6 +24,8 @@ const TRY_AGAIN_AFTER: Duration = Duration::from_secs(10);
 const DESKTOP_WAIT: Duration = Duration::from_secs(60);
 /// How long the Run key's own start gets once the desktop is there.
 const RUN_KEY_TIME: Duration = Duration::from_secs(3);
+/// A Focus app that has ended by then did not stay open; the log says so.
+const SETTLE_TIME: Duration = Duration::from_secs(8);
 
 /// The sessions in which the program `executable_name` (lower case) runs.
 pub fn sessions_running(executable_name: &str) -> HashSet<u32> {
@@ -92,7 +94,18 @@ impl FocusAppStarter {
         }
         let program = crate::install::install_dir().join(app_identity::FOCUS_EXE);
         match spawn_as_user(self.session, &program, "") {
-            Ok(child) => info!("started the Focus app (pid {})", child.pid),
+            Ok(child) => {
+                info!("started the Focus app (pid {})", child.pid);
+                thread::spawn(move || {
+                    thread::sleep(SETTLE_TIME);
+                    if let Some(code) = child.exit_code() {
+                        warn!(
+                            "the Focus app (pid {}) did not stay open (code {code})",
+                            child.pid
+                        );
+                    }
+                });
+            }
             Err(error) => warn!("could not start the Focus app: {error}"),
         }
     }

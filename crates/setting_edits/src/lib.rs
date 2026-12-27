@@ -381,7 +381,7 @@ pub fn item_of(file: &SettingsFile, path: &[String]) -> Vec<Vec<String>> {
     };
     file.items
         .iter()
-        .find(|item| item.iter().any(|setting| holds(setting)))
+        .find(|item| item.iter().any(holds))
         .map_or_else(
             || vec![path.to_vec()],
             |item| {
