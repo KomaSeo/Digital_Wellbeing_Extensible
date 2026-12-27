@@ -314,6 +314,91 @@ jobs:
           netsh advfirewall firewall delete rule name="Digital Wellbeing Sync" | Out-Null
           exit 0
 
+      # An update in strict mode (protected for good by the end-to-end step above): the update
+      # guard, run as the service runs it (SYSTEM, session 0), with a stand-in for the setup
+      # program. The screen of this session is covered, no program is closed, and the new
+      # agent starts the Focus app again.
+      - name: An update covers the screen and closes nothing
+        timeout-minutes: 8
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $data = "C:\ProgramData\DigitalWellbeing"
+          $work = "C:\dw-update-test"
+          New-Item -ItemType Directory -Force $work, screenshots | Out-Null
+          Copy-Item target\release\digital-wellbeing-service.exe $work
+          $setup = "$work\setup-stand-in.cmd"
+          Set-Content $setup @"
+          @echo off
+          ping -n 26 127.0.0.1 >nul
+          "$PWD\target\release\digital-wellbeing-service.exe" install --manage-all
+          exit /b %errorlevel%
+          "@
+          # A program of the user that is not one of Windows' own: closed by updates up to rc.155.
+          $bystander = Start-Process pwsh -ArgumentList "-NoProfile","-Command","Start-Sleep 600" -PassThru
+          $session = (Get-Process -Id $PID).SessionId
+          $guard = Start-Job -WorkingDirectory $PWD -ArgumentList "$work\digital-wellbeing-service.exe", $setup {
+            param($program, $setup)
+            & .\scripts\run_test_as_system.ps1 -TestProgram $program -Arguments "self-update-guard $setup" -LimitMinutes 4
+          }
+          function Covers { @(Get-CimInstance Win32_Process -Filter "Name = 'digital-wellbeing-service.exe'" |
+            Where-Object { $_.CommandLine -match "update-cover" -and $_.SessionId -eq $session }) }
+          $deadline = (Get-Date).AddSeconds(40)
+          while (-not (Covers) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
+          $cover = Covers
+          if (-not $cover) { Receive-Job $guard; throw "no cover runs in session $session" }
+          $owner = Invoke-CimMethod -InputObject $cover[0] -MethodName GetOwner
+          Write-Host "cover: pid $($cover[0].ProcessId), run by $($owner.User)"
+          if ($owner.User -ne "SYSTEM") { throw "the user could end the cover" }
+          Start-Sleep -Seconds 8
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          function Shoot($name) {
+            $area = [System.Windows.Forms.SystemInformation]::VirtualScreen
+            $image = New-Object System.Drawing.Bitmap $area.Width, $area.Height
+            [System.Drawing.Graphics]::FromImage($image).CopyFromScreen($area.Location, [System.Drawing.Point]::Empty, $area.Size)
+            $image.Save("$PWD\screenshots\$name.png")
+            $image
+          }
+          $image = Shoot "update-cover"
+          foreach ($corner in @(@(3, 3), @(($image.Width - 4), ($image.Height - 4)))) {
+            $color = $image.GetPixel($corner[0], $corner[1])
+            Write-Host "corner $corner : $color"
+            if ($color.R -ne 0x1E -or $color.G -ne 0x22 -or $color.B -ne 0x28) { throw "the screen is not covered at $corner" }
+          }
+          if ($bystander.HasExited) { throw "the update closed a program" }
+
+          Wait-Job $guard -Timeout 240 | Out-Null
+          Receive-Job $guard
+          if ($guard.State -ne "Completed") { throw "the update guard is $($guard.State)" }
+          if (Covers) { throw "the screen is still covered after the update" }
+          if ($bystander.HasExited) { throw "the update closed a program" }
+          Stop-Process -Id $bystander.Id
+          $state = Get-Content "$data\self_update.json" -Raw | ConvertFrom-Json
+          Write-Host ($state.last_install | ConvertTo-Json)
+          if (-not $state.last_install.succeeded) { throw "the update is recorded as failed" }
+          if ((Get-Service DigitalWellbeing).Status -ne "Running") { throw "the service does not run after the update" }
+          # The new agent starts the Focus app as the user (without a graphics card it may not
+          # stay open here, so its start in the log is what counts).
+          $log = "$data\logs\agent-session$session.log"
+          $deadline = (Get-Date).AddSeconds(30)
+          while (-not (Select-String -Path $log -Pattern "started the Focus app" -Quiet)) {
+            if ((Get-Date) -gt $deadline) { throw "the agent did not start the Focus app" }
+            Start-Sleep -Seconds 1
+          }
+          $focus = @(Get-Process digital-wellbeing-focus -IncludeUserName -ErrorAction SilentlyContinue)
+          Write-Host "Focus app: $($focus | ForEach-Object { "pid $($_.Id), run by $($_.UserName)" })"
+          if ($focus | Where-Object { $_.UserName -match "SYSTEM" }) { throw "the Focus app runs as SYSTEM" }
+          Start-Sleep -Seconds 3
+          Shoot "after-update" | Out-Null
+          exit 0
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-screenshots
+          path: screenshots/*.png
+          if-no-files-found: ignore
+
       - name: Service and agent logs
         if: always()
         shell: pwsh

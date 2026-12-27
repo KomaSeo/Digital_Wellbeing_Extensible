@@ -26,7 +26,9 @@
 //! whose time is up until the user reports on it.
 //! In every lock but a broken connection, nothing is closed: the Focus app covers every
 //! screen, always in front ([`Lockdown::covers_screen`]); only a program kept in front of it
-//! is closed, and every program when the Focus app does not run.
+//! is closed. When the Focus app does not run (the PC was just turned on, an update just
+//! finished, or the user ended it), the agent starts it; only when that has not worked for
+//! [`FOCUS_APP_GRACE`] in all is every program closed ([`FocusAppPresence`]).
 //! Walkthrough (Korean): `docs/ai_window_check.md` 5.13.
 
 use ai_client::connection::{Connection, KeyProblem};
@@ -253,10 +255,122 @@ pub const COVER_GRACE: Duration = Duration::from_secs(5);
 /// The program in front: process id and name.
 pub type ForegroundSource = Arc<dyn Fn() -> Option<(u32, String)> + Send + Sync>;
 
+/// How long the Focus app may be missing in all during locks that cover the screen before
+/// every program is closed instead. Generous, because a slow PC takes a while after logon.
+pub const FOCUS_APP_GRACE: Duration = Duration::from_secs(120);
+
+/// How long the Focus app must run without a break before its missing time starts from zero
+/// again. Long, so ending the Focus app over and over does not keep the lock away.
+pub const FOCUS_APP_SETTLED: Duration = Duration::from_secs(600);
+
+/// How long a Focus app that has just started may take to cover the screen; until then no
+/// program is closed for being in front.
+pub const FOCUS_APP_START_TIME: Duration = Duration::from_secs(20);
+
+/// The longest time counted between two looks (the PC may have slept in between).
+const LONGEST_STEP: Duration = Duration::from_secs(5);
+
+/// Responsibility: Count how long the Focus app has been running, and how long it has been
+/// missing while a lock needed it to cover the screen.
+#[derive(Debug, Default)]
+pub struct FocusAppPresence {
+    running: Duration,
+    missing: Duration,
+    last_look: Option<Instant>,
+}
+
+impl FocusAppPresence {
+    /// Count the time since the last look: the Focus app runs or not, and a lock that covers
+    /// the screen needs it or not.
+    fn look(&mut self, now: Instant, runs: bool, needed: bool) {
+        let step = self
+            .last_look
+            .replace(now)
+            .map_or(Duration::ZERO, |last| now.saturating_duration_since(last))
+            .min(LONGEST_STEP);
+        if runs {
+            self.running += step;
+            if self.running >= FOCUS_APP_SETTLED {
+                self.missing = Duration::ZERO;
+            }
+        } else {
+            self.running = Duration::ZERO;
+            if needed {
+                self.missing += step;
+            }
+        }
+    }
+
+    /// It was missing too long: the programs close instead.
+    fn given_up(&self) -> bool {
+        self.missing >= FOCUS_APP_GRACE
+    }
+
+    /// It has had time to cover the screen.
+    fn has_started(&self) -> bool {
+        self.running >= FOCUS_APP_START_TIME
+    }
+}
+
+/// Responsibility: Find the program that has stayed in front of a covering window for
+/// [`COVER_GRACE`] (Alt+Tab, a window kept on top): the last resort of a covered screen.
+pub struct HeldInFront {
+    foreground: ForegroundSource,
+    /// The program in front, and since when.
+    since: Mutex<Option<(u32, Instant)>>,
+}
+
+impl HeldInFront {
+    pub fn new(foreground: ForegroundSource) -> Self {
+        Self {
+            foreground,
+            since: Mutex::new(None),
+        }
+    }
+
+    /// Nothing covers the screen now: the next program in front starts its own grace.
+    pub fn forget(&self) {
+        *self.since.lock() = None;
+    }
+
+    /// The program to close now, if any: in front long enough and not spared (see [`spared`];
+    /// `kept` names the caller's further exceptions).
+    pub fn to_close<'processes>(
+        &self,
+        processes: &'processes [ProcessSnapshot],
+        kept: impl Fn(&str) -> bool,
+    ) -> Option<&'processes ProcessSnapshot> {
+        let mut since = self.since.lock();
+        let in_front = (self.foreground)().and_then(|(process_id, _)| {
+            processes
+                .iter()
+                .find(|process| process.pid == process_id)
+                .filter(|process| !spared(process, &kept))
+        });
+        let Some(process) = in_front else {
+            *since = None;
+            return None;
+        };
+        match *since {
+            Some((front, front_since)) if front == process.pid => {
+                if front_since.elapsed() < COVER_GRACE {
+                    return None;
+                }
+                *since = None;
+                Some(process)
+            }
+            _ => {
+                *since = Some((process.pid, Instant::now()));
+                None
+            }
+        }
+    }
+}
+
 /// Responsibility: Ask the enforcer to close what a lockdown does not allow: while the Focus
-/// app covers the screen, only a program kept in front of it for [`COVER_GRACE`]; otherwise
-/// (a broken connection, or the Focus app is not running) every program the lockdown does
-/// not spare.
+/// app covers the screen, only a program kept in front of it for [`COVER_GRACE`]; while the
+/// Focus app is still starting, nothing; otherwise (a broken connection, or the Focus app
+/// cannot be started) every program the lockdown does not spare.
 pub struct LockdownRule {
     /// The lockdown in force now.
     active: Arc<dyn Fn() -> Option<Lockdown> + Send + Sync>,
@@ -264,9 +378,10 @@ pub struct LockdownRule {
     /// Close programs. Off on Linux, where the agent's "session" is every process of the
     /// user, the developer's tools included.
     closes_programs: bool,
-    foreground: ForegroundSource,
-    /// A program in front of the covering Focus app, and since when.
-    in_front_since: Mutex<Option<(u32, Instant)>>,
+    held_in_front: HeldInFront,
+    /// Start the Focus app, asked for on every look while a covering lock misses it.
+    start_focus_app: Arc<dyn Fn() + Send + Sync>,
+    focus_app: Mutex<FocusAppPresence>,
 }
 
 impl LockdownRule {
@@ -275,53 +390,16 @@ impl LockdownRule {
         settings: AiFocusStore,
         closes_programs: bool,
         foreground: ForegroundSource,
+        start_focus_app: Arc<dyn Fn() + Send + Sync>,
     ) -> Self {
         Self {
             active,
             settings,
             closes_programs,
-            foreground,
-            in_front_since: Mutex::new(None),
+            held_in_front: HeldInFront::new(foreground),
+            start_focus_app,
+            focus_app: Mutex::new(FocusAppPresence::default()),
         }
-    }
-
-    /// The last resort while the Focus app covers the screen: a program the lockdown does not
-    /// spare that has stayed in front (Alt+Tab, a window kept on top) for [`COVER_GRACE`].
-    fn held_in_front(
-        &self,
-        processes: &[ProcessSnapshot],
-        config: &ai_window_check::AiFocusConfig,
-        lockdown: &Lockdown,
-    ) -> Vec<BlockEvent> {
-        let mut in_front_since = self.in_front_since.lock();
-        let Some((process_id, _)) = (self.foreground)() else {
-            *in_front_since = None;
-            return Vec::new();
-        };
-        let Some(process) = processes
-            .iter()
-            .find(|process| process.pid == process_id)
-            .filter(|process| !spared(process, |name| config.is_always_allowed(name)))
-        else {
-            *in_front_since = None;
-            return Vec::new();
-        };
-        match *in_front_since {
-            Some((front, since)) if front == process_id => {
-                if since.elapsed() >= COVER_GRACE {
-                    *in_front_since = None;
-                    return vec![BlockEvent::new(
-                        process,
-                        format!(
-                            "모든 앱이 잠긴 동안 Focus 앱을 가리고 앞에 있어서 닫음: {}",
-                            lockdown.reason
-                        ),
-                    )];
-                }
-            }
-            _ => *in_front_since = Some((process_id, Instant::now())),
-        }
-        Vec::new()
     }
 }
 
@@ -340,23 +418,56 @@ impl BlockRule for LockdownRule {
          and Windows' own programs (the Settings app among them) is closed, Claude Desktop \
          included. In the other locks (no task, \
          paused, time up, login) the Focus app covers the screen and only a program kept in front of it \
-         is closed (every program, when the Focus app is not running)."
+         is closed (every program, when the Focus app cannot be started for two minutes)."
     }
 
     fn evaluate(&self, processes: &[ProcessSnapshot]) -> Vec<BlockEvent> {
         if !self.closes_programs {
             return Vec::new();
         }
-        let Some(lockdown) = (self.active)() else {
-            *self.in_front_since.lock() = None;
-            return Vec::new();
-        };
-        let config = self.settings.get();
+        let lockdown = (self.active)();
+        let covers_screen = lockdown
+            .as_ref()
+            .is_some_and(|lockdown| lockdown.covers_screen);
         let focus_app_runs = processes
             .iter()
             .any(|process| normalize_process_name(&process.name) == FOCUS_APP);
-        if lockdown.covers_screen && focus_app_runs {
-            return self.held_in_front(processes, &config, &lockdown);
+        let (has_started, given_up) = {
+            let mut focus_app = self.focus_app.lock();
+            focus_app.look(Instant::now(), focus_app_runs, covers_screen);
+            (focus_app.has_started(), focus_app.given_up())
+        };
+        let Some(lockdown) = lockdown else {
+            self.held_in_front.forget();
+            return Vec::new();
+        };
+        let config = self.settings.get();
+        if covers_screen && focus_app_runs {
+            if !has_started {
+                self.held_in_front.forget();
+                return Vec::new();
+            }
+            return self
+                .held_in_front
+                .to_close(processes, |name| config.is_always_allowed(name))
+                .map(|process| {
+                    BlockEvent::new(
+                        process,
+                        format!(
+                            "모든 앱이 잠긴 동안 Focus 앱을 가리고 앞에 있어서 닫음: {}",
+                            lockdown.reason
+                        ),
+                    )
+                })
+                .into_iter()
+                .collect();
+        }
+        self.held_in_front.forget();
+        if covers_screen {
+            (self.start_focus_app)();
+            if !given_up {
+                return Vec::new();
+            }
         }
         processes
             .iter()
@@ -386,6 +497,7 @@ impl BlockRule for LockdownRule {
 mod tests {
     use super::*;
     use ai_window_check::AiFocusConfig;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn process(name: &str, exe: &str) -> ProcessSnapshot {
         ProcessSnapshot {
@@ -509,6 +621,7 @@ mod tests {
             AiFocusStore::in_memory(config),
             true,
             Arc::new(|| None),
+            Arc::new(|| {}),
         );
         let processes = [
             process("steam.exe", r"C:\Program Files (x86)\Steam\steam.exe"),
@@ -561,7 +674,10 @@ mod tests {
             AiFocusStore::in_memory(AiFocusConfig::default()),
             true,
             Arc::new(|| None),
+            Arc::new(|| {}),
         );
+        // The Focus app is not among the programs, and could not be started for a while.
+        rule.focus_app.lock().missing = FOCUS_APP_GRACE;
         let closed: Vec<String> = rule
             .evaluate(&processes)
             .into_iter()
@@ -583,6 +699,7 @@ mod tests {
             AiFocusStore::in_memory(AiFocusConfig::default()),
             true,
             Arc::new(|| None),
+            Arc::new(|| {}),
         );
         assert!(off.evaluate(&processes).is_empty());
     }
@@ -608,11 +725,16 @@ mod tests {
         assert!(broken.is_some_and(|locked| !locked.covers_screen));
         let front: Arc<Mutex<Option<(u32, String)>>> = Arc::new(Mutex::new(None));
         let shown = Arc::clone(&front);
+        let starts_asked = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&starts_asked);
         let rule = LockdownRule::new(
             Arc::new(move || waiting.clone()),
             AiFocusStore::in_memory(AiFocusConfig::default()),
             true,
             Arc::new(move || shown.lock().clone()),
+            Arc::new(move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+            }),
         );
         let with_id = |pid: u32, name: &str, exe: &str| ProcessSnapshot {
             pid,
@@ -642,6 +764,11 @@ mod tests {
                 .map(|event| event.process_name)
                 .collect()
         };
+        // The Focus app has just started: a program in front of it is left alone.
+        in_front(11, "steam.exe");
+        *rule.held_in_front.since.lock() = Some((11, Instant::now() - COVER_GRACE));
+        assert!(closed(&rule).is_empty());
+        rule.focus_app.lock().running = FOCUS_APP_START_TIME;
         // The Focus app in front: nothing is closed, Word and Steam stay open behind it.
         in_front(10, "digital-wellbeing-focus.exe");
         assert!(closed(&rule).is_empty());
@@ -649,18 +776,54 @@ mod tests {
         in_front(11, "steam.exe");
         assert!(closed(&rule).is_empty());
         // ... but once it has stayed in front for the grace time, it alone is closed.
-        *rule.in_front_since.lock() = Some((11, Instant::now() - COVER_GRACE));
+        *rule.held_in_front.since.lock() = Some((11, Instant::now() - COVER_GRACE));
         assert_eq!(closed(&rule), ["steam.exe"]);
         // Another program in front starts its own grace time.
         in_front(12, "WINWORD.EXE");
         assert!(closed(&rule).is_empty());
         // Windows' own programs (the taskbar) are never closed.
         in_front(13, "explorer.exe");
-        *rule.in_front_since.lock() = Some((13, Instant::now() - COVER_GRACE));
+        *rule.held_in_front.since.lock() = Some((13, Instant::now() - COVER_GRACE));
         assert!(closed(&rule).is_empty());
-        // Without the Focus app nothing covers the screen: everything closes as before.
+        // Without the Focus app (the PC was just turned on, an update just finished) the agent
+        // starts it and closes nothing ...
         let without_focus_app = &processes[1..];
+        assert_eq!(starts_asked.load(Ordering::SeqCst), 0);
+        assert!(rule.evaluate(without_focus_app).is_empty());
+        assert_eq!(starts_asked.load(Ordering::SeqCst), 1);
+        // ... until it has been missing for the whole grace: everything closes.
+        rule.focus_app.lock().missing = FOCUS_APP_GRACE;
         let events = rule.evaluate(without_focus_app);
         assert_eq!(events.len(), 2, "Steam and Word");
+        assert_eq!(starts_asked.load(Ordering::SeqCst), 2, "still tried");
+    }
+
+    #[test]
+    fn ending_the_focus_app_over_and_over_uses_the_grace_up() {
+        let mut presence = FocusAppPresence::default();
+        let mut now = Instant::now();
+        presence.look(now, false, true);
+        let mut rounds = 0;
+        // Ended again a few seconds after every start.
+        while !presence.given_up() {
+            now += Duration::from_secs(2);
+            presence.look(now, false, true);
+            now += Duration::from_secs(4);
+            presence.look(now, true, true);
+            rounds += 1;
+        }
+        assert_eq!(rounds, 60, "two minutes in all, two seconds at a time");
+        // Running for a while without a break gives the grace back.
+        for _ in 0..FOCUS_APP_SETTLED.as_secs() {
+            now += Duration::from_secs(1);
+            presence.look(now, true, true);
+        }
+        assert!(!presence.given_up());
+        // Missing while no lock needs it costs nothing, and a night's sleep counts as seconds.
+        now += Duration::from_secs(5);
+        presence.look(now, false, false);
+        now += Duration::from_secs(8 * 3600);
+        presence.look(now, false, true);
+        assert_eq!(presence.missing, LONGEST_STEP);
     }
 }

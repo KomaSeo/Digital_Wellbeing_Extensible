@@ -1,5 +1,5 @@
-//! Responsibility: Wrap the Win32 calls that list logged-on sessions and start a SYSTEM process
-//! inside a given session.
+//! Responsibility: Wrap the Win32 calls that list logged-on sessions and start a process inside
+//! a given session, as SYSTEM or as the user logged on there.
 
 use std::ffi::c_void;
 use std::io;
@@ -11,14 +11,15 @@ use windows_sys::Win32::Security::{
     DuplicateTokenEx, SecurityIdentification, SetTokenInformation, TokenPrimary, TokenSessionId,
     TOKEN_ALL_ACCESS,
 };
+use windows_sys::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
 use windows_sys::Win32::System::RemoteDesktop::{
-    WTSActive, WTSDisconnected, WTSEnumerateSessionsW, WTSFreeMemory, WTS_CURRENT_SERVER_HANDLE,
-    WTS_SESSION_INFOW,
+    WTSActive, WTSDisconnected, WTSEnumerateSessionsW, WTSFreeMemory, WTSQueryUserToken,
+    WTS_CURRENT_SERVER_HANDLE, WTS_SESSION_INFOW,
 };
 use windows_sys::Win32::System::Threading::{
     CreateProcessAsUserW, GetCurrentProcess, GetExitCodeProcess, OpenProcessToken, ResumeThread,
-    TerminateProcess, WaitForSingleObject, CREATE_NO_WINDOW, CREATE_SUSPENDED, PROCESS_INFORMATION,
-    STARTUPINFOW,
+    TerminateProcess, WaitForSingleObject, CREATE_NO_WINDOW, CREATE_SUSPENDED,
+    CREATE_UNICODE_ENVIRONMENT, PROCESS_INFORMATION, STARTUPINFOW,
 };
 
 /// Responsibility: Describe one logged-on user session (id and user name).
@@ -146,6 +147,62 @@ pub fn spawn_in_session(session: u32, executable: &Path, arguments: &str) -> io:
         })();
         CloseHandle(token);
         result
+    }
+}
+
+/// Start `executable arguments` on `session`'s desktop as the user logged on there, with that
+/// user's own rights and environment, as if they had started it. Only SYSTEM may do this.
+pub fn spawn_as_user(session: u32, executable: &Path, arguments: &str) -> io::Result<Child> {
+    let mut desktop = wide("winsta0\\default");
+    let mut command_line = wide(&format!("\"{}\" {arguments}", executable.display()));
+    let folder = executable
+        .parent()
+        .map(|folder| wide(&folder.display().to_string()));
+    // SAFETY: the token and the environment block are released before returning; pointers
+    // passed to Win32 point at live, NUL-terminated buffers.
+    unsafe {
+        let mut token: HANDLE = null_mut();
+        // With User Account Control this is the user's everyday token, also for an
+        // administrator.
+        if WTSQueryUserToken(session, &mut token) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut environment: *mut c_void = null_mut();
+        if CreateEnvironmentBlock(&mut environment, token, 0) == 0 {
+            let error = io::Error::last_os_error();
+            CloseHandle(token);
+            return Err(error);
+        }
+        let mut startup: STARTUPINFOW = zeroed();
+        startup.cb = size_of::<STARTUPINFOW>() as u32;
+        startup.lpDesktop = desktop.as_mut_ptr();
+        let mut process_info: PROCESS_INFORMATION = zeroed();
+        let created = CreateProcessAsUserW(
+            token,
+            std::ptr::null(),
+            command_line.as_mut_ptr(),
+            null_mut(),
+            null_mut(),
+            0,
+            CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW,
+            environment,
+            folder
+                .as_ref()
+                .map_or(std::ptr::null(), |folder| folder.as_ptr()),
+            &startup,
+            &mut process_info,
+        );
+        let error = io::Error::last_os_error();
+        DestroyEnvironmentBlock(environment);
+        CloseHandle(token);
+        if created == 0 {
+            return Err(error);
+        }
+        CloseHandle(process_info.hThread);
+        Ok(Child {
+            process: process_info.hProcess,
+            pid: process_info.dwProcessId,
+        })
     }
 }
 

@@ -3636,73 +3636,86 @@ fn cheat_in_strict_mode(
 }
 
 #[test]
-fn giving_less_cheat_time_is_stricter_and_more_is_scheduled() {
+fn the_cheat_settings_change_at_once_or_wait_as_a_whole() {
     let list = |entries: &[&str]| -> Vec<String> {
         entries.iter().map(|entry| entry.to_string()).collect()
     };
     let before = crate::CheatConfig {
         mode: crate::CheatMode::Charge,
-        charges: list(&["0123456 05:00 60", "56 12:00 30"]),
+        charges: list(&["0123456 00:00 60"]),
         hours_limited: true,
         hours: list(&["56 10:00-23:00"]),
         ..Default::default()
     };
-    // Fewer minutes at one moment and more at another: the fewer at once, the more later, and
-    // never a time without the charge.
-    let wanted = crate::CheatConfig {
-        charges: list(&["0123456 05:00 40", "56 12:00 50"]),
-        ..before.clone()
+    let at_once = |from: &crate::CheatConfig, wanted: &crate::CheatConfig| {
+        let (now, later) = cheat_in_strict_mode(from, wanted);
+        assert_eq!(&later, wanted);
+        assert_eq!(&now, wanted, "at once");
     };
-    let (now, later) = cheat_in_strict_mode(&before, &wanted);
-    let table = |charges: &[String]| crate::ChargeTable::of(charges);
-    assert_eq!(
-        table(&now.charges),
-        table(&list(&["0123456 05:00 40", "56 12:00 30"]))
+    let waits = |from: &crate::CheatConfig, wanted: &crate::CheatConfig| {
+        let (now, later) = cheat_in_strict_mode(from, wanted);
+        assert_eq!(&later, wanted);
+        assert_eq!(&now, from, "nothing of it is in force before the rest");
+    };
+    // The owner's example: an hour at midnight becoming four times 15 minutes. Never a time
+    // with 15 minutes a day only.
+    waits(
+        &before,
+        &crate::CheatConfig {
+            charges: list(&[
+                "0123456 00:00 15",
+                "0123456 06:00 15",
+                "0123456 12:00 15",
+                "0123456 18:00 15",
+            ]),
+            ..before.clone()
+        },
     );
-    assert_eq!(table(&later.charges), table(&wanted.charges));
-    // Another weekday for the same charge: the old weekdays go on meanwhile.
-    let wanted = crate::CheatConfig {
-        charges: list(&["0123456 05:00 60", "456 12:00 30"]),
+    // Fewer minutes with nothing gained elsewhere: at once, though an entry is added.
+    let fewer = crate::CheatConfig {
+        charges: list(&["0123456 00:00 30"]),
         ..before.clone()
     };
-    let (now, later) = cheat_in_strict_mode(&before, &wanted);
-    assert_eq!(now.charges, before.charges);
-    assert_eq!(later.charges.len(), 2);
-    assert_eq!(table(&later.charges), table(&wanted.charges));
-    // Hours moved an hour later: the hour that goes is gone at once, the new one waits.
-    let wanted = crate::CheatConfig {
-        hours: list(&["56 11:00-00:00"]),
-        ..before.clone()
-    };
-    let (now, later) = cheat_in_strict_mode(&before, &wanted);
-    assert_eq!(now.hours, list(&["56 11:00-23:00"]));
-    assert_eq!(later, wanted);
-    // Setting hours where there were none is stricter as a whole.
+    at_once(&before, &fewer);
+    // The same with more hours: the fewer minutes wait too.
+    waits(
+        &before,
+        &crate::CheatConfig {
+            hours: list(&["56 11:00-00:00"]),
+            ..fewer.clone()
+        },
+    );
+    // Setting hours where there were none, or limiting one use, is stricter as a whole.
     let free = crate::CheatConfig {
         hours_limited: false,
         hours: Vec::new(),
         ..before.clone()
     };
-    assert_eq!(cheat_in_strict_mode(&free, &before).0, before);
-    // So is limiting one use; gathering minutes, or any time again, waits.
+    at_once(&free, &before);
+    waits(&before, &free);
     let limited = crate::CheatConfig {
         use_limited: true,
         use_minutes: 45,
         rest_minutes: 10,
         ..before.clone()
     };
-    assert_eq!(cheat_in_strict_mode(&before, &limited).0, limited);
-    assert_eq!(cheat_in_strict_mode(&limited, &before).0.use_minutes, 30);
-    assert!(cheat_in_strict_mode(&limited, &before).0.use_limited);
+    at_once(&before, &limited);
+    waits(&limited, &before);
+    // Gathering minutes waits; no longer gathering them does not.
     let gathering = crate::CheatConfig {
         carry_over: true,
         carry_limit_minutes: 300,
         ..before.clone()
     };
-    assert_eq!(cheat_in_strict_mode(&before, &gathering).0, before);
-    assert!(!cheat_in_strict_mode(&gathering, &before).0.carry_over);
-    assert_eq!(cheat_in_strict_mode(&free, &before).1, before);
-    assert!(cheat_in_strict_mode(&before, &free).0.hours_limited);
+    waits(&before, &gathering);
+    waits(
+        &gathering,
+        &crate::CheatConfig {
+            carry_over: false,
+            carry_limit_minutes: 600,
+            ..before.clone()
+        },
+    );
 }
 
 #[test]

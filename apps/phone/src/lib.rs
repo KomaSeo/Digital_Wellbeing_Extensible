@@ -84,6 +84,8 @@ impl Phone {
                 info!("the login changed; the agent starts again when the app opens next");
                 std::process::exit(0);
             }),
+            // The phone app is the window itself.
+            start_focus_app: Arc::new(|| {}),
         })
         .map_err(|error| format!("{error:#}"))?;
         info!("agent started");

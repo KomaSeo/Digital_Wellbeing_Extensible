@@ -21,6 +21,8 @@
 //!     logs\
 //! ```
 
+#[cfg(windows)]
+pub mod covering_window;
 pub mod lockdown;
 pub mod login;
 pub mod model_catalog;

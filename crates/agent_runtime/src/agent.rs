@@ -70,6 +70,9 @@ pub struct AgentSetup {
     /// What to do when the login of the session changes: the PC agent ends (the service starts
     /// it again with the new login's files).
     pub on_login_change: Box<dyn Fn() + Send + Sync>,
+    /// Start the Focus app in this session when it does not run; called again and again while
+    /// a lock that covers the screen misses it, so it must return at once and limit its tries.
+    pub start_focus_app: Arc<dyn Fn() + Send + Sync>,
 }
 
 /// Responsibility: Hold a started agent: its user API and the thread that keeps it running.
@@ -88,6 +91,7 @@ pub fn start(setup: AgentSetup) -> anyhow::Result<RunningAgent> {
         closes_programs,
         serves_tcp,
         on_login_change,
+        start_focus_app,
     } = setup;
     let ai_store = AiFocusStore::open_read_only(machine::ai_focus_path())?;
     // With sync logins, the files of the login this account used (the same on every PC);
@@ -140,7 +144,8 @@ pub fn start(setup: AgentSetup) -> anyhow::Result<RunningAgent> {
         enforcer.register_rule(window_check.rule());
         // Protected settings and a broken AI connection: every app but the browsers (Claude pages
         // only, see the monitor) is closed until the key works again. The other locks close
-        // nothing while the Focus app covers the screen, but a program kept in front of it.
+        // nothing while the Focus app covers the screen (it is started when it does not run), but a
+        // program kept in front of it.
         let front_monitor = Arc::clone(&monitor);
         enforcer.register_rule(Arc::new(LockdownRule::new(
             Arc::clone(&lockdown_now),
@@ -151,6 +156,7 @@ pub fn start(setup: AgentSetup) -> anyhow::Result<RunningAgent> {
                     .foreground_window()
                     .map(|front| (front.pid, front.process_name))
             }),
+            start_focus_app,
         )));
     }
     let probe_store = ai_store.clone();

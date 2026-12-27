@@ -14,7 +14,8 @@
 //!   takes effect at once, so the user can set everything up;
 //! - **protected** ([`protect`], one way; nothing in the program turns it off): a saved file
 //!   is split into edits ([`crate::setting_edits`]). Edits that make the rules stricter (block
-//!   more, allow less, check more closely) take effect at once. The others are kept as a
+//!   more, allow less, check more closely) take effect at once, unless the same item of the
+//!   settings has a looser one too: an item changes as a whole. The others are kept as a
 //!   scheduled update ([`Reservation`], `settings_reservations.json`). The set interval (by
 //!   default two days) after it was scheduled the Focus app asks "is this update really
 //!   right?"; each "yes" ([`answer`]) brings the next question the same interval after the
@@ -77,6 +78,25 @@ pub fn split(name: &str, edits: Vec<Edit>, in_force: &Value) -> (Vec<Edit>, Vec<
         Some(file) => setting_edits::split(file, edits, in_force),
         None => (Vec::new(), edits),
     }
+}
+
+/// Which of `edits` wait for the confirmations in strict mode, once `whole` (every change of
+/// the file `name` from what is in force, these edits included) is saved: the ones of an item
+/// that is scheduled.
+pub fn waiting(name: &str, edits: &[Edit], whole: Vec<Edit>, in_force: &Value) -> Vec<Edit> {
+    let Some(file) = SETTINGS_FILES.iter().find(|file| file.name == name) else {
+        return edits.to_vec();
+    };
+    let items: Vec<Vec<Vec<String>>> = split(name, whole, in_force)
+        .1
+        .iter()
+        .map(|edit| setting_edits::item_of(file, edit.path()))
+        .collect();
+    edits
+        .iter()
+        .filter(|edit| items.contains(&setting_edits::item_of(file, edit.path())))
+        .cloned()
+        .collect()
 }
 
 /// "Yes" answers in a row that put a scheduled update in force, for updates scheduled by
@@ -870,7 +890,7 @@ pub fn questions_due(data_directory: &Path, now: DateTime<Utc>) -> usize {
 }
 
 /// Save `content` as the editable file `name`. During setup it takes effect at once. Once
-/// protected, the edits that make the rules stricter take effect at once and the looser ones
+/// protected, the items that only get stricter change at once, and the edits of the others
 /// become a scheduled update (replacing the earlier scheduled update of this file, whose
 /// answers are lost, unless it holds exactly the same edits). Refused when `content` does not
 /// parse as that file's settings. Edits of the settings in `fix_now` (paths of keys; the API
@@ -1902,6 +1922,49 @@ mod tests {
         assert_eq!(in_force(&data_directory, "ai_focus")["model"], "cheap");
         let reservations = snapshot(&data_directory).unwrap().reservations;
         assert!(reservations.scheduled.is_empty(), "{reservations:?}");
+    }
+
+    /// The owner: "항목별로 적용시기를 통일해줘".
+    #[test]
+    fn an_item_of_the_settings_changes_as_a_whole() {
+        let data_directory = temp_dir("item");
+        let start = Utc::now();
+        let before = json!({ "always_allow": ["a.exe"], "strikes_to_block": 2,
+            "check_interval_secs": 60 });
+        put(&data_directory, start, "ai_focus", &before, "", &[]).unwrap();
+        protect(&data_directory, start, test_protection()).unwrap();
+        // One allowed program for another, and fewer strikes with rarer checks: each item has
+        // a looser edit, so nothing changes yet.
+        let mut saved = json!({ "always_allow": ["b.exe"], "strikes_to_block": 1,
+            "check_interval_secs": 90 });
+        let outcome = put(&data_directory, start, "ai_focus", &saved, "", &[]).unwrap();
+        assert!(outcome.applied.is_empty(), "{outcome:?}");
+        assert_eq!(outcome.scheduled.unwrap().edits.len(), 4);
+        assert_eq!(
+            in_force(&data_directory, "ai_focus")["always_allow"],
+            json!(["a.exe"])
+        );
+        // A stricter edit of an item that waits already waits with it; one of another item
+        // does not.
+        let file = normalize("ai_focus", &before).unwrap();
+        let send = |on: bool| Edit::Set {
+            path: vec!["send_screenshot".into()],
+            value: json!(on),
+        };
+        let shorter = Edit::Set {
+            path: vec!["max_grant_minutes".into()],
+            value: json!(1),
+        };
+        saved["send_screenshot"] = json!(true);
+        saved["max_grant_minutes"] = json!(1);
+        let whole = setting_edits::diff(&file, &normalize("ai_focus", &saved).unwrap());
+        assert_eq!(
+            waiting("ai_focus", &[send(true), shorter], whole, &file),
+            [send(true)]
+        );
+        let outcome = put(&data_directory, start, "ai_focus", &saved, "", &[]).unwrap();
+        assert_eq!(outcome.applied, ["max_grant_minutes = 1"]);
+        let _ = fs::remove_dir_all(&data_directory);
     }
 
     #[test]

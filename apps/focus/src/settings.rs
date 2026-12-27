@@ -7,7 +7,7 @@
 //! (`settings_get`), with the scheduled settings updates already applied so the user goes on
 //! from what they saved, edits typed copies, and saves a changed file whole (`settings_put`).
 //! During setup a save takes effect at once. Once protected (`settings_protect`, one way) the
-//! agent puts the stricter edits in force at once and schedules the looser ones; the tab says
+//! agent puts the items that only get stricter in force at once and schedules the others; the tab says
 //! which is which before and after saving. Scheduled updates are asked about here
 //! (`settings_answer`: the set number of "yes" answers, by default three, put one in force;
 //! one "no" rejects it) and can be
@@ -308,7 +308,7 @@ const TIME_ZONE: Block = Block {
     has_default: false,
 };
 /// Every group; an edit outside them (such as a timestamp) is not the user's.
-const BLOCKS: [&Block; 32] = [
+const BLOCKS: [&Block; 33] = [
     &API_KEY,
     &MODEL,
     &BUDGET,
@@ -341,6 +341,7 @@ const BLOCKS: [&Block; 32] = [
     &TIME_ZONE,
     &STRICT_HOURS,
     &REFLECTION_REMINDER,
+    &CHEAT,
 ];
 
 /// `"01234 09:00-18:00"` as the user reads it: "평일 09:00~18:00".
@@ -460,8 +461,6 @@ pub struct SettingsTab {
     self_update: Option<Result<system_care::self_update::UpdateStatus, String>>,
     /// What the last "업데이트 확인" / "지금 업데이트" request did.
     self_update_message: String,
-    /// "지금 업데이트" was pressed once: the next press installs.
-    confirming_install: bool,
     /// "안전 모드 끄기" was pressed once: asks before shutting the ways into safe mode.
     safe_mode_confirm: bool,
     /// A safe mode command running off the window's thread (shutting takes the agent a few
@@ -561,7 +560,6 @@ impl SettingsTab {
             visible_message: String::new(),
             self_update: None,
             self_update_message: String::new(),
-            confirming_install: false,
             safe_mode_confirm: false,
             safe_mode_waiting: None,
             safe_mode_message: None,
@@ -679,8 +677,8 @@ impl SettingsTab {
             let numbers = self.numbers_in_force();
             let every = interval_text(numbers.settings_interval_seconds());
             ui.label(format!(
-                "엄격 모드가 켜져 있습니다. 규칙을 더 엄격하게 만드는 변경은 바로 적용됩니다. 그 밖의 \
-                 변경은 예약되고, {every} 뒤부터 \"이 업데이트가 정말 맞나요?\"라는 질문이 옵니다. \
+                "엄격 모드가 켜져 있습니다. 규칙을 더 엄격하게 만드는 변경은 바로 적용됩니다. 느슨하게 \
+                 만드는 변경이 있는 항목은 통째로 예약되고, {every} 뒤부터 \"이 업데이트가 정말 맞나요?\"라는 질문이 옵니다. \
                  {every} 간격으로 {}번 연속 \"예\"라고 답하면 적용되고, 한 번이라도 \"아니요\"라고 \
                  답하면 거절됩니다. 이 횟수와 간격은 아래 \"확인 횟수와 간격\"에서 바꿉니다.",
                 numbers.settings_times()
@@ -2241,7 +2239,7 @@ impl SettingsTab {
     // --- what the service does as administrator ----------------------------------------
 
     /// This program's own update: check, then install through the update guard (in strict
-    /// mode every app stays closed while it installs). Open whether the settings are protected
+    /// mode the screens are covered while it installs). Open whether the settings are protected
     /// or not.
     fn self_update_ui(&mut self, ui: &mut egui::Ui, protected: bool) {
         use system_care::self_update::RequestKind;
@@ -2260,15 +2258,16 @@ impl SettingsTab {
             "새 버전은 GitHub의 릴리스 페이지에서 받습니다. 서비스가 PC를 켠 뒤 1분 30초쯤 지나서, \
              그리고 하루 한 번(새벽 4시 이후 PC가 켜져 있는 첫 때) 새 버전을 확인하고, 있으면 저절로 \
              설치합니다. 아래 버튼으로 언제든 직접 할 수도 있습니다. 설치하는 동안(보통 1분 안) \
-             Focus 앱이 닫히고, 끝나면 시작 메뉴에서 다시 엽니다. 할 일, 설정, 로그인은 그대로 \
+             Focus 앱이 닫히고, 끝나면 저절로 다시 열립니다. 할 일, 설정, 로그인은 그대로 \
              남습니다.",
         );
         ui.small(if protected {
-            "지금은 엄격 모드이므로, 설치하는 동안 이 PC의 모든 앱과 브라우저도 닫힙니다. 그래서 \
-             업데이트로 규칙을 피할 수는 없습니다."
+            "지금은 엄격 모드이므로, 설치하는 동안 이 PC의 화면을 덮습니다. 그래서 업데이트로 규칙을 \
+             피할 수는 없습니다. 열려 있는 프로그램은 끄지 않으므로, 끝나면 하던 일을 그대로 이어서 할 \
+             수 있습니다."
         } else {
-            "지금은 엄격 모드가 아니므로, 다른 앱과 브라우저는 닫지 않고 설치합니다. 엄격 모드에서는 \
-             설치하는 동안 모든 앱과 브라우저가 닫힙니다."
+            "지금은 엄격 모드가 아니므로, 화면을 덮지 않고 설치합니다. 엄격 모드에서는 설치하는 동안 \
+             화면을 덮습니다."
         });
         let busy = status.pending.is_some() || state.busy.is_some();
         if let Some(since) = state.installing_since {
@@ -2278,7 +2277,7 @@ impl SettingsTab {
                     "{}부터 업데이트를 설치하고 있습니다.{}",
                     local(since),
                     if protected {
-                        " 모든 앱이 잠시 닫힙니다."
+                        " 화면을 잠시 덮습니다."
                     } else {
                         ""
                     }
@@ -2299,27 +2298,9 @@ impl SettingsTab {
             match (&state.available, state.last_check) {
                 (Some(release), _) => {
                     ui.colored_label(YELLOW, format!("새 버전 {}이 있습니다.", release.version));
-                    ui.horizontal_wrapped(|ui| {
-                        if !self.confirming_install {
-                            if ui.button("지금 업데이트").clicked() {
-                                // Only strict mode closes every app: ask first there.
-                                if protected {
-                                    self.confirming_install = true;
-                                } else {
-                                    self.request_self_update("install");
-                                }
-                            }
-                        } else {
-                            ui.label("모든 앱과 브라우저가 닫힙니다. 저장하지 않은 것을 먼저 저장하세요.");
-                            if ui.button("닫고 업데이트하기").clicked() {
-                                self.confirming_install = false;
-                                self.request_self_update("install");
-                            }
-                            if ui.button("취소").clicked() {
-                                self.confirming_install = false;
-                            }
-                        }
-                    });
+                    if ui.button("지금 업데이트").clicked() {
+                        self.request_self_update("install");
+                    }
                 }
                 (None, Some(checked)) => {
                     ui.colored_label(GREEN, format!("최신 버전입니다({} 확인).", local(checked)));
@@ -2652,27 +2633,23 @@ impl SettingsTab {
                 .cloned()
                 .unwrap_or(Value::Null);
             let in_force = machine::settings::normalize(block.file, &in_force).unwrap_or(in_force);
-            let (at_once, scheduled) = if protected {
-                machine::settings::split(block.file, edits.clone(), &in_force)
+            let waiting = if protected {
+                waiting_edits(block, &edits, &current[index], Some(snapshot))
             } else {
-                (edits.clone(), Vec::new())
+                Vec::new()
             };
-            for edit in at_once.iter().chain(&scheduled) {
+            for edit in &edits {
                 let fixes_the_lockdown = block.file == "ai_focus"
                     && self
                         .fix_now
                         .iter()
                         .any(|path| edit.path().starts_with(path.as_slice()));
-                let (color, when) = if !protected {
-                    (GREEN, "적용하면 바로")
-                } else if fixes_the_lockdown {
+                let (color, when) = if fixes_the_lockdown && protected {
                     (GREEN, "적용하면 바로(잠금을 풀기 위한 변경)")
+                } else if waiting.contains(edit) {
+                    (YELLOW, "적용하면 예약")
                 } else {
-                    if scheduled.contains(edit) {
-                        (YELLOW, "적용하면 예약")
-                    } else {
-                        (GREEN, "적용하면 바로")
-                    }
+                    (GREEN, "적용하면 바로")
                 };
                 let described = if block.id == USAGE_RULES.id {
                     usage_rule_edit_text(edit, &current[index], &in_force)
@@ -2685,6 +2662,17 @@ impl SettingsTab {
                     ui.colored_label(color, when);
                     ui.small(described);
                 });
+            }
+            let held_back = waiting.iter().any(|edit| {
+                machine::settings::direction(block.file, edit, &in_force)
+                    != setting_edits::Direction::Looser
+            });
+            if held_back {
+                ui.small(
+                    "한 항목의 변경은 모두 같은 때에 적용됩니다. 느슨해지는 변경이 하나라도 있으면 \
+                     엄격해지는 변경도 함께 예약되고, 그때까지는 지금 설정이 그대로 이어집니다. \
+                     엄격해지는 변경을 바로 적용하려면 그것만 고쳐서 먼저 적용하세요.",
+                );
             }
             let secret = block.id == API_KEY.id;
             let saved_line = if secret {
@@ -2786,7 +2774,7 @@ impl SettingsTab {
         let reply = call_value(
             self.session,
             "settings_put",
-            json!({ "name": block.file, "content": content, "via": "settings tab" }),
+            json!({ "name": block.file, "content": &content, "via": "settings tab" }),
         )
         .and_then(|reply| {
             serde_json::from_value::<PutOutcome>(reply).map_err(|error| error.to_string())
@@ -2796,15 +2784,17 @@ impl SettingsTab {
                 // Applied: these edits are no longer the user's pending ones.
                 setting_edits::apply(&mut drafts.loaded[index], edits);
                 self.fetched_at = None;
-                match outcome.scheduled {
+                // The agent's scheduled update also holds the other groups' changes that were
+                // scheduled before: only this group's are told about here.
+                let waits = outcome.scheduled.filter(|_| {
+                    fresh.as_ref().is_none_or(|fresh| fresh.protected)
+                        && !waiting_edits(block, edits, &content, fresh.as_ref()).is_empty()
+                });
+                match waits {
                     None => "적용했습니다. 지금부터 효력이 있습니다.".to_string(),
-                    Some(scheduled) if outcome.applied.is_empty() => format!(
-                        "예약했습니다. 첫 질문은 {}에 옵니다.",
-                        local(scheduled.first_question_at)
-                    ),
                     Some(scheduled) => format!(
-                        "{}개는 바로 적용했고, 나머지는 예약했습니다. 첫 질문은 {}에 옵니다.",
-                        outcome.applied.len(),
+                        "예약했습니다. 확인 질문에 모두 \"네\"라고 답하면 이 항목의 변경이 한꺼번에 \
+                         적용되고, 그때까지는 지금 설정이 그대로 이어집니다. 첫 질문은 {}에 옵니다.",
                         local(scheduled.first_question_at)
                     ),
                 }
@@ -3085,6 +3075,28 @@ fn block_edits(drafts: &Drafts, block: &Block) -> Vec<Edit> {
         .into_iter()
         .filter(|edit| in_block(edit.path(), block))
         .collect()
+}
+
+/// Which of the group's `edits` wait for the confirmations in strict mode when the file is
+/// saved as `content`: all of an item's together, with what was scheduled of it before.
+fn waiting_edits(
+    block: &Block,
+    edits: &[Edit],
+    content: &Value,
+    snapshot: Option<&SettingsSnapshot>,
+) -> Vec<Edit> {
+    let in_force = snapshot
+        .and_then(|snapshot| snapshot.files.get(block.file).cloned())
+        .unwrap_or(Value::Null);
+    // As the agent compares: defaults filled in.
+    let normalized =
+        |file: &Value| machine::settings::normalize(block.file, file).unwrap_or(file.clone());
+    let in_force = normalized(&in_force);
+    let whole = setting_edits::diff(&in_force, &normalized(content))
+        .into_iter()
+        .filter(|edit| in_block(edit.path(), block))
+        .collect();
+    machine::settings::waiting(block.file, edits, whole, &in_force)
 }
 
 fn in_block(path: &[String], block: &Block) -> bool {
@@ -3445,5 +3457,35 @@ mod nearest_morning_tests {
             nearest_morning_day(at(31, 21, 0)),
             chrono::NaiveDate::from_ymd_opt(2027, 1, 1).unwrap()
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A group has one 적용 button, so its settings must be one item (`SettingsFile::items`):
+    /// they take effect together. Only the update list and its switch are apart: the owner
+    /// wanted programs added to the list at once in strict mode.
+    #[test]
+    fn every_group_is_one_item_of_the_settings() {
+        for block in BLOCKS {
+            if block.id == PROGRAM_UPDATES.id {
+                continue;
+            }
+            let file = machine::settings::SETTINGS_FILES
+                .iter()
+                .find(|file| file.name == block.file)
+                .unwrap();
+            let items: BTreeSet<Vec<Vec<String>>> = block
+                .paths
+                .iter()
+                .map(|path| {
+                    let path: Vec<String> = path.iter().map(|key| key.to_string()).collect();
+                    setting_edits::item_of(file, &path)
+                })
+                .collect();
+            assert_eq!(items.len(), 1, "{}", block.id);
+        }
     }
 }

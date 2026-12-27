@@ -12,13 +12,16 @@
 //! | `run`       | the Service Control Manager     | supervisor: keep one agent per managed session |
 //! | `agent`     | the supervisor (as SYSTEM)      | enforce rules inside one user's session        |
 //! | `sync-…`    | an administrator / the SCM      | multi-device sync (see `sync_commands`)        |
-//! | `self-update-guard <setup>` | the service (a copy in the data folder) | install an update while every app stays closed (`update_guard`) |
+//! | `self-update-guard <setup>` | the service (a copy in the data folder) | install an update; in strict mode the screens stay covered (`update_guard`) |
+//! | `update-cover <guard pid>` | the update guard (as SYSTEM, in a user's session) | cover the screens of one session during an update (`update_cover`) |
 //! | `version`   | anyone                          | print the release version                      |
 //! | `self-update-check` | anyone                  | say whether GitHub has a newer release (changes nothing) |
 //!
 //! See `docs/multi_account.md` for the full picture.
 
 mod agent;
+#[cfg(windows)]
+mod focus_app;
 #[cfg(windows)]
 mod install;
 mod phone_work;
@@ -27,6 +30,8 @@ mod service;
 #[cfg(windows)]
 mod spawn;
 mod sync_commands;
+#[cfg(windows)]
+mod update_cover;
 #[cfg(windows)]
 mod update_guard;
 
@@ -72,6 +77,14 @@ fn main() -> anyhow::Result<()> {
         Some(command) if command.starts_with("sync-") => {
             sync_commands::run_command(command, &arguments[1..])
                 .unwrap_or_else(|| anyhow::bail!("unknown command '{command}' (see docs/sync.md)"))
+        }
+        #[cfg(windows)]
+        Some("update-cover") => {
+            init_logging(&format!(
+                "update-cover-session{}.log",
+                machine::session::current_session_id()
+            ));
+            update_cover::run(&arguments[1..])
         }
         #[cfg(windows)]
         Some("self-update-guard") => {

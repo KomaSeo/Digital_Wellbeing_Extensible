@@ -5,6 +5,7 @@
 //! which the phone app runs too.
 
 use machine::session::current_session_id;
+use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 use tracing::info;
@@ -23,6 +24,15 @@ pub fn run() -> anyhow::Result<()> {
     }));
     let user =
         machine::session::session_user(session).unwrap_or_else(|| format!("session{session}"));
+    #[cfg(windows)]
+    let start_focus_app: Arc<dyn Fn() + Send + Sync> = {
+        let starter = crate::focus_app::FocusAppStarter::new(session);
+        starter.start_after_logon();
+        Arc::new(move || starter.start_if_missing())
+    };
+    // On Linux (development) the Focus app is started by hand.
+    #[cfg(not(windows))]
+    let start_focus_app: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
     let started = agent_runtime::start(agent_runtime::AgentSetup {
         session,
         user,
@@ -37,6 +47,7 @@ pub fn run() -> anyhow::Result<()> {
                 std::process::exit(0);
             });
         }),
+        start_focus_app,
     });
     let running = match started {
         Ok(running) => running,

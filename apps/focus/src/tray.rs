@@ -42,8 +42,12 @@ mod imp {
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::OnceLock;
     use std::thread;
-    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+    use std::time::{Duration, Instant};
+    use windows_sys::Win32::Foundation::{
+        GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, WPARAM,
+    };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::System::Threading::CreateMutexW;
     use windows_sys::Win32::UI::Shell::{
         Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
     };
@@ -61,6 +65,10 @@ mod imp {
     const ID_OPEN: usize = 1;
     const ID_SETTINGS: usize = 2;
     const ID_QUIT: usize = 3;
+    /// Names the running Focus app in its session (`Local\\`).
+    const SESSION_NAME: &str = "Local\\DigitalWellbeingFocusApp";
+    /// How long a second Focus app waits for the first one's window.
+    const FIRST_WINDOW_WAIT: Duration = Duration::from_secs(20);
     const TIP: &str = "Digital Wellbeing Focus";
 
     static HANDLER: OnceLock<Box<dyn Fn(TrayCommand) + Send + Sync>> = OnceLock::new();
@@ -250,17 +258,35 @@ mod imp {
     }
 
     /// If another Focus app already runs (perhaps hidden in the tray), show its window and
-    /// return true: this one should exit instead of adding a second icon.
+    /// return true: this one should exit instead of adding a second icon. At logon Windows and
+    /// the agent may start two at the same moment, before either has a window: the second one
+    /// waits for the first one's window.
     pub fn activate_existing(title: &str) -> bool {
-        // SAFETY: as in `show_window`.
-        unsafe {
-            match find(title, std::process::id(), true) {
-                Some(window_handle) => {
+        let first = is_first_of_session();
+        let deadline = Instant::now() + FIRST_WINDOW_WAIT;
+        loop {
+            // SAFETY: as in `show_window`.
+            unsafe {
+                if let Some(window_handle) = find(title, std::process::id(), true) {
                     bring_to_front(window_handle);
-                    true
+                    return true;
                 }
-                None => false,
             }
+            // Without a window after all this time the first one is stuck: go on as the app.
+            if first || Instant::now() >= deadline {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// Whether no other Focus app of this session has claimed the name before. The claim is
+    /// kept until this process ends.
+    fn is_first_of_session() -> bool {
+        // SAFETY: the name is a live, NUL-terminated buffer; the handle stays open on purpose.
+        unsafe {
+            let mutex = CreateMutexW(null(), 0, wide(SESSION_NAME).as_ptr());
+            mutex.is_null() || GetLastError() != ERROR_ALREADY_EXISTS
         }
     }
 

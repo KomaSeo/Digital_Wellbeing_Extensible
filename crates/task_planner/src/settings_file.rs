@@ -5,7 +5,7 @@ use crate::{ChargeTable, PlannerConfig, TodoListWrite, WeekHours};
 use serde_json::Value;
 use setting_edits::{
     adding_is_stricter, false_is_stricter, larger_is_stricter, removing_is_stricter, round_trip,
-    smaller_is_stricter, true_is_stricter, Direction, Edit, SettingsFile, SplitList,
+    smaller_is_stricter, true_is_stricter, Direction, Edit, SettingsFile, WholeList,
 };
 
 /// The task planner's settings file (to-dos, appointments, life rules, instructions).
@@ -14,41 +14,38 @@ pub const SETTINGS_FILE: SettingsFile = SettingsFile {
     file_name: "planner.json",
     normalize: round_trip::<PlannerConfig>,
     direction,
-    split_lists: &[
-        SplitList {
+    items: &[
+        &[&["cheat"]],
+        &[&["strict_hours"]],
+        &[&["confirmations"]],
+        &[&["reflection_reminder"]],
+        &[&["todo_reviews", "add"], &["todo_add_rules"]],
+        &[&["todo_reviews", "edit"], &["todo_edit_rules"]],
+        &[&["todo_reviews", "remove"], &["todo_remove_rules"]],
+    ],
+    whole_lists: &[
+        WholeList {
             path: &["cheat", "charges"],
-            no_looser: smaller_charges,
+            no_looser: no_larger_charges,
         },
-        SplitList {
+        WholeList {
             path: &["cheat", "hours"],
-            no_looser: fewer_hours,
+            no_looser: no_more_hours,
         },
     ],
 };
 
-/// At every moment the smaller of the charges in force and the ones wanted.
-fn smaller_charges(before: &Value, after: &Value, _in_force: &Value) -> Value {
+/// No moment of the week gives more minutes than before.
+fn no_larger_charges(before: &Value, after: &Value, _in_force: &Value) -> bool {
     let wanted = ChargeTable::of(&strings(after));
-    let smaller = wanted.smaller_of(&ChargeTable::of(&strings(before)));
-    if smaller == wanted {
-        after.clone()
-    } else {
-        Value::from(smaller.entries())
-    }
+    wanted.smaller_of(&ChargeTable::of(&strings(before))) == wanted
 }
 
-/// The hours wanted that were allowed before too (all of them while the hours are not limited).
-fn fewer_hours(before: &Value, after: &Value, in_force: &Value) -> Value {
-    if !cheat_switch(in_force, "hours_limited") {
-        return after.clone();
-    }
+/// Every hour was allowed before too (all of them are while the hours are not limited).
+fn no_more_hours(before: &Value, after: &Value, in_force: &Value) -> bool {
     let wanted = WeekHours::of(&strings(after));
-    let kept = wanted.within(&WeekHours::of(&strings(before)));
-    if kept == wanted {
-        after.clone()
-    } else {
-        Value::from(kept.entries())
-    }
+    !cheat_switch(in_force, "hours_limited")
+        || wanted.within(&WeekHours::of(&strings(before))) == wanted
 }
 
 fn strings(list: &Value) -> Vec<String> {
@@ -67,8 +64,8 @@ fn direction(path: &[&str], edit: &Edit, in_force: &Value) -> Direction {
         ["todo_reviews", _] => true_is_stricter(edit),
         // More answers, and more time between the questions, make a looser edit harder.
         ["confirmations", _] => larger_is_stricter(edit, in_force),
-        // Less cheat time is stricter (applied at once); more, or another way of giving it,
-        // is scheduled.
+        // Less cheat time is stricter; more, or another way of giving it, is looser. The whole
+        // of the cheat settings shares one moment (`SETTINGS_FILE.items`).
         ["cheat", "mode"] => match edit {
             Edit::Set { value, .. } if value.as_str() == Some("off") => Direction::Stricter,
             _ => Direction::Looser,

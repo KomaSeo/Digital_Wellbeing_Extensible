@@ -7,16 +7,16 @@
 //! - Installing stops the service, so the blocks would lapse for a few seconds. The service
 //!   therefore hands the install to an **update guard**: a copy of its own program, run from
 //!   the data folder, that runs the setup program silently (keeping the owner's data). In
-//!   strict mode ([`closes_apps_while_installing`]) it also closes every app and browser in the
-//!   users' sessions until the new service has started its agents again, so an update is never
-//!   a way around the rules; outside strict mode it only installs (the owner: "이 앱을 업데이트
-//!   할 때, 엄격 모드일 때만 앱과 웹사이트를 다 끄고 하도록 해. 엄격 모드 아닐 때는 그냥 하고").
+//!   strict mode ([`covers_screen_while_installing`]) it also covers the users' screens until the
+//!   new service has started its agents again, so an update is never a way around the rules; no
+//!   program is closed (the owner: "그래 화면만 덮도록 고쳐줘"). Outside strict mode it only installs
+//!   (the owner: "엄격 모드 아닐 때는 그냥 하고").
 //! - The service also updates on its own (the owner: "켤때 + 하루 한 번"): a minute and a half
 //!   after it starts (the PC was turned on, so little is open yet) and once a day from 4 o'clock,
 //!   it checks and installs a newer release like the "지금 업데이트" button
 //!   ([`automatic_due`], [`RequestKind::Automatic`]). Not again within an hour of the last
-//!   automatic try, or a failing install (which starts the service again) would close every
-//!   app every few minutes.
+//!   automatic try, or a failing install (which starts the service again) would cover the
+//!   screen every few minutes.
 //! - Builds made on the old sync branch (`sync-windows-latest`) show a build after their
 //!   version; they update to the numbered releases like any other.
 //!
@@ -181,7 +181,7 @@ pub fn automatic_due(
 /// existed). Like [`automatic_due`], not before [`AFTER_START`]; and not within
 /// [`BEHIND_GAP_MINUTES`] of the last update for this reason (`last_behind`): a version that
 /// cannot be installed (not released yet, or the install fails) is tried every ten minutes,
-/// not every few seconds (each install closes every app in strict mode, and GitHub answers
+/// not every few seconds (each install covers the screen in strict mode, and GitHub answers
 /// only 60 questions an hour without a login).
 pub fn behind_due(
     behind: bool,
@@ -402,10 +402,10 @@ pub fn download_setup(data_directory: &Path, release: &Release) -> Result<PathBu
     Ok(path)
 }
 
-/// Whether the update guard closes every app and browser while it installs: only in strict
+/// Whether the update guard covers the screens while it installs: only in strict
 /// mode, where the few seconds without the service must not be a way around the rules. Outside
 /// strict mode the settings can be changed at once anyway, so the update just installs.
-pub fn closes_apps_while_installing(data_directory: &Path) -> bool {
+pub fn covers_screen_while_installing(data_directory: &Path) -> bool {
     machine::settings::is_protected(data_directory)
 }
 
@@ -702,7 +702,7 @@ mod tests {
             std::env::temp_dir().join(format!("dw_self_update_strict_{}", std::process::id()));
         let _ = fs::remove_dir_all(&folder);
         fs::create_dir_all(&folder).unwrap();
-        assert!(!closes_apps_while_installing(&folder));
+        assert!(!covers_screen_while_installing(&folder));
         machine::settings::protect(
             &folder,
             Utc::now(),
@@ -711,7 +711,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(closes_apps_while_installing(&folder));
+        assert!(covers_screen_while_installing(&folder));
         let _ = fs::remove_dir_all(&folder);
     }
 }
