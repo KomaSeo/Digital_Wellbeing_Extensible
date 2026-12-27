@@ -907,7 +907,8 @@ fn a_removal_the_rules_forbid_is_refused(session: u32) {
         json!({ "name": "planner", "content": {
             "enabled": true,
             "todos": [todo("r-report", "Write the weekly report", "In Google Docs.", None, 3)],
-            "life_rules": "The violin lesson is required every week: never skip or remove it.",
+            "appointment_rules":
+                "The violin lesson is required every week: never skip or remove it.",
             "todo_reviews": { "add": true, "edit": true, "remove": true,
                               "appointment_add": true, "appointment_remove": true },
             "appointments": [
@@ -987,7 +988,7 @@ fn a_reflection_proposes_a_rule_from_the_corrections(session: u32) {
             "reflection_add",
             json!({ "item": {
                 "kind": "pick", "decided_at": at, "decided": "Sort the inbox (45 min)",
-                "should": "Write thesis chapter 3", "note": note,
+                "note": note,
             } }),
         )
         .unwrap();

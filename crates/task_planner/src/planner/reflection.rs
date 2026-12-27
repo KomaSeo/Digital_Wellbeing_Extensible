@@ -24,10 +24,8 @@ impl TaskPlanner {
         let kind = input
             .kind
             .ok_or_else(|| PlannerError::Reflection("무엇에 대한 기록인지 빠졌습니다".into()))?;
-        if input.should.trim().is_empty() {
-            return Err(PlannerError::Reflection(
-                "어떻게 했어야 했는지 고르거나 적으세요".into(),
-            ));
+        if input.note.trim().is_empty() && input.should.trim().is_empty() {
+            return Err(PlannerError::Reflection("메모를 적으세요".into()));
         }
         let item = ReflectionItem {
             id: format!("r{}", now.timestamp_millis()),
@@ -94,7 +92,7 @@ impl TaskPlanner {
         let state = self.state.get();
         if state.reflections.is_empty() {
             return Err(PlannerError::Reflection(
-                "돌아보기 함이 비어 있습니다. 판단 옆의 느낌표 아이콘이나 시간표 체크로 먼저 담으세요"
+                "돌아보기 함이 비어 있습니다. 판단 옆의 느낌표 아이콘이나 시간표의 칸을 눌러 먼저 담으세요"
                     .into(),
             ));
         }

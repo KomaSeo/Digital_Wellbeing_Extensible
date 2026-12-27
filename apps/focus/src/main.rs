@@ -394,16 +394,11 @@ impl FocusApp {
     }
 
     fn access_ui(&mut self, ui: &mut egui::Ui, status: &Status) {
-        crate::style::section(ui, "앱이나 웹사이트가 필요한가요?");
+        crate::style::section(ui, "할 일에 필요한 앱과 웹사이트 요청");
         if !status.session_active {
             ui.label("AI 검사가 멈춰 있으므로 따로 요청할 것이 없습니다.");
             return;
         }
-        ui.label(
-            "접근을 요청하고 무엇에 쓸지 적으세요. AI가 정합니다. 허용되면 그 목적이 '임시 상태'가 \
-             되어, 허용된 동안 같은 목적이면 다른 앱이나 사이트도 쓸 수 있습니다. AI는 그동안에도 \
-             그 목적으로 쓰는지 계속 확인하고, 다른 용도로 쓰면 임시 상태를 끝냅니다.",
-        );
         ui.horizontal(|ui| {
             ui.radio_value(&mut self.access.site, true, "웹사이트");
             ui.radio_value(&mut self.access.site, false, "앱");
@@ -414,9 +409,6 @@ impl FocusApp {
             };
             ui.add(egui::TextEdit::singleline(&mut self.access.target).hint_text(hint));
         });
-        ui.small(
-            "기간은 고르지 않습니다. AI가 목적에 필요한 만큼(설정의 최대 길이 안에서) 정합니다.",
-        );
         ui.add(
             egui::TextEdit::multiline(&mut self.access.purpose)
                 .desired_rows(2)

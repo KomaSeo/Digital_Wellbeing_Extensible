@@ -12,7 +12,7 @@ use eframe::egui;
 use serde_json::json;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::Ordering;
-use task_planner::reflection::{ProposalKind, ReflectionKind, ReflectionProposals};
+use task_planner::reflection::{ProposalKind, ReflectionItem, ReflectionKind, ReflectionProposals};
 use task_planner::{PlannerStatus, TimetableEntry, TimetableKind};
 
 const ORANGE: egui::Color32 = egui::Color32::from_rgb(200, 106, 42);
@@ -26,8 +26,7 @@ struct FlagDraft {
     decided_at: DateTime<Utc>,
     decided: String,
     context: String,
-    choice: usize,
-    note: String,
+    memo: String,
 }
 
 /// Responsibility: Keep the reflection's screens between frames.
@@ -42,9 +41,8 @@ pub(crate) struct ReflectionState {
     page: usize,
     grid: WeekGrid,
     selected: Option<TimetableEntry>,
-    should_choice: usize,
-    should_text: String,
-    reason: String,
+    /// What the user writes about the stretch selected.
+    memo: String,
     /// The proposals shown, which of them are picked and their wording.
     proposals_at: Option<DateTime<Utc>>,
     chosen: HashSet<String>,
@@ -63,9 +61,7 @@ impl Default for ReflectionState {
             page: 0,
             grid: WeekGrid::default(),
             selected: None,
-            should_choice: 0,
-            should_text: String::new(),
-            reason: String::new(),
+            memo: String::new(),
             proposals_at: None,
             chosen: HashSet::new(),
             wording: BTreeMap::new(),
@@ -73,23 +69,13 @@ impl Default for ReflectionState {
     }
 }
 
-/// What the user can say should have happened, by kind.
-fn choices(kind: ReflectionKind) -> &'static [&'static str] {
-    match kind {
-        ReflectionKind::WindowCheck => {
-            &["허용했어야", "막았어야", "다르게 판단했어야(메모에 적기)"]
-        }
-        ReflectionKind::AccessReview => &["허용했어야", "거절했어야", "허용 시간이 달랐어야"],
-        ReflectionKind::Pick => &[
-            "다른 일을 줬어야",
-            "이 일을 더 짧게/길게 줬어야",
-            "이 시간엔 쉬게 했어야",
-        ],
-        ReflectionKind::ChangeReview => &["승인했어야", "거절했어야"],
-        ReflectionKind::TodoChange | ReflectionKind::Appointment => {
-            &["승인했어야", "거절했어야", "채운 내용이 달랐어야"]
-        }
-        ReflectionKind::Timetable => &["다른 일을 했어야"],
+/// What was decided, and what should have been for an entry made when the form still offered
+/// answers (until rc.156; now the user only writes a memo).
+fn corrected(item: &ReflectionItem) -> String {
+    if item.should.is_empty() {
+        item.decided.clone()
+    } else {
+        format!("{} → {}", item.decided, item.should)
     }
 }
 
@@ -186,8 +172,7 @@ impl FocusApp {
                     decided_at,
                     decided,
                     context,
-                    choice: 0,
-                    note: String::new(),
+                    memo: String::new(),
                 });
             }
         }
@@ -207,23 +192,18 @@ impl FocusApp {
         let mut close = false;
         if let Some(draft) = &mut state.flagging {
             ui.group(|ui| {
-                ui.label("어떻게 했어야 했나요?");
-                ui.horizontal_wrapped(|ui| {
-                    for (index, choice) in choices(draft.kind).iter().enumerate() {
-                        ui.radio_value(&mut draft.choice, index, *choice);
-                    }
-                });
+                ui.add(
+                    egui::TextEdit::multiline(&mut draft.memo)
+                        .desired_rows(2)
+                        .desired_width(f32::INFINITY)
+                        .hint_text(
+                            "무엇이 잘못되었고 어떻게 했어야 했는지, 예: 점심 직후엔 머리 쓰는 일이 안 됨",
+                        ),
+                );
                 ui.horizontal(|ui| {
-                    ui.label("한 줄 메모(선택)");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut draft.note)
-                            .hint_text("예: 점심 직후엔 머리 쓰는 일이 안 됨")
-                            .desired_width(360.0),
-                    );
-                });
-                ui.horizontal(|ui| {
+                    let ready = !draft.memo.trim().is_empty();
                     if ui
-                        .add(crate::style::primary("돌아보기 함에 담기", true))
+                        .add_enabled(ready, crate::style::primary("돌아보기 함에 담기", ready))
                         .clicked()
                     {
                         send = Some(json!({
@@ -231,8 +211,7 @@ impl FocusApp {
                             "kind": draft.kind,
                             "decided": draft.decided,
                             "context": draft.context,
-                            "should": choices(draft.kind)[draft.choice],
-                            "note": draft.note.trim(),
+                            "note": draft.memo.trim(),
                         }));
                     }
                     if ui.button("취소").clicked() {
@@ -261,7 +240,7 @@ impl FocusApp {
             ui,
             crate::style::Tone::Information,
             format!(
-                "돌아보기 할 때입니다. 돌아보기 함에 {}개가 담겨 있습니다. 지난 시간표를 보며 고칠 곳을 체크하면 AI가 규칙을 고칠 제안을 만듭니다.",
+                "돌아보기 할 때입니다. 돌아보기 함에 {}개가 담겨 있습니다. 지난 시간표를 보며 고칠 곳에 메모를 적으면 AI가 규칙을 고칠 제안을 만듭니다.",
                 planner.reflections.len()
             ),
         );
@@ -287,7 +266,7 @@ impl FocusApp {
         };
         crate::style::section(ui, "돌아보기");
         ui.label(
-            "AI의 판단 옆에 있는 느낌표 아이콘을 누르거나 지난 시간표에서 다르게 했어야 할 시간을 체크하면, 돌아보기 함에 \
+            "AI의 판단 옆에 있는 느낌표 아이콘을 누르거나 지난 시간표에서 다르게 했어야 할 시간의 칸을 눌러 메모를 적으면, 돌아보기 함에 \
              담깁니다. 담긴 것을 보고 AI가 생활 규칙, 할 일 조건, 프로그램 사용 규칙, AI 지시문을 어떻게 고칠지 \
              제안하고, 고른 제안만 적용됩니다. 엄격 모드에서는 규칙의 글을 바꾸는 제안이 설정 탭의 변경처럼 예약되어 \
              확인 질문을 거칩니다.",
@@ -307,7 +286,7 @@ impl FocusApp {
     /// Step 1, the period's timetable, seven days at a time; clicking a stretch says what should
     /// have been done then.
     fn reflection_timetable_ui(&mut self, ui: &mut egui::Ui, planner: &PlannerStatus) {
-        crate::style::section(ui, "1. 지난 시간표에서 고칠 곳 체크");
+        crate::style::section(ui, "1. 지난 시간표에서 고칠 곳 담기");
         let today = Local::now().date_naive();
         let mut fetch = self.reflection.entries.is_none();
         ui.horizontal_wrapped(|ui| {
@@ -440,7 +419,7 @@ impl FocusApp {
                 });
             }
         }
-        ui.small("칸을 누르면 그 시간에 했어야 할 일을 적습니다. 체크한 칸은 주황색입니다.");
+        ui.small("칸을 누르면 그 시간에 대한 메모를 적습니다. 담은 칸은 주황색입니다.");
         if let Some(GridAction::Open { key }) =
             self.reflection
                 .grid
@@ -452,28 +431,17 @@ impl FocusApp {
                 .and_then(|index| entries.get(index))
             {
                 self.reflection.selected = Some(entry.clone());
-                self.reflection.should_choice = 0;
-                self.reflection.should_text.clear();
-                self.reflection.reason.clear();
+                self.reflection.memo.clear();
             }
         }
-        self.reflection_selected_ui(ui, planner);
+        self.reflection_selected_ui(ui);
     }
 
-    /// The stretch clicked: what should have been done instead, and why.
-    fn reflection_selected_ui(&mut self, ui: &mut egui::Ui, planner: &PlannerStatus) {
+    /// The stretch clicked, and the user's words about it.
+    fn reflection_selected_ui(&mut self, ui: &mut egui::Ui) {
         let Some(entry) = self.reflection.selected.clone() else {
             return;
         };
-        let mut options: Vec<String> = planner
-            .open_todos
-            .iter()
-            .filter(|todo| !todo.group && todo.title != entry.task)
-            .map(|todo| todo.title.clone())
-            .collect();
-        options.push("쉬기".into());
-        options.push("목록에 없는 일(직접 적기)".into());
-        let custom = options.len() - 1;
         let mut send = None;
         let mut close = false;
         let state = &mut self.reflection;
@@ -484,49 +452,18 @@ impl FocusApp {
                 entry.end.with_timezone(&Local).format("%H:%M"),
                 entry.task
             ));
-            ui.horizontal_wrapped(|ui| {
-                ui.label("이 시간에 했어야 할 일");
-                let selected = options
-                    .get(state.should_choice)
-                    .cloned()
-                    .unwrap_or_default();
-                egui::ComboBox::from_id_salt("reflection_should")
-                    .selected_text(selected)
-                    .width(320.0)
-                    .show_ui(ui, |ui| {
-                        for (index, option) in options.iter().enumerate() {
-                            ui.selectable_value(&mut state.should_choice, index, option);
-                        }
-                    });
-            });
-            if state.should_choice == custom {
-                ui.add(
-                    egui::TextEdit::singleline(&mut state.should_text)
-                        .hint_text("했어야 할 일")
-                        .desired_width(360.0),
-                );
-            }
-            ui.label("왜 그래야 했나요? (규칙의 근거가 됩니다)");
             ui.add(
-                egui::TextEdit::multiline(&mut state.reason)
+                egui::TextEdit::multiline(&mut state.memo)
                     .desired_rows(2)
                     .desired_width(f32::INFINITY)
-                    .hint_text("예: 오전에 집중이 제일 잘 되는데 메일 정리로 날림"),
+                    .hint_text(
+                        "이 시간에 무엇을 했어야 했는지와 까닭, 예: 오전에 집중이 제일 잘 되는데 메일 정리로 날림. 논문을 썼어야 함",
+                    ),
             );
-            let should = if state.should_choice == custom {
-                state.should_text.trim().to_string()
-            } else {
-                options
-                    .get(state.should_choice)
-                    .cloned()
-                    .unwrap_or_default()
-            };
             ui.horizontal(|ui| {
+                let ready = !state.memo.trim().is_empty();
                 if ui
-                    .add_enabled(
-                        !should.is_empty(),
-                        crate::style::primary("체크하기", !should.is_empty()),
-                    )
+                    .add_enabled(ready, crate::style::primary("돌아보기 함에 담기", ready))
                     .clicked()
                 {
                     send = Some(json!({
@@ -539,8 +476,7 @@ impl FocusApp {
                             entry.task
                         ),
                         "context": "",
-                        "should": should,
-                        "note": state.reason.trim(),
+                        "note": state.memo.trim(),
                     }));
                 }
                 if ui.button("닫기").clicked() {
@@ -563,7 +499,9 @@ impl FocusApp {
             format!("2. 돌아보기 함 ({})", planner.reflections.len()),
         );
         if planner.reflections.is_empty() {
-            ui.label("비어 있습니다. AI 판단 옆의 느낌표 아이콘이나 위의 시간표 체크로 담습니다.");
+            ui.label(
+                "비어 있습니다. AI 판단 옆의 느낌표 아이콘이나 위의 시간표 칸을 눌러 담습니다.",
+            );
             return;
         }
         let idle = !self.pending.load(Ordering::SeqCst);
@@ -575,7 +513,7 @@ impl FocusApp {
                     local_text(item.decided_at),
                     item.kind.label()
                 ));
-                ui.label(format!("{} → {}", item.decided, item.should));
+                ui.label(corrected(item));
                 if !item.note.is_empty() {
                     ui.small(format!("\"{}\"", item.note));
                 }
@@ -645,14 +583,9 @@ impl FocusApp {
                 .map(|item| {
                     // A timetable check's text starts with its time already.
                     if item.kind == ReflectionKind::Timetable {
-                        format!("{} → {}", item.decided, item.should)
+                        corrected(item)
                     } else {
-                        format!(
-                            "{} {} → {}",
-                            local_text(item.decided_at),
-                            item.decided,
-                            item.should
-                        )
+                        format!("{} {}", local_text(item.decided_at), corrected(item))
                     }
                 })
                 .collect::<Vec<_>>()

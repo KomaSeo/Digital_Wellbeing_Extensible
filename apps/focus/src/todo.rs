@@ -394,6 +394,12 @@ impl FocusApp {
                     minutes_text(minutes_left),
                     if running.paused_task {
                         " 하던 일은 일시 정지했고, 비상 사용이 끝나면 저절로 다시 시작합니다."
+                    } else if planner
+                        .assignment
+                        .as_ref()
+                        .is_some_and(|assignment| assignment.appointment_id.is_some())
+                    {
+                        " 약속은 멈추지 않으므로 끝나는 시각이 늦춰지지 않습니다."
                     } else {
                         ""
                     }

@@ -3582,6 +3582,66 @@ fn cheat_times_of_day_start_and_end_by_themselves_and_stay_ended_when_ended_earl
 }
 
 #[test]
+fn cheat_time_runs_during_an_appointment_and_goes_on_when_one_starts() {
+    // The owner: "약속 중 급하게 써야하는 상황이 있을 수도 있으므로 비상사용을 막지 말도록 해."
+    let fixture = harness(true, &["a"]);
+    give_cheat(
+        &fixture,
+        crate::CheatConfig {
+            mode: crate::CheatMode::Charge,
+            charges: vec!["0123456 05:00 60".into()],
+            ..Default::default()
+        },
+    );
+    let noon = local_noon();
+    let minutes = |count: i64| noon + chrono::Duration::minutes(count);
+    let meeting = appointment_change("meeting", minutes(20), 60, None);
+    add_appointment(&fixture, noon, meeting).unwrap();
+    fixture.planner.assign(noon).unwrap();
+    let running = || {
+        fixture
+            .planner
+            .state_store_for_tests()
+            .get()
+            .assignment
+            .expect("the appointment runs")
+    };
+
+    // It paused the task when the appointment starts: cheat time goes on, the appointment runs.
+    assert!(
+        fixture
+            .planner
+            .start_cheat(minutes(10))
+            .unwrap()
+            .paused_task
+    );
+    fixture.planner.resume(minutes(21)).unwrap();
+    let appointment = running();
+    assert!(appointment.appointment_id.is_some() && appointment.paused_since.is_none());
+    assert!(fixture.planner.cheating() && fixture.focus.resting());
+    let session = fixture.planner.state_store_for_tests().get().cheat.unwrap();
+    assert!(!session.paused_task && session.until == minutes(70));
+
+    // Ended early, the check watches the appointment, whose end has not moved.
+    fixture.planner.end_cheat(minutes(30)).unwrap();
+    assert!(!fixture.focus.resting() && fixture.focus.state().session_active);
+    assert_eq!(running().until, appointment.until);
+
+    // Started during the appointment: the check rests, the appointment is not paused.
+    let session = fixture.planner.start_cheat(minutes(40)).unwrap();
+    assert!(!session.paused_task && session.until == minutes(80));
+    fixture.planner.resume(minutes(45)).unwrap();
+    assert!(fixture.planner.cheating() && fixture.focus.resting());
+    assert!(running().paused_since.is_none());
+    assert_eq!(running().until, appointment.until);
+
+    // Over with the budget; the appointment is still there until its own end.
+    fixture.planner.resume(minutes(81)).unwrap();
+    assert!(!fixture.planner.cheating() && !fixture.focus.resting());
+    assert!(running().appointment_id.is_some());
+}
+
+#[test]
 fn cheat_time_needs_a_way_of_giving_it_and_shows_in_the_timetable() {
     let fixture = harness(true, &["a"]);
     let noon = local_noon();
@@ -4728,15 +4788,14 @@ fn a_reflection_turns_the_box_into_proposals_and_empties_what_they_used() {
     let now = local_at(2026, 12, 27, 21, 30);
     // Nothing to remind of while the box is empty.
     assert!(fixture.planner.reflection_due(now).is_none());
-    let input = |kind, decided: &str, should: &str| ReflectionInput {
+    let input = |kind, decided: &str, note: &str| ReflectionInput {
         decided_at: Some(now - chrono::Duration::days(2)),
         kind: Some(kind),
         decided: decided.into(),
-        should: should.into(),
-        note: "오전엔 집중이 잘 됨".into(),
+        note: note.into(),
         ..Default::default()
     };
-    // What should have happened is needed.
+    // The user's memo is needed.
     assert!(fixture
         .planner
         .add_reflection(now, input(ReflectionKind::Pick, "메일 정리", ""))
@@ -4763,7 +4822,11 @@ fn a_reflection_turns_the_box_into_proposals_and_empties_what_they_used() {
         .planner
         .add_reflection(
             now + chrono::Duration::milliseconds(2),
-            input(ReflectionKind::WindowCheck, "YouTube 강의 차단", "허용"),
+            // As the form of older versions made it: an answer chosen from a list.
+            ReflectionInput {
+                should: "허용했어야".into(),
+                ..input(ReflectionKind::WindowCheck, "YouTube 강의 차단", "")
+            },
         )
         .unwrap();
     // The weekly reminder (Sunday 21:00) came and the box has something.
@@ -4787,7 +4850,11 @@ fn a_reflection_turns_the_box_into_proposals_and_empties_what_they_used() {
         "{asked}"
     );
     assert!(
-        asked.contains("owner's note: \"오전엔 집중이 잘 됨\""),
+        asked.contains("decided \"메일 정리 45분\"; owner's note: \"3장 초안 쓰기\""),
+        "{asked}"
+    );
+    assert!(
+        asked.contains("decided \"YouTube 강의 차단\"; should have been \"허용했어야\""),
         "{asked}"
     );
     // Proposals about a to-do or an instruction that do not exist are dropped; evidence that

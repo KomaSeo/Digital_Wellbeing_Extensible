@@ -342,7 +342,8 @@ impl SettingsTab {
         crate::style::section(ui, "비상 사용");
         ui.label(
             "비상 사용은 AI의 창 검사와 AI가 건 차단이 쉬는 시간입니다. 그동안 하던 일은 일시 정지했다가 \
-             비상 사용이 끝나면 다시 시작하고, 엄격 모드에서도 화면을 덮지 않습니다. AI에게 묻지 않고, 여기서 정한 시간이 한도입니다.",
+             비상 사용이 끝나면 다시 시작하고, 엄격 모드에서도 화면을 덮지 않습니다. 약속 중에도 쓸 수 있고, \
+             약속은 멈추지 않으므로 끝나는 시각이 늦춰지지 않습니다. AI에게 묻지 않고, 여기서 정한 시간이 한도입니다.",
         );
         if let Some(cheat_now) = cheat_now {
             self.cheat_now_ui(ui, &cheat_now);
@@ -414,15 +415,8 @@ impl SettingsTab {
             match cheat.mode {
                 CheatMode::Off => {}
                 CheatMode::Charge => {
-                    let appointment = cheat_now
-                        .planner
-                        .assignment
-                        .as_ref()
-                        .is_some_and(|assignment| assignment.appointment_id.is_some());
                     let left = cheat.minutes_left.unwrap_or_default();
-                    let refusal = if appointment {
-                        Some("약속 중에는 비상 사용을 시작할 수 없습니다.")
-                    } else if left <= 0 {
+                    let refusal = if left <= 0 {
                         Some("남은 비상 사용 시간이 없습니다.")
                     } else if cheat.inside_hours == Some(false) {
                         Some("지금은 비상 사용을 쓸 수 있는 시간이 아닙니다.")
@@ -634,8 +628,7 @@ fn charge_rules_ui(ui: &mut egui::Ui, editor: &mut CheatEditor, cheat: &mut Chea
 /// The times of day cheat time starts at by itself.
 fn times_ui(ui: &mut egui::Ui, times: &mut Vec<String>, text: &mut String) {
     ui.small(
-        "날마다 이 시간대에 비상 사용이 저절로 시작하고 끝납니다. 약속 중에는 시작하지 \
-         않습니다. 일찍 끝내면 그 시간대에는 다시 시작하지 않습니다.",
+        "날마다 이 시간대에 비상 사용이 저절로 시작하고 끝납니다. 일찍 끝내면 그 시간대에는 다시 시작하지 않습니다.",
     );
     let mut remove = None;
     ui.horizontal_wrapped(|ui| {

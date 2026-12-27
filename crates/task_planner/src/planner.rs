@@ -118,8 +118,6 @@ pub enum PlannerError {
     CheatOffHours(String),
     #[error("비상 사용이 끝난 뒤 쉬는 중입니다. {0}부터 다시 시작할 수 있습니다")]
     CheatResting(String),
-    #[error("약속 중에는 비상 사용을 시작할 수 없습니다")]
-    CheatDuringAppointment,
     #[error("{0}")]
     Reflection(String),
     #[error("고를 할 일이 없습니다. \"할 일 받기\"를 다시 누르세요.")]
@@ -444,9 +442,14 @@ impl TaskPlanner {
             choice: None,
         };
         info!("appointment started: {}", running.title);
-        // An appointment is fixed: it ends cheat time.
-        self.finish_cheat(now, false)?;
         self.apply(assignment.clone())?;
+        // Cheat time goes on during an appointment; the task it paused was just replaced, so
+        // nothing starts again when it ends.
+        self.state.update(|planner_state| {
+            if let Some(session) = planner_state.cheat.as_mut() {
+                session.paused_task = false;
+            }
+        })?;
         Ok(Some(assignment))
     }
 

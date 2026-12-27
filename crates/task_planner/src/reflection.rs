@@ -75,8 +75,12 @@ pub struct ReflectionItem {
     /// What else was known then: the window, the task, the AI's reason.
     #[serde(default)]
     pub context: String,
-    /// What should have happened, as the user chose or wrote it.
+    /// What should have happened, in the entries made until rc.156, whose form offered
+    /// answers to choose from; empty in newer ones.
+    #[serde(default)]
     pub should: String,
+    /// The user's own words: what was wrong and what should have happened (the owner:
+    /// "선택지 주지 말고 그냥 메모를 유저가 쓰게 하라").
     #[serde(default)]
     pub note: String,
 }
@@ -344,9 +348,10 @@ pub const RULES_PROMPT: &str = "\
 You help the owner of a personal focus app mend the rules its AI follows. The app's \
 AI assigns the user's work from their to-do list, reviews their requests and to-do \
 changes, and checks the window in front against the task. The owner collected \
-corrections: AI decisions they marked wrong (what was decided, what should have \
-happened, their note) and hours of the timetable where they say something else should \
-have been done. Propose a few changes (at most eight) that make the AI decide as the \
+corrections: AI decisions they marked wrong and hours of the timetable they marked, \
+each with a note in their own words. The note says what was wrong or what should have \
+happened, sometimes only one of the two; some older corrections also name what should \
+have been. Take the to-do a note means from the to-do list. Propose a few changes (at most eight) that make the AI decide as the \
 owner wanted next time, without asking the owner again.
 
 The kinds of change:
@@ -413,13 +418,15 @@ pub(crate) fn rules_text(request: &RulesRequest) -> String {
         .iter()
         .map(|item| {
             let mut line = format!(
-                "- [{}] {} at {}: decided \"{}\"; should have been \"{}\"",
+                "- [{}] {} at {}: decided \"{}\"",
                 item.id,
                 item.kind.english(),
                 local(item.decided_at).format("%Y-%m-%d %a %H:%M"),
                 item.decided.trim(),
-                item.should.trim(),
             );
+            if !item.should.trim().is_empty() {
+                line.push_str(&format!("; should have been \"{}\"", item.should.trim()));
+            }
             if !item.context.trim().is_empty() {
                 line.push_str(&format!("; context: {}", item.context.trim()));
             }

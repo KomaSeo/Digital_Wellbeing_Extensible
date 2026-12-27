@@ -6,6 +6,10 @@
 //! rest ([`crate::FocusLink::rest`]), and the screen is not covered even in strict mode
 //! (`machine::lockdown`). It needs no AI:
 //! the settings are the limit, and they change only in the settings.
+//!
+//! An appointment neither ends cheat time nor keeps it from starting (the owner: "약속 중 급하게
+//! 써야하는 상황이 있을 수도 있으므로 비상사용을 막지 말도록 해."). It is not paused either: it goes
+//! on to its fixed end while the check rests.
 
 use super::cheat_wallet::{current_wallet, minutes_left, next_charge};
 use super::{PlannerError, TaskPlanner};
@@ -39,9 +43,6 @@ impl TaskPlanner {
         let minutes = minutes_left(&config, &state, now).unwrap_or_default();
         if minutes < 1 {
             return Err(PlannerError::NoCheatLeft);
-        }
-        if appointment_running(&state) {
-            return Err(PlannerError::CheatDuringAppointment);
         }
         // Outside the strict hours everything rests already: the minutes are not spent on it.
         if self.off_strict_hours(now) {
@@ -201,7 +202,6 @@ impl TaskPlanner {
                 }
             }
             None if config.mode == CheatMode::Times
-                && !appointment_running(&state)
                 && !self.off_strict_hours(now)
                 && state
                     .cheat_declined_until
@@ -273,14 +273,6 @@ fn moment_text(moment: DateTime<Utc>) -> String {
         .with_timezone(&Local)
         .format("%m-%d %H:%M")
         .to_string()
-}
-
-/// An appointment runs (cheat time does not start during one).
-fn appointment_running(state: &PlannerState) -> bool {
-    state
-        .assignment
-        .as_ref()
-        .is_some_and(|assignment| assignment.appointment_id.is_some())
 }
 
 /// A time of day "HH:MM-HH:MM" (the end later the same day); `None` when malformed.
