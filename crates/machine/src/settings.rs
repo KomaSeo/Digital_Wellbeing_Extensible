@@ -15,13 +15,15 @@
 //! - **protected** ([`protect`], one way; nothing in the program turns it off): a saved file
 //!   is split into edits ([`crate::setting_edits`]). Edits that make the rules stricter (block
 //!   more, allow less, check more closely) take effect at once, unless the same item of the
-//!   settings has a looser one too: an item changes as a whole. The others are kept as a
-//!   scheduled update ([`Reservation`], `settings_reservations.json`). The set interval (by
+//!   settings has a looser one too: an item changes as a whole. Each other item is kept as a
+//!   scheduled update of its own ([`Reservation`], `settings_reservations.json`), with its own
+//!   questions (the owner: "항목마다 따로 묻게 바꿔줘"). The set interval (by
 //!   default two days) after it was scheduled the Focus app asks "is this update really
 //!   right?"; each "yes" ([`answer`]) brings the next question the same interval after the
 //!   answer, and the set number of "yes" answers in a row (by default three) puts it in
-//!   force. The update keeps the numbers in force when it was scheduled. One "no" rejects it. A question waits until it is answered. Saving the same
-//!   file again with other looser edits replaces the scheduled update and starts over.
+//!   force. The update keeps the numbers in force when it was scheduled. One "no" rejects it. A question waits until it is answered. Saving
+//!   other looser edits of an item replaces that item's scheduled update and starts over; the
+//!   updates of the other items go on.
 //! - A to-do change the AI rejected can be scheduled the same way ([`schedule`]), with
 //!   with its own numbers (by default three questions, two hours apart).
 //!
@@ -78,6 +80,22 @@ pub fn split(name: &str, edits: Vec<Edit>, in_force: &Value) -> (Vec<Edit>, Vec<
         Some(file) => setting_edits::split(file, edits, in_force),
         None => (Vec::new(), edits),
     }
+}
+
+/// `edits` of the settings file `name`, one group per item ([`setting_edits::by_item`]; an
+/// unknown file: all in one).
+fn by_item(name: &str, edits: Vec<Edit>) -> Vec<Vec<Edit>> {
+    match SETTINGS_FILES.iter().find(|file| file.name == name) {
+        Some(file) => setting_edits::by_item(file, edits),
+        None if edits.is_empty() => Vec::new(),
+        None => vec![edits],
+    }
+}
+
+/// Whether `left` and `right`, each the edits of one item of the file `name`, are of the same
+/// item.
+fn same_item(name: &str, left: &[Edit], right: &[Edit]) -> bool {
+    by_item(name, [left, right].concat()).len() == 1
 }
 
 /// Which of `edits` wait for the confirmations in strict mode, once `whole` (every change of
@@ -277,7 +295,8 @@ pub const MIN_PROTECTION_MINUTES: i64 = 10;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReservationOrigin {
-    /// The looser edits of a saved settings file; saving the file again replaces it.
+    /// The looser edits of one item of a saved settings file; saving other edits of the item
+    /// replaces it.
     #[default]
     Settings,
     /// One to-do change the AI rejected (or could not review) and the user scheduled anyway.
@@ -348,7 +367,7 @@ pub enum ReservationOutcome {
     Rejected,
     /// The user withdrew it before it was confirmed enough times.
     Withdrawn,
-    /// The same file was saved again; the newer update replaced this one.
+    /// The same item was saved again; the newer update replaced this one.
     Replaced,
 }
 
@@ -379,8 +398,8 @@ pub struct Reservations {
 pub struct PutOutcome {
     /// Edits in force now: every edit during setup, the stricter ones once protected.
     pub applied: Vec<String>,
-    /// The looser edits, kept as a scheduled update; `None` when there were none.
-    pub scheduled: Option<ScheduledUpdate>,
+    /// The items with looser edits, each kept as a scheduled update.
+    pub scheduled: Vec<ScheduledUpdate>,
 }
 
 /// Responsibility: Name a scheduled update and when it is first asked about.
@@ -389,6 +408,24 @@ pub struct ScheduledUpdate {
     pub id: String,
     pub first_question_at: DateTime<Utc>,
     pub edits: Vec<String>,
+    /// A setting of the item it changes (object keys from the file's root).
+    #[serde(default)]
+    pub path: Vec<String>,
+}
+
+impl ScheduledUpdate {
+    fn of(reservation: &Reservation) -> Self {
+        Self {
+            id: reservation.id.clone(),
+            first_question_at: reservation.next_question_at(),
+            edits: reservation.describe(),
+            path: reservation
+                .edits
+                .first()
+                .map(|edit| edit.path().to_vec())
+                .unwrap_or_default(),
+        }
+    }
 }
 
 /// Responsibility: Say what an answer did.
@@ -800,7 +837,7 @@ pub fn schedule_administrator_device(
     }
     let mut reservations = read_reservations(data_directory);
     let numbers = confirmations(data_directory);
-    let mut reservation = new_reservation(
+    let reservation = new_reservation(
         now,
         PROTECTION_EDIT_NAME,
         vec![Edit::AddItems {
@@ -815,19 +852,7 @@ pub fn schedule_administrator_device(
         ),
         "",
     );
-    while reservations
-        .scheduled
-        .iter()
-        .any(|existing| existing.id == reservation.id)
-    {
-        reservation.id.push('x');
-    }
-    let scheduled = ScheduledUpdate {
-        id: reservation.id.clone(),
-        first_question_at: reservation.next_question_at(),
-        edits: reservation.describe(),
-    };
-    reservations.scheduled.push(reservation);
+    let scheduled = add_scheduled(&mut reservations, reservation);
     write_reservations(data_directory, &reservations)?;
     Ok(scheduled)
 }
@@ -890,9 +915,9 @@ pub fn questions_due(data_directory: &Path, now: DateTime<Utc>) -> usize {
 }
 
 /// Save `content` as the editable file `name`. During setup it takes effect at once. Once
-/// protected, the items that only get stricter change at once, and the edits of the others
-/// become a scheduled update (replacing the earlier scheduled update of this file, whose
-/// answers are lost, unless it holds exactly the same edits). Refused when `content` does not
+/// protected, the items that only get stricter change at once, and each other item becomes a
+/// scheduled update (replacing the item's earlier one, whose answers are lost, unless it holds
+/// exactly the same edits); an item back as it is in force has its update withdrawn. Refused when `content` does not
 /// parse as that file's settings. Edits of the settings in `fix_now` (paths of keys; the API
 /// key while a broken AI connection locks every app, see [`crate::lockdown`]) take effect at
 /// once like stricter ones.
@@ -918,7 +943,7 @@ pub fn put(
         write_setting(data_directory, file, content)?;
         return Ok(PutOutcome {
             applied: edits.iter().map(Edit::describe).collect(),
-            scheduled: None,
+            scheduled: Vec::new(),
         });
     }
     let (mut stricter, looser) = split(name, edits, &in_force);
@@ -933,57 +958,60 @@ pub fn put(
         apply_edits(data_directory, name, &stricter)?;
     }
     let mut reservations = read_reservations(data_directory);
-    let existing = reservations.scheduled.iter().position(|reservation| {
-        reservation.name == name && reservation.origin == ReservationOrigin::Settings
-    });
     let mut outcome = PutOutcome {
         applied: stricter.iter().map(Edit::describe).collect(),
-        scheduled: None,
+        scheduled: Vec::new(),
     };
-    match existing {
-        // Saved again with the same looser edits (e.g. only a stricter one was added):
-        // the scheduled update and its answers stay.
-        Some(index) if reservations.scheduled[index].edits == looser => {
-            let reservation = &reservations.scheduled[index];
-            outcome.scheduled = Some(ScheduledUpdate {
-                id: reservation.id.clone(),
-                first_question_at: reservation.next_question_at(),
-                edits: reservation.describe(),
+    let items = by_item(name, looser);
+    // An item saved again with the same looser edits (only another item was changed) keeps its
+    // update and its answers; the updates of the other items end here.
+    let (kept, ended): (Vec<Reservation>, Vec<Reservation>) =
+        std::mem::take(&mut reservations.scheduled)
+            .into_iter()
+            .partition(|reservation| {
+                reservation.name != name
+                    || reservation.origin != ReservationOrigin::Settings
+                    || items.contains(&reservation.edits)
             });
-            return Ok(outcome);
-        }
-        Some(index) => {
-            let replaced = reservations.scheduled.remove(index);
-            let outcome_of_old = if looser.is_empty() {
-                ReservationOutcome::Withdrawn
-            } else {
-                ReservationOutcome::Replaced
-            };
-            record(&mut reservations, &replaced, outcome_of_old, now);
-        }
-        None => {}
+    reservations.scheduled = kept;
+    for reservation in &ended {
+        let replaced = items
+            .iter()
+            .any(|edits| same_item(name, edits, &reservation.edits));
+        let ending = if replaced {
+            ReservationOutcome::Replaced
+        } else {
+            ReservationOutcome::Withdrawn
+        };
+        record(&mut reservations, reservation, ending, now);
     }
-    if !looser.is_empty() {
-        // The numbers in force now, stricter edits of them included.
-        let numbers = confirmations(data_directory);
-        let reservation = new_reservation(
-            now,
-            name,
-            looser,
-            via,
-            ReservationOrigin::Settings,
-            (
-                numbers.settings_interval_seconds(),
-                numbers.settings_times(),
-            ),
-            "",
-        );
-        outcome.scheduled = Some(ScheduledUpdate {
-            id: reservation.id.clone(),
-            first_question_at: reservation.next_question_at(),
-            edits: reservation.describe(),
+    // The numbers in force now, stricter edits of them included.
+    let numbers = confirmations(data_directory);
+    for edits in items {
+        let waiting_already = reservations.scheduled.iter().find(|reservation| {
+            reservation.name == name
+                && reservation.origin == ReservationOrigin::Settings
+                && reservation.edits == edits
         });
-        reservations.scheduled.push(reservation);
+        let update = match waiting_already {
+            Some(reservation) => ScheduledUpdate::of(reservation),
+            None => add_scheduled(
+                &mut reservations,
+                new_reservation(
+                    now,
+                    name,
+                    edits,
+                    via,
+                    ReservationOrigin::Settings,
+                    (
+                        numbers.settings_interval_seconds(),
+                        numbers.settings_times(),
+                    ),
+                    "",
+                ),
+            ),
+        };
+        outcome.scheduled.push(update);
     }
     write_reservations(data_directory, &reservations)?;
     Ok(outcome)
@@ -1029,7 +1057,7 @@ pub fn put_separately(
         apply_edits(data_directory, name, edits)?;
         return Ok(PutOutcome {
             applied: edits.iter().map(Edit::describe).collect(),
-            scheduled: None,
+            scheduled: Vec::new(),
         });
     }
     let (stricter, looser) = split(name, edits.to_vec(), &in_force);
@@ -1038,7 +1066,7 @@ pub fn put_separately(
     }
     let mut outcome = PutOutcome {
         applied: stricter.iter().map(Edit::describe).collect(),
-        scheduled: None,
+        scheduled: Vec::new(),
     };
     if looser.is_empty() {
         return Ok(outcome);
@@ -1048,31 +1076,23 @@ pub fn put_separately(
     validate(name, &preview)?;
     let mut reservations = read_reservations(data_directory);
     let numbers = confirmations(data_directory);
-    let mut reservation = new_reservation(
-        now,
-        name,
-        looser,
-        via,
-        ReservationOrigin::Separate,
-        (
-            numbers.settings_interval_seconds(),
-            numbers.settings_times(),
-        ),
-        note,
-    );
-    while reservations
-        .scheduled
-        .iter()
-        .any(|existing| existing.id == reservation.id)
-    {
-        reservation.id.push('x');
+    for edits in by_item(name, looser) {
+        let reservation = new_reservation(
+            now,
+            name,
+            edits,
+            via,
+            ReservationOrigin::Separate,
+            (
+                numbers.settings_interval_seconds(),
+                numbers.settings_times(),
+            ),
+            note,
+        );
+        outcome
+            .scheduled
+            .push(add_scheduled(&mut reservations, reservation));
     }
-    outcome.scheduled = Some(ScheduledUpdate {
-        id: reservation.id.clone(),
-        first_question_at: reservation.next_question_at(),
-        edits: reservation.describe(),
-    });
-    reservations.scheduled.push(reservation);
     write_reservations(data_directory, &reservations)?;
     Ok(outcome)
 }
@@ -1159,7 +1179,7 @@ pub fn schedule(
     validate(name, &preview)?;
     let mut reservations = read_reservations(data_directory);
     let numbers = confirmations(data_directory);
-    let mut reservation = new_reservation(
+    let reservation = new_reservation(
         now,
         name,
         edits,
@@ -1171,7 +1191,14 @@ pub fn schedule(
         ),
         note,
     );
-    // Two in the same millisecond would share an id.
+    let scheduled = add_scheduled(&mut reservations, reservation);
+    write_reservations(data_directory, &reservations)?;
+    Ok(scheduled)
+}
+
+/// Keep `reservation` as a scheduled update, under an id no other one has (two of the same
+/// millisecond would share theirs).
+fn add_scheduled(reservations: &mut Reservations, mut reservation: Reservation) -> ScheduledUpdate {
     while reservations
         .scheduled
         .iter()
@@ -1179,14 +1206,9 @@ pub fn schedule(
     {
         reservation.id.push('x');
     }
-    let scheduled = ScheduledUpdate {
-        id: reservation.id.clone(),
-        first_question_at: reservation.next_question_at(),
-        edits: reservation.describe(),
-    };
+    let scheduled = ScheduledUpdate::of(&reservation);
     reservations.scheduled.push(reservation);
-    write_reservations(data_directory, &reservations)?;
-    Ok(scheduled)
+    scheduled
 }
 
 fn new_reservation(
@@ -1377,7 +1399,36 @@ fn read_reservations(data_directory: &Path) -> Reservations {
     if converted {
         let _ = write_reservations(data_directory, &reservations);
     }
+    reservations.scheduled = std::mem::take(&mut reservations.scheduled)
+        .into_iter()
+        .flat_map(one_per_item)
+        .collect();
     reservations
+}
+
+/// `reservation` as one update per item, each with the answers it got so far: versions before
+/// rc.159 kept all items of a file in one. The ids come out the same on every read, so an
+/// update can be answered before the file is written again. A to-do change stays whole.
+fn one_per_item(reservation: Reservation) -> Vec<Reservation> {
+    if reservation.origin == ReservationOrigin::TodoChange {
+        return vec![reservation];
+    }
+    let mut items = by_item(&reservation.name, reservation.edits.clone());
+    if items.len() < 2 {
+        return vec![reservation];
+    }
+    items
+        .drain(..)
+        .enumerate()
+        .map(|(index, edits)| Reservation {
+            id: match index {
+                0 => reservation.id.clone(),
+                _ => format!("{}-{}", reservation.id, index + 1),
+            },
+            edits,
+            ..reservation.clone()
+        })
+        .collect()
 }
 
 /// Responsibility: Read an edit an older version kept until its settings lock ended.
@@ -1484,6 +1535,12 @@ mod tests {
     use serde_json::json;
     use std::path::PathBuf;
 
+    /// The one scheduled update of an outcome.
+    fn only(mut scheduled: Vec<ScheduledUpdate>) -> ScheduledUpdate {
+        assert_eq!(scheduled.len(), 1, "{scheduled:?}");
+        scheduled.remove(0)
+    }
+
     fn temp_dir(name: &str) -> PathBuf {
         let data_directory =
             std::env::temp_dir().join(format!("dw_settings_{name}_{}", std::process::id()));
@@ -1498,17 +1555,18 @@ mod tests {
 
     /// Save `content`; return the id of the scheduled update it made.
     fn schedule_file(data_directory: &Path, at: DateTime<Utc>, content: Value) -> String {
-        put(
-            data_directory,
-            at,
-            task_planner::SETTINGS_FILE.name,
-            &content,
-            "settings tab",
-            &[],
+        only(
+            put(
+                data_directory,
+                at,
+                task_planner::SETTINGS_FILE.name,
+                &content,
+                "settings tab",
+                &[],
+            )
+            .unwrap()
+            .scheduled,
         )
-        .unwrap()
-        .scheduled
-        .expect("a scheduled update")
         .id
     }
 
@@ -1829,7 +1887,7 @@ mod tests {
         assert_eq!(outcome.applied.len(), 1, "{outcome:?}");
         assert!(outcome.applied[0].starts_with("api_key"), "{outcome:?}");
         // The model is not part of the fix: still scheduled.
-        assert!(outcome.scheduled.is_some());
+        assert!(outcome.scheduled.len() == 1);
         assert_eq!(in_force(&data_directory, "ai_focus")["api_key"], "new");
         // Without a lockdown too (the owner: "API Key도 프로그램 업데이트와 마찬가지로 바로
         // 적용되도록 만들어줘"); the model is still scheduled.
@@ -1844,7 +1902,7 @@ mod tests {
         .unwrap();
         // The key itself is never written out (logs, screens).
         assert_eq!(outcome.applied, ["api_key = (새 키)"], "{outcome:?}");
-        assert!(outcome.scheduled.is_some());
+        assert!(outcome.scheduled.len() == 1);
         assert_eq!(in_force(&data_directory, "ai_focus")["api_key"], "third");
     }
 
@@ -1861,7 +1919,7 @@ mod tests {
             &[],
         )
         .unwrap();
-        assert!(outcome.scheduled.is_none());
+        assert!(outcome.scheduled.is_empty());
         assert!(!outcome.applied.is_empty());
         fs::create_dir_all(data_directory.join("blocks")).unwrap();
         fs::write(
@@ -1916,7 +1974,7 @@ mod tests {
             &[],
         )
         .unwrap();
-        assert!(outcome.scheduled.is_some());
+        assert!(outcome.scheduled.len() == 1);
         assert_eq!(in_force(&data_directory, "ai_focus")["model"], "m");
         unprotect(&data_directory, start, Unlock::Password("pass1")).unwrap();
         assert_eq!(in_force(&data_directory, "ai_focus")["model"], "cheap");
@@ -1939,7 +1997,12 @@ mod tests {
             "check_interval_secs": 90 });
         let outcome = put(&data_directory, start, "ai_focus", &saved, "", &[]).unwrap();
         assert!(outcome.applied.is_empty(), "{outcome:?}");
-        assert_eq!(outcome.scheduled.unwrap().edits.len(), 4);
+        let edits: Vec<usize> = outcome
+            .scheduled
+            .iter()
+            .map(|update| update.edits.len())
+            .collect();
+        assert_eq!(edits, [2, 2]);
         assert_eq!(
             in_force(&data_directory, "ai_focus")["always_allow"],
             json!(["a.exe"])
@@ -1967,6 +2030,142 @@ mod tests {
         let _ = fs::remove_dir_all(&data_directory);
     }
 
+    /// The owner scheduled one setting at 5 and another at 7: "항목마다 따로 묻게 바꿔줘".
+    #[test]
+    fn each_item_is_asked_about_on_its_own() {
+        let data_directory = temp_dir("own_clock");
+        let start = Utc::now();
+        let hours = |count: i64| start + Duration::hours(count);
+        let save = |at: DateTime<Utc>, content: Value| {
+            put(&data_directory, at, "planner", &content, "", &[])
+                .unwrap()
+                .scheduled
+        };
+        let scheduled = || snapshot(&data_directory).unwrap().reservations.scheduled;
+        let both = |rules: &str| json!({ "life_rules": rules, "instructions": { "pick": "new" } });
+        save(start, json!({ "life_rules": "old" }));
+        protect(&data_directory, start, test_protection()).unwrap();
+
+        // At 5 o'clock the life rules; two hours later the first "yes", then an instruction.
+        let rules = only(save(start, json!({ "life_rules": "new" })));
+        assert_eq!(rules.path, ["life_rules"]);
+        answer(&data_directory, hours(2), &rules.id, true).unwrap();
+        let updates = save(hours(2), both("new"));
+        assert_eq!(updates.len(), 2);
+        let pick = updates
+            .iter()
+            .find(|update| update.path == ["instructions", "pick"])
+            .unwrap();
+        // The life rules keep their "yes" and their next question.
+        assert_eq!(scheduled()[0].id, rules.id);
+        assert_eq!(scheduled()[0].approvals.len(), 1);
+        assert_eq!(scheduled()[0].next_question_at(), hours(4));
+        assert_eq!(pick.first_question_at, hours(4));
+
+        // One is refused, the other goes on and takes effect alone.
+        answer(&data_directory, hours(4), &rules.id, true).unwrap();
+        answer(&data_directory, hours(4), &pick.id, false).unwrap();
+        assert_eq!(
+            answer(&data_directory, hours(6), &rules.id, true).unwrap(),
+            AnswerOutcome::Applied
+        );
+        let file = in_force(&data_directory, "planner");
+        assert_eq!(file["life_rules"], "new");
+        assert_ne!(file["instructions"]["pick"], "new");
+
+        // Changing one item again starts only that one over; putting it back withdraws only
+        // that one.
+        let first = save(hours(7), both("newer"));
+        answer(&data_directory, hours(9), &first[0].id, true).unwrap();
+        answer(&data_directory, hours(9), &first[1].id, true).unwrap();
+        save(hours(9), both("newest"));
+        let answers = |path: &str| {
+            scheduled()
+                .iter()
+                .find(|update| update.edits[0].path()[0] == path)
+                .map(|update| update.approvals.len())
+        };
+        assert_eq!(answers("life_rules"), Some(0));
+        assert_eq!(answers("instructions"), Some(1));
+        save(hours(9), both("new"));
+        assert_eq!(answers("life_rules"), None);
+        assert_eq!(answers("instructions"), Some(1));
+        let endings: Vec<_> = snapshot(&data_directory)
+            .unwrap()
+            .reservations
+            .history
+            .iter()
+            .map(|record| record.outcome)
+            .collect();
+        assert_eq!(
+            endings,
+            [
+                ReservationOutcome::Rejected,
+                ReservationOutcome::Applied,
+                ReservationOutcome::Replaced,
+                ReservationOutcome::Withdrawn
+            ]
+        );
+        let _ = fs::remove_dir_all(&data_directory);
+    }
+
+    /// Versions before rc.159 kept every item of a file in one update.
+    #[test]
+    fn an_older_update_of_several_items_is_taken_apart_with_its_answers() {
+        let data_directory = temp_dir("take_apart");
+        let start = Utc::now();
+        let before = json!({ "life_rules": "old", "appointment_rules": "old" });
+        put(&data_directory, start, "planner", &before, "", &[]).unwrap();
+        protect(&data_directory, start, test_protection()).unwrap();
+        let set = |key: &str| Edit::Set {
+            path: vec![key.into()],
+            value: json!("new"),
+        };
+        let mut old_update = new_reservation(
+            start,
+            "planner",
+            vec![set("life_rules"), set("appointment_rules")],
+            "settings tab",
+            ReservationOrigin::Settings,
+            (7200, 3),
+            "",
+        );
+        old_update.approvals = vec![start + Duration::hours(2), start + Duration::hours(4)];
+        let mut todo_change = old_update.clone();
+        todo_change.id = "todo".into();
+        todo_change.origin = ReservationOrigin::TodoChange;
+        let reservations = Reservations {
+            scheduled: vec![old_update, todo_change],
+            ..Default::default()
+        };
+        write_reservations(&data_directory, &reservations).unwrap();
+
+        let scheduled = || snapshot(&data_directory).unwrap().reservations.scheduled;
+        let ids = |updates: &[Reservation]| -> Vec<String> {
+            updates.iter().map(|update| update.id.clone()).collect()
+        };
+        let updates = scheduled();
+        assert_eq!(updates.len(), 3, "a to-do change stays whole");
+        assert!(updates.iter().all(|update| update.approvals.len() == 2));
+        assert_eq!(ids(&updates), ids(&scheduled()));
+        // The second one is answered by the id it was shown with.
+        assert_eq!(
+            answer(
+                &data_directory,
+                start + Duration::hours(6),
+                &updates[1].id,
+                true
+            )
+            .unwrap(),
+            AnswerOutcome::Applied
+        );
+        let file = in_force(&data_directory, "planner");
+        assert_eq!(file["appointment_rules"], "new");
+        assert_eq!(file["life_rules"], "old");
+        assert_eq!(ids(&scheduled()), [updates[0].id.clone(), "todo".into()]);
+        let _ = fs::remove_dir_all(&data_directory);
+    }
+
     #[test]
     fn once_protected_stricter_edits_apply_at_once_and_looser_ones_are_scheduled() {
         let data_directory = temp_dir("split");
@@ -1987,7 +2186,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(outcome.applied.len(), 2, "{outcome:?}");
-        let scheduled = outcome.scheduled.expect("the model change is scheduled");
+        let scheduled = only(outcome.scheduled);
         assert_eq!(scheduled.edits, ["model = cheap"]);
         let now_in_force = in_force(&data_directory, "ai_focus");
         assert_eq!(now_in_force["strikes_to_block"], 1);
@@ -2013,7 +2212,7 @@ mod tests {
             &[],
         )
         .unwrap();
-        assert_eq!(outcome.scheduled.unwrap().id, scheduled.id);
+        assert_eq!(only(outcome.scheduled).id, scheduled.id);
         let kept = &snapshot(&data_directory).unwrap().reservations.scheduled[0];
         assert_eq!(kept.approvals.len(), 1);
         assert_eq!(
@@ -2067,7 +2266,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(outcome.applied, ["send_screenshot = true"]);
-        assert!(outcome.scheduled.is_none(), "{outcome:?}");
+        assert!(outcome.scheduled.is_empty(), "{outcome:?}");
         assert_eq!(
             in_force(&data_directory, "ai_focus")["send_screenshot"],
             true
@@ -2098,7 +2297,7 @@ mod tests {
             &[],
         )
         .unwrap();
-        let scheduled = outcome.scheduled.expect("life rules are scheduled");
+        let scheduled = only(outcome.scheduled);
         assert!(outcome.applied.is_empty());
         assert_eq!(scheduled.first_question_at, start + Duration::hours(2));
         let id = scheduled.id;
@@ -2278,7 +2477,7 @@ mod tests {
             "",
         )
         .unwrap();
-        assert!(outcome.scheduled.is_none());
+        assert!(outcome.scheduled.is_empty());
         assert_eq!(
             in_force(&data_directory, "ai_focus")["visible_runs"],
             json!(["창을 보여 주고 설치: a.exe [v1]"])
@@ -2286,17 +2485,18 @@ mod tests {
         // Strict mode: its own scheduled update, asked about like settings.
         protect(&data_directory, start, test_protection()).unwrap();
         let label = "창을 보여 주고 지우기: CLIP STUDIO PAINT 5.1.5 (Celsys.ClipStudioPaint) [v2]";
-        let scheduled = put_separately(
-            &data_directory,
-            start,
-            "ai_focus",
-            &add(label),
-            "Focus 앱",
-            label,
-        )
-        .unwrap()
-        .scheduled
-        .unwrap();
+        let scheduled = only(
+            put_separately(
+                &data_directory,
+                start,
+                "ai_focus",
+                &add(label),
+                "Focus 앱",
+                label,
+            )
+            .unwrap()
+            .scheduled,
+        );
         assert_eq!(
             scheduled_additions(&data_directory, "ai_focus", &["visible_runs"]),
             vec![json!(label)]
@@ -2375,7 +2575,7 @@ mod tests {
             "",
         )
         .unwrap();
-        assert!(taken.scheduled.is_none());
+        assert!(taken.scheduled.is_empty());
         let _ = fs::remove_dir_all(&data_directory);
     }
 
@@ -2463,7 +2663,7 @@ mod tests {
         .unwrap();
         assert_eq!(confirmations(&data_directory).settings_times(), 2);
         // The life rules are scheduled with the numbers now in force: twice, a day apart.
-        let scheduled = outcome.scheduled.expect("life rules are scheduled");
+        let scheduled = only(outcome.scheduled);
         assert_eq!(scheduled.first_question_at, start + Duration::hours(24));
         let reservations = snapshot(&data_directory).unwrap().reservations.scheduled;
         assert_eq!(reservations[0].approvals_needed, 2);
@@ -2500,7 +2700,7 @@ mod tests {
             &[],
         )
         .unwrap();
-        assert!(outcome.scheduled.is_some());
+        assert!(outcome.scheduled.len() == 1);
         assert_eq!(
             confirmations(&data_directory).settings_interval_seconds(),
             24 * 3600

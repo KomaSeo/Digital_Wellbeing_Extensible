@@ -82,6 +82,10 @@ pub struct TodoUiState {
     /// The to-do the user is asking to remove, and why.
     removing: Option<String>,
     remove_reason: String,
+    /// The change whose answer has its window open, and since when; and the last one whose
+    /// window was closed.
+    answer_shown: Option<(String, std::time::Instant)>,
+    answer_closed: Option<String>,
     /// The settings are not protected yet: editing and removing a to-do take effect at once,
     /// without the AI (set each frame from the status).
     without_review: bool,
@@ -426,6 +430,7 @@ impl FocusApp {
         self.list_ui(ui, &planner);
         self.appointments_ui(ui, &planner);
         self.waiting_ui(ui, &planner);
+        self.answer_window_ui(ui.ctx());
     }
 
     /// Nothing on the to-do list: the AI has nothing to pick from. The user adds to-dos; they
@@ -1724,8 +1729,6 @@ impl FocusApp {
                 self.todo_ui.graph_view = !self.todo_ui.graph_view;
             }
         });
-        // Above the list: below it, the answer to a change is out of sight in a long list.
-        self.last_change_ui(ui);
         if self.todo_ui.graph_view {
             self.graph_ui(ui, planner);
         } else {
@@ -1762,6 +1765,7 @@ impl FocusApp {
             self.todo_ui.fill_message = None;
         }
         self.add_buttons_ui(ui);
+        self.closed_answer_ui(ui);
     }
 
     fn todo_details_ui(&mut self, ui: &mut egui::Ui, todo: &TodoItem, planner: &PlannerStatus) {
@@ -2202,6 +2206,71 @@ impl FocusApp {
         });
     }
 
+    /// A new answer of the AI in a small window at the bottom right, wherever the tab is
+    /// scrolled to: above the list it was out of sight from the appointments and pushed the
+    /// list down (the owner: "약속 할일 승낙, 거절 창이 위에 떠서 불편한데"). A "yes" goes away by
+    /// itself; anything else stays until it is closed ([`Self::closed_answer_ui`]).
+    fn answer_window_ui(&mut self, context: &egui::Context) {
+        const APPROVAL_SHOWN: std::time::Duration = std::time::Duration::from_secs(8);
+        let Some(record) = self.shared.lock().todo_change.clone() else {
+            return;
+        };
+        let state = &mut self.todo_ui;
+        // Moving and ordering are applied without the AI, and the list shows them.
+        let applied_in_sight = record.approved
+            && matches!(
+                record.change,
+                TodoChange::Move { .. } | TodoChange::SetAfter { .. }
+            );
+        if applied_in_sight || state.answer_closed.as_ref() == Some(&record.id) {
+            return;
+        }
+        let since = match &state.answer_shown {
+            Some((shown, since)) if *shown == record.id => *since,
+            _ => {
+                let now = std::time::Instant::now();
+                state.answer_shown = Some((record.id.clone(), now));
+                now
+            }
+        };
+        let mut open = true;
+        let shown = egui::Window::new("할 일·약속 변경에 대한 답")
+            .id(egui::Id::new("change_answer_window"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(400.0)
+            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -12.0))
+            .show(context, |ui| self.last_change_ui(ui));
+        // Not while it is being read or a correction is being written in it.
+        let in_use = self.reflection.is_flagging(&format!("c{}", record.id))
+            || shown.is_some_and(|window| window.response.contains_pointer());
+        if record.approved && !in_use {
+            match APPROVAL_SHOWN.checked_sub(since.elapsed()) {
+                Some(left) => context.request_repaint_after(left),
+                None => open = false,
+            }
+        }
+        if !open {
+            self.todo_ui.answer_shown = None;
+            self.todo_ui.answer_closed = Some(record.id);
+        }
+    }
+
+    /// A "no" whose window was closed, with its buttons, below the list.
+    fn closed_answer_ui(&mut self, ui: &mut egui::Ui) {
+        let closed = self.todo_ui.answer_closed.clone();
+        let refused = self
+            .shared
+            .lock()
+            .todo_change
+            .as_ref()
+            .is_some_and(|record| !record.approved && Some(&record.id) == closed.as_ref());
+        if refused {
+            self.last_change_ui(ui);
+        }
+    }
+
     /// The AI's answer to the last to-do change, and the way around a "no".
     fn last_change_ui(&mut self, ui: &mut egui::Ui) {
         let Some(record) = self.shared.lock().todo_change.clone() else {
@@ -2261,6 +2330,9 @@ impl FocusApp {
                 .clicked()
         {
             self.reopen_form(&record);
+            // The form takes the place of the answer's window.
+            self.todo_ui.answer_shown = None;
+            self.todo_ui.answer_closed = Some(record.id.clone());
         }
         // An appointment the AI did not take cannot be scheduled without it.
         if matches!(
@@ -2590,7 +2662,6 @@ impl FocusApp {
             self.todo_ui.appointment_form_open = false;
             self.todo_ui.appointment_editing = None;
         }
-        self.last_change_ui(ui);
     }
 
     /// Today: what happened so far.

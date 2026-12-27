@@ -15,6 +15,8 @@ pub const SETTINGS_FILE: SettingsFile = SettingsFile {
     normalize: round_trip::<PlannerConfig>,
     direction,
     items: &[
+        // A to-do taken off the list is also remembered as dismissed.
+        &[&["todos"], &["dismissed"]],
         &[&["cheat"]],
         &[&["strict_hours"]],
         &[&["confirmations"]],

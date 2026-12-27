@@ -28,14 +28,15 @@ pub fn check_protected_edits_are_scheduled(session: u32) {
     );
     let before = call_value(session, "settings_get", json!({})).unwrap();
     let in_force = before["files"]["planner"].clone();
-    let edit = json!({ "enabled": false, "todos": [], "life_rules": "Games all day." });
+    let mut edit = in_force.clone();
+    edit["life_rules"] = json!("Games all day.");
     let outcome = call_value(
         session,
         "settings_put",
         json!({ "name": "planner", "content": edit, "via": "e2e" }),
     )
     .unwrap();
-    let id = outcome["scheduled"]["id"]
+    let id = outcome["scheduled"][0]["id"]
         .as_str()
         .unwrap_or_else(|| panic!("not scheduled: {outcome}"))
         .to_string();

@@ -435,14 +435,11 @@ fn end_to_end(real_key: Option<String>) {
     )
     .unwrap();
     let schedule = |life_rules: &str| {
-        let outcome = call_value(
+        let outcome = change_planner(
             session,
-            "settings_put",
-            json!({ "name": "planner", "content": { "enabled": false, "todos": [], "life_rules": life_rules,
-                "todo_reviews": every_review }, "via": "e2e" }),
-        )
-        .unwrap();
-        outcome["scheduled"]["id"]
+            json!({ "life_rules": life_rules, "todo_reviews": every_review }),
+        );
+        outcome["scheduled"][0]["id"]
             .as_str()
             .unwrap_or_else(|| panic!("not scheduled: {outcome}"))
             .to_string()
@@ -502,27 +499,25 @@ fn end_to_end(real_key: Option<String>) {
     // for sleeping), and the owner's own rules for additions are followed. The rules make
     // every hour sleep time, so the answers hold whenever the test runs.
     if real {
-        let outcome = call_value(
-            session,
-            "settings_put",
-            json!({ "name": "planner", "content": { "enabled": false, "todos": [],
-                "life_rules": "Sleep time is all day, every day: the user must be in bed.",
-                "todo_reviews": every_review,
-                "todo_add_rules": "Never accept a to-do about playing video games." }, "via": "e2e" }),
-        )
-        .unwrap();
-        let update = outcome["scheduled"]["id"]
-            .as_str()
-            .unwrap_or_else(|| panic!("not scheduled: {outcome}"))
-            .to_string();
-        for _ in 0..3 {
-            wait_for_question();
-            call_value(
-                session,
-                "settings_answer",
-                json!({ "id": update, "approve": true }),
-            )
-            .unwrap();
+        // Each is an item of its own, with its own questions.
+        for rule in [
+            json!({ "life_rules": "Sleep time is all day, every day: the user must be in bed." }),
+            json!({ "todo_add_rules": "Never accept a to-do about playing video games." }),
+        ] {
+            let outcome = change_planner(session, rule);
+            let update = outcome["scheduled"][0]["id"]
+                .as_str()
+                .unwrap_or_else(|| panic!("not scheduled: {outcome}"))
+                .to_string();
+            for _ in 0..3 {
+                wait_for_question();
+                call_value(
+                    session,
+                    "settings_answer",
+                    json!({ "id": update, "approve": true }),
+                )
+                .unwrap();
+            }
         }
         let add = |title: &str, reason: &str| {
             call(
@@ -657,7 +652,7 @@ fn end_to_end(real_key: Option<String>) {
             outcome["applied"].to_string().contains("api_key"),
             "{outcome}"
         );
-        assert!(outcome["scheduled"].is_null(), "{outcome}");
+        assert_eq!(outcome["scheduled"], json!([]), "{outcome}");
         common::REJECT_EVERY_KEY.store(false, Ordering::SeqCst);
         wait_for(Duration::from_secs(20), || {
             let status = call(session, "status", json!({})).ok()?;
@@ -1429,6 +1424,21 @@ fn todo(id: &str, title: &str, notes: &str, due_in_days: Option<i64>, priority: 
     let deadline = due_in_days
         .map(|days| (chrono::Local::now().date_naive() + chrono::Duration::days(days)).to_string());
     json!({ "id": id, "title": title, "notes": notes, "deadline": deadline, "priority": priority })
+}
+
+/// Save the planner's settings in force with these fields changed; what became of them.
+fn change_planner(session: u32, fields: Value) -> Value {
+    let mut content =
+        call_value(session, "settings_get", json!({})).unwrap()["files"]["planner"].clone();
+    for (key, value) in fields.as_object().expect("the fields to change") {
+        content[key] = value.clone();
+    }
+    call_value(
+        session,
+        "settings_put",
+        json!({ "name": "planner", "content": content, "via": "e2e" }),
+    )
+    .unwrap()
 }
 
 /// Turn the planner on with `todos` and `life_rules`, and wait until the agent has them. The

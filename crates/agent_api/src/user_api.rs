@@ -44,7 +44,7 @@
 //! | `cheat_start` | `{}` (cheat time given by charges, for what is left; no AI) | [`Status`] |
 //! | `cheat_end` | `{}` (ends cheat time early) | [`Status`] |
 //! | `settings_get`   | `{}`                                     | [`machine::settings::SettingsSnapshot`] |
-//! | `settings_put`   | `{ "name": "ai_focus"\|"planner", "content": {…}, "via": "…" }` | [`machine::settings::PutOutcome`] (what is in force now, what was scheduled) |
+//! | `settings_put`   | `{ "name": "ai_focus"\|"planner", "content": {…}, "via": "…" }` | [`machine::settings::PutOutcome`] (what is in force now, and one scheduled update per item) |
 //! | `settings_answer` | `{ "id": "…", "approve": true\|false }` (once the question is due) | [`machine::settings::AnswerOutcome`] |
 //! | `settings_withdraw` | `{ "id": "…" }`                        | `{ "ok": true }` |
 //! | `timetable` | `{ "from": "YYYY-MM-DD", "to": "YYYY-MM-DD" }` | [`task_planner::TimetableEntry`] list |
@@ -641,8 +641,9 @@ fn apply_reflection(
             .map_err(|error| error.to_string())?;
         outcome
             .scheduled
-            .map(|update| update.edits)
-            .unwrap_or_default()
+            .into_iter()
+            .flat_map(|update| update.edits)
+            .collect()
     };
     Ok(lines
         .into_iter()
@@ -787,7 +788,7 @@ pub fn dispatch(api: &AgentApi, method: &str, params: &Value) -> Result<Value, S
                     outcome.applied.join("; ")
                 );
             }
-            if let Some(scheduled) = &outcome.scheduled {
+            for scheduled in &outcome.scheduled {
                 tracing::info!(
                     "settings '{name}' via {via}: update {} scheduled ({}); first question at {}",
                     scheduled.id,
@@ -969,10 +970,10 @@ pub fn dispatch(api: &AgentApi, method: &str, params: &Value) -> Result<Value, S
             tracing::info!(
                 "visible run requested by {user}: {} ({})",
                 request.label,
-                if permission.scheduled.is_some() {
-                    "scheduled"
-                } else {
+                if permission.scheduled.is_empty() {
                     "allowed"
+                } else {
+                    "scheduled"
                 }
             );
             let config = api.monitor.store().get();

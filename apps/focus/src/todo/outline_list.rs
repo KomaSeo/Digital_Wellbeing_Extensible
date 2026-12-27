@@ -468,9 +468,6 @@ impl FocusApp {
         if todo.repeat {
             ui.small("(반복)");
         }
-        if todo.proposed {
-            ui.small("(내가 추가)");
-        }
     }
 }
 

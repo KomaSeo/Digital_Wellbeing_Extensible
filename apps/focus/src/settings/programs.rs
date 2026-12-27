@@ -516,7 +516,7 @@ impl SettingsTab {
                  물으면 \"대신 눌러 주기\" 창이 따로 떠서 보여 줍니다."
             ),
             Ok(reply) => {
-                let first_question = reply["permission"]["scheduled"]["first_question_at"]
+                let first_question = reply["permission"]["scheduled"][0]["first_question_at"]
                     .as_str()
                     .and_then(|text| DateTime::parse_from_rfc3339(text).ok())
                     .map(|time| local(time.with_timezone(&Utc)));

@@ -84,6 +84,8 @@ enum Section {
 /// its own, with the bar of buttons under it.
 struct Block {
     id: &'static str,
+    /// What a scheduled update of the group is called.
+    title: &'static str,
     /// One of the [`EDITABLE`] names.
     file: &'static str,
     /// The settings in the group, as paths of keys from the file's root.
@@ -94,12 +96,14 @@ struct Block {
 
 const API_KEY: Block = Block {
     id: "api_key",
+    title: "Anthropic API 키",
     file: "ai_focus",
     paths: &[&["api_key"]],
     has_default: false,
 };
 const MODEL: Block = Block {
     id: "model",
+    title: "모델",
     file: "ai_focus",
     paths: &[
         &["model"],
@@ -111,30 +115,35 @@ const MODEL: Block = Block {
 };
 const BUDGET: Block = Block {
     id: "budget",
+    title: "AI 하루 예산",
     file: "ai_focus",
     paths: &[&["daily_budget_usd"]],
     has_default: true,
 };
 const LIFE_RULES: Block = Block {
     id: "life_rules",
+    title: "생활 규칙",
     file: "planner",
     paths: &[&["life_rules"]],
     has_default: false,
 };
 const PICK_INSTRUCTION: Block = Block {
     id: "instruction_pick",
+    title: "AI 지시문: 지금 할 일과 시간 고르기",
     file: "planner",
     paths: &[&["instructions", "pick"]],
     has_default: true,
 };
 const REVIEW_INSTRUCTION: Block = Block {
     id: "instruction_change_review",
+    title: "AI 지시문: 하는 일을 바꾸는 요청 심사",
     file: "planner",
     paths: &[&["instructions", "change_review"]],
     has_default: true,
 };
 const COMPLETION_INSTRUCTION: Block = Block {
     id: "instruction_completion_review",
+    title: "AI 지시문: 완료 보고 심사",
     file: "planner",
     paths: &[&["instructions", "completion_review"]],
     has_default: true,
@@ -143,126 +152,147 @@ const COMPLETION_INSTRUCTION: Block = Block {
 /// owner's text.
 const TODO_ADD_INSTRUCTION: Block = Block {
     id: "instruction_todo_add_review",
+    title: "AI 지시문: 할 일 추가 심사",
     file: "planner",
     paths: &[&["instructions", "todo_add_review"]],
     has_default: true,
 };
 const TODO_EDIT_INSTRUCTION: Block = Block {
     id: "instruction_todo_edit_review",
+    title: "AI 지시문: 할 일 고치기 심사",
     file: "planner",
     paths: &[&["instructions", "todo_edit_review"]],
     has_default: true,
 };
 const TODO_REMOVE_INSTRUCTION: Block = Block {
     id: "instruction_todo_remove_review",
+    title: "AI 지시문: 할 일 지우기 심사",
     file: "planner",
     paths: &[&["instructions", "todo_remove_review"]],
     has_default: true,
 };
 const APPOINTMENT_RULES: Block = Block {
     id: "appointment_rules",
+    title: "약속 규칙",
     file: "planner",
     paths: &[&["appointment_rules"]],
     has_default: false,
 };
 const TODO_ADD_REVIEW: Block = Block {
     id: "todo_add_review",
+    title: "심사 범위: 할 일 추가",
     file: "planner",
     paths: &[&["todo_reviews", "add"], &["todo_add_rules"]],
     has_default: false,
 };
 const TODO_EDIT_REVIEW: Block = Block {
     id: "todo_edit_review",
+    title: "심사 범위: 할 일 고치기",
     file: "planner",
     paths: &[&["todo_reviews", "edit"], &["todo_edit_rules"]],
     has_default: false,
 };
 const TODO_REMOVE_REVIEW: Block = Block {
     id: "todo_remove_review",
+    title: "심사 범위: 할 일 지우기",
     file: "planner",
     paths: &[&["todo_reviews", "remove"], &["todo_remove_rules"]],
     has_default: false,
 };
 const APPOINTMENT_ADD_REVIEW: Block = Block {
     id: "appointment_add_review",
+    title: "심사 범위: 약속 추가",
     file: "planner",
     paths: &[&["todo_reviews", "appointment_add"]],
     has_default: false,
 };
 const APPOINTMENT_REMOVE_REVIEW: Block = Block {
     id: "appointment_remove_review",
+    title: "심사 범위: 약속 지우기",
     file: "planner",
     paths: &[&["todo_reviews", "appointment_remove"]],
     has_default: false,
 };
 const USAGE_RULES: Block = Block {
     id: "usage_rules",
+    title: "프로그램 사용 규칙",
     file: "planner",
     paths: &[&["usage_rules"]],
     has_default: false,
 };
 const PRIVACY_RULES: Block = Block {
     id: "privacy_rules",
+    title: "프라이버시 요청 규칙",
     file: "planner",
     paths: &[&["privacy_rules"]],
     has_default: false,
 };
 const REFLECTION_REMINDER: Block = Block {
     id: "reflection_reminder",
+    title: "돌아보기 알림",
     file: "planner",
     paths: &[&["reflection_reminder"]],
     has_default: false,
 };
 const STRICT_HOURS: Block = Block {
     id: "strict_hours",
+    title: "엄격 시간대",
     file: "planner",
     paths: &[&["strict_hours"]],
     has_default: false,
 };
 const CHEAT: Block = Block {
     id: "cheat",
+    title: "비상 사용",
     file: "planner",
     paths: &[&["cheat"]],
     has_default: false,
 };
 const APPOINTMENT_INSTRUCTION: Block = Block {
     id: "instruction_appointment_review",
+    title: "AI 지시문: 약속을 받을지 심사",
     file: "planner",
     paths: &[&["instructions", "appointment_review"]],
     has_default: true,
 };
 const EXTENSION_INSTRUCTION: Block = Block {
     id: "instruction_extension_review",
+    title: "AI 지시문: 할 일 연장 요청 심사",
     file: "planner",
     paths: &[&["instructions", "extension_review"]],
     has_default: true,
 };
 const UNBLOCK: Block = Block {
     id: "unblock",
+    title: "차단 풀기",
     file: "ai_focus",
     paths: &[&["unblocked"]],
     has_default: false,
 };
 const END_STATES: Block = Block {
     id: "end_states",
+    title: "임시 상태 끝내기",
     file: "ai_focus",
     paths: &[&["ended_states"]],
     has_default: false,
 };
 const STATE_LIMIT: Block = Block {
     id: "state_limit",
+    title: "임시 상태의 최대 시간",
     file: "ai_focus",
     paths: &[&["max_state_minutes"]],
     has_default: true,
 };
 const ACCESS: Block = Block {
     id: "access",
+    title: "접근 요청",
     file: "ai_focus",
     paths: &[&["max_grant_minutes"]],
     has_default: true,
 };
 const CHECKS: Block = Block {
     id: "checks",
+    title: "검사 간격과 판정",
     file: "ai_focus",
     paths: &[
         &["recheck_minutes"],
@@ -274,36 +304,42 @@ const CHECKS: Block = Block {
 };
 const ALWAYS_ALLOW: Block = Block {
     id: "always_allow",
+    title: "검사하지 않을 앱",
     file: "ai_focus",
     paths: &[&["always_allow"]],
     has_default: true,
 };
 const PRIVATE_APPS: Block = Block {
     id: "private_apps",
+    title: "비공개 앱",
     file: "ai_focus",
     paths: &[&["private_apps"]],
     has_default: true,
 };
 const BROWSERS: Block = Block {
     id: "browsers",
+    title: "브라우저",
     file: "ai_focus",
     paths: &[&["browsers"]],
     has_default: true,
 };
 const PROGRAM_UPDATES: Block = Block {
     id: "program_updates",
+    title: "프로그램 업데이트",
     file: "ai_focus",
     paths: &[&["updatable_programs"], &["auto_update_programs"]],
     has_default: true,
 };
 const UPDATE_WAIT: Block = Block {
     id: "update_wait",
+    title: "이 프로그램 업데이트",
     file: "ai_focus",
     paths: &[&["update_wait_hours"]],
     has_default: true,
 };
 const CONFIRMATIONS: Block = Block {
     id: "confirmations",
+    title: "확인 횟수와 간격",
     file: "planner",
     paths: &[
         &["confirmations", "settings_times"],
@@ -315,6 +351,7 @@ const CONFIRMATIONS: Block = Block {
 };
 const TIME_ZONE: Block = Block {
     id: "time_zone",
+    title: "시간대 지키기",
     file: "ai_focus",
     paths: &[&["time_zone"]],
     has_default: false,
@@ -2867,12 +2904,13 @@ impl SettingsTab {
                 // Applied: these edits are no longer the user's pending ones.
                 setting_edits::apply(&mut drafts.loaded[index], edits);
                 self.fetched_at = None;
-                // The agent's scheduled update also holds the other groups' changes that were
-                // scheduled before: only this group's are told about here.
-                let waits = outcome.scheduled.filter(|_| {
-                    fresh.as_ref().is_none_or(|fresh| fresh.protected)
-                        && !waiting_edits(block, edits, &content, fresh.as_ref()).is_empty()
-                });
+                // The other groups' updates that go on are in the outcome too: only this
+                // group's is told about here.
+                let waits = outcome
+                    .scheduled
+                    .iter()
+                    .find(|update| in_block(&update.path, block))
+                    .filter(|_| !waiting_edits(block, edits, &content, fresh.as_ref()).is_empty());
                 match waits {
                     None => "적용했습니다. 지금부터 효력이 있습니다.".to_string(),
                     Some(scheduled) => format!(
@@ -2950,15 +2988,16 @@ impl SettingsTab {
         }
         for reservation in &snapshot.reservations.scheduled {
             let what = match reservation.origin {
-                ReservationOrigin::Settings => file_name(&reservation.name).to_string(),
-                ReservationOrigin::TodoChange => "할 일 변경".to_string(),
-                ReservationOrigin::Separate => "창을 보여 주는 설치·지우기".to_string(),
+                ReservationOrigin::TodoChange => "할 일 변경",
+                ReservationOrigin::Settings | ReservationOrigin::Separate => {
+                    item_title(reservation)
+                }
             };
             let every = interval_text(reservation.interval_seconds);
             ui.group(|ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
-                    ui.strong(&what);
+                    ui.strong(what);
                     ui.label(format!(
                         "{} 예약 · 예약한 곳: {} · {}/{}번 확인 · {every}마다 질문",
                         local(reservation.scheduled_at),
@@ -2986,7 +3025,7 @@ impl SettingsTab {
                         }
                     });
                 if reservation.question_due(now) {
-                    changed |= self.question_ui(ui, reservation, &what);
+                    changed |= self.question_ui(ui, reservation, what);
                 } else {
                     ui.label(format!(
                         "다음 질문: {}",
@@ -3362,6 +3401,26 @@ fn from_value<T: DeserializeOwned + Default>(value: &Value) -> T {
 
 fn to_value<T: Serialize>(value: &T) -> Value {
     serde_json::to_value(value).unwrap_or(Value::Null)
+}
+
+/// What a scheduled update of one item is called: its group's title, or the file's name for a
+/// setting that no group shows.
+fn item_title(reservation: &Reservation) -> &str {
+    let path = reservation
+        .edits
+        .first()
+        .map(Edit::path)
+        .unwrap_or_default();
+    match path.first().map(String::as_str) {
+        Some(system_care::visible::FIELD) => return "창을 보여 주는 설치·지우기",
+        Some("todos" | "dismissed") => return "할 일 목록",
+        Some("appointments") => return "약속 목록",
+        _ => {}
+    }
+    BLOCKS
+        .iter()
+        .find(|block| block.file == reservation.name && in_block(path, block))
+        .map_or_else(|| file_name(&reservation.name), |block| block.title)
 }
 
 fn file_name(name: &str) -> &str {

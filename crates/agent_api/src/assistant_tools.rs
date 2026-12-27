@@ -151,7 +151,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "schedule_settings_update",
-            "description": "Change or schedule an update of one settings file: send the whole new file (start from get_settings). In the setup stage (the settings are not protected yet) every change takes effect at once, like the Settings tab's Apply. Once the settings are protected, the update takes effect only after the user answers \"is this update really right?\" with yes in the app as many times and as far apart as the planner file's confirmations say (settings_times answers, settings_interval_hours apart; by default three times, 2 hours apart; the first question comes one interval from now); one no rejects it. More answers or longer intervals are stricter; fewer or shorter are looser. Edits that make the rules stricter (blocking more, allowing less, checking more closely) take effect at once; the others become the scheduled update. All changes of one item of the settings (e.g. everything under cheat, or strict_hours, or one list) take effect together: when one of them is looser, the item's stricter ones are scheduled with it. Start from files_with_scheduled_updates in get_settings: leaving out a change that is already scheduled withdraws it, and changing it replaces the scheduled update and its confirmations start over; tell the user.",
+            "description": "Change or schedule an update of one settings file: send the whole new file (start from get_settings). In the setup stage (the settings are not protected yet) every change takes effect at once, like the Settings tab's Apply. Once the settings are protected, the update takes effect only after the user answers \"is this update really right?\" with yes in the app as many times and as far apart as the planner file's confirmations say (settings_times answers, settings_interval_hours apart; by default three times, 2 hours apart; the first question comes one interval from now); one no rejects it. More answers or longer intervals are stricter; fewer or shorter are looser. Edits that make the rules stricter (blocking more, allowing less, checking more closely) take effect at once; each other item becomes a scheduled update of its own, with its own questions. All changes of one item of the settings (e.g. everything under cheat, or strict_hours, or one list) take effect together: when one of them is looser, the item's stricter ones are scheduled with it. Start from files_with_scheduled_updates in get_settings: leaving out an item's change that is already scheduled withdraws it, and changing that item again replaces its scheduled update and its confirmations start over (the other items' go on); tell the user.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -642,7 +642,7 @@ mod tests {
                     ),
                     "settings_put" => {
                         put.borrow_mut().push(params);
-                        Ok(json!({ "applied": [], "scheduled": null }))
+                        Ok(json!({ "applied": [], "scheduled": [] }))
                     }
                     other => Err(format!("unexpected {other}")),
                 }

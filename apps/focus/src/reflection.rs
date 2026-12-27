@@ -89,6 +89,13 @@ fn local_text(time: DateTime<Utc>) -> String {
     )
 }
 
+impl ReflectionState {
+    /// Is the user writing down that this decision was wrong?
+    pub(crate) fn is_flagging(&self, key: &str) -> bool {
+        self.flagging.as_ref().is_some_and(|draft| draft.key == key)
+    }
+}
+
 fn midnight(day: NaiveDate) -> Option<DateTime<Utc>> {
     Local
         .from_local_datetime(&day.and_hms_opt(0, 0, 0)?)

@@ -82,8 +82,12 @@ fn two_devices_sync_through_the_real_program() {
             .spawn()
             .expect("start the server"),
     );
+    // It answers a moment before it writes down its port, which the pairing hint reads.
     let started = Instant::now();
-    while TcpStream::connect(("127.0.0.1", port)).is_err() {
+    while TcpStream::connect(("127.0.0.1", port)).is_err()
+        || !fs::read_to_string(server_folder.join("server.json"))
+            .is_ok_and(|saved| saved.contains(&port.to_string()))
+    {
         assert!(
             started.elapsed() < Duration::from_secs(20),
             "the server did not start"

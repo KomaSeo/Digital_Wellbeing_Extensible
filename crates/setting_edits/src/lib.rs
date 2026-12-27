@@ -406,6 +406,19 @@ pub fn split(file: &SettingsFile, edits: Vec<Edit>, in_force: &Value) -> (Vec<Ed
         .partition(|edit| !looser_items.contains(&item_of(file, edit.path())))
 }
 
+/// `edits` of `file`, one group per item ([`item_of`]), in the order the items first appear.
+pub fn by_item(file: &SettingsFile, edits: Vec<Edit>) -> Vec<Vec<Edit>> {
+    let mut groups: Vec<(Vec<Vec<String>>, Vec<Edit>)> = Vec::new();
+    for edit in edits {
+        let item = item_of(file, edit.path());
+        match groups.iter_mut().find(|(known, _)| *known == item) {
+            Some((_, group)) => group.push(edit),
+            None => groups.push((item, vec![edit])),
+        }
+    }
+    groups.into_iter().map(|(_, group)| group).collect()
+}
+
 /// Whether `edit`, one of `edits`, makes the rules looser; an edit of a [`WholeList`] is judged
 /// by what all the edits of that list make of it.
 fn is_looser(file: &SettingsFile, edit: &Edit, edits: &[Edit], in_force: &Value) -> bool {

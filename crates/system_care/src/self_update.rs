@@ -316,10 +316,16 @@ pub fn pending_request(data_directory: &Path) -> Option<UpdateRequest> {
 }
 
 pub fn status(data_directory: &Path) -> UpdateStatus {
+    let mut state = read_state(data_directory);
+    // Installed meanwhile (by hand, say): no longer a new version, though the state says so
+    // until the next check.
+    for release in [&mut state.available, &mut state.waiting] {
+        release.take_if(|release| version_order(&release.version) <= version_order(this_version()));
+    }
     UpdateStatus {
         version: this_version_and_build(),
         pending: pending_request(data_directory).map(|request| request.kind),
-        state: read_state(data_directory),
+        state,
     }
 }
 
@@ -674,7 +680,16 @@ mod tests {
         handle_request(&folder, day, &|| Ok(replaced.clone()), &download, &never);
         let state = read_state(&folder);
         assert!(state.error.contains("24시간"), "{}", state.error);
-        assert_eq!(version(state.waiting), Some(older));
+        assert_eq!(version(state.waiting), Some(older.clone()));
+        assert_eq!(version(status(&folder).state.waiting), Some(older));
+        // The version that is running is not announced as a new one.
+        change_state(&folder, |state| {
+            let release = state.waiting.as_mut().unwrap();
+            release.version = this_version().into();
+            state.available = state.waiting.clone();
+        });
+        let shown = status(&folder).state;
+        assert_eq!((shown.available, shown.waiting), (None, None));
         // The automatic update just waits.
         assert!(request_automatic(&folder, now));
         handle_request(&folder, day, &|| Ok(replaced.clone()), &download, &never);
