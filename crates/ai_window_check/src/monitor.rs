@@ -10,6 +10,7 @@ use crate::judge::{
     ClaudeJudge, Judge, JudgeError, JudgeRequest, Judgement, OtherVerdict, OtherWindow, Verdict,
 };
 use crate::platform::{Desktop, Foreground, OpenWindow, Screenshot};
+use crate::privacy::{self, PrivacyPass, PrivacyRequest, HIDDEN_TITLE};
 use crate::store::JsonStore;
 use crate::usage::UsageRecorder;
 use ai_client::states::{self, AiCall};
@@ -772,6 +773,10 @@ pub enum AccessError {
     NoSession,
     #[error("앱이나 사이트의 이름을 적으세요")]
     EmptyTarget,
+    #[error("브라우저 전체는 비공개로 할 수 없습니다. 웹사이트를 골라 탭 제목에 들어 있는 말을 적으세요")]
+    WholeBrowser,
+    #[error("탭 제목에 들어 있는 말을 두 글자 이상 적으세요")]
+    KeywordTooShort,
     #[error("무엇에 쓸지 적으세요({MIN_PURPOSE_CHARS}글자 이상)")]
     PurposeTooShort,
     #[error("설정에서 취소할 때까지 가는 허용을 막아 두었습니다")]
@@ -1047,14 +1052,31 @@ impl FocusMonitor {
 
         let states_version = self.tidy_states(now, &config);
 
-        let Some(foreground) = self.desktop.foreground() else {
+        let Some(mut foreground) = self.desktop.foreground() else {
             return;
         };
-        let exempt = self.exempt(&config, &foreground);
-        let open = self.desktop.open_windows();
+        // Apps and websites the user was allowed to keep private during this to-do: not
+        // judged, and nothing of them reaches the AI (`privacy.rs`).
+        let private = self.privacy_in_force(&config, now);
+        let is_private = |process_name: &str, title: &str| {
+            private
+                .iter()
+                .any(|pass| pass.covers(&config, process_name, title))
+        };
+        let front_is_private = is_private(&foreground.process_name, &foreground.title);
+        if front_is_private {
+            foreground.title = HIDDEN_TITLE.to_string();
+        }
+        let exempt = front_is_private || self.exempt(&config, &foreground);
+        let mut open = self.desktop.open_windows();
+        open.retain(|window| !is_private(&window.process_name, &window.title));
 
         let (due, judge_front, others) = {
             let mut state = self.state.lock();
+            // A block another device made for this to-do does not hold either.
+            for pass in &private {
+                state.unblock_matching(&pass.target);
+            }
             state.record(now, &foreground);
             if !exempt
                 && config.is_browser(&foreground.process_name)
@@ -1102,7 +1124,7 @@ impl FocusMonitor {
                 title: truncate(&other.title, MAX_TITLE_CHARS),
             })
             .collect();
-        let mut result = self.run_judge(&config, &foreground, &listed, judge_front);
+        let mut result = self.run_judge(&config, &foreground, &listed, judge_front, &private);
         // The judge call can take a while; a verdict made under states that changed meanwhile
         // (elsewhere: the judges' own changes are not made yet) is judged again under the new
         // ones.
@@ -1302,7 +1324,7 @@ impl FocusMonitor {
         if purpose.chars().count() < MIN_PURPOSE_CHARS {
             return Err(AccessError::PurposeTooShort);
         }
-        let recent: Vec<GrantLogEntry> = self.access_log.get().log.iter().rev().cloned().collect();
+        let recent = self.recent_requests(false);
         let history = self.state.lock().history_text();
         let reviewer = (self.reviewer)(&config)?;
         let decision = reviewer.review(&AccessRequest {
@@ -1367,6 +1389,7 @@ impl FocusMonitor {
                 .as_ref()
                 .map(|made| made.id.clone())
                 .unwrap_or_default(),
+            privacy: false,
         };
         self.access_log
             .update(|access_log| access_log.push_log(entry.clone()))?;
@@ -1377,6 +1400,116 @@ impl FocusMonitor {
             monitor_state.follow_states(states::version(now));
         }
         Ok(entry)
+    }
+
+    /// Earlier requests of one kind (for access, or for privacy), newest first.
+    fn recent_requests(&self, privacy: bool) -> Vec<GrantLogEntry> {
+        let log = self.access_log.get().log;
+        log.into_iter()
+            .rev()
+            .filter(|entry| entry.privacy == privacy)
+            .collect()
+    }
+
+    /// The apps and websites that are not looked at now (`privacy.rs`).
+    pub fn privacy_in_force(&self, config: &AiFocusConfig, now: DateTime<Utc>) -> Vec<PrivacyPass> {
+        let mut passes = self.access_log.get().privacy;
+        passes.retain(|pass| pass.is_in_force(config, now));
+        passes
+    }
+
+    /// The user asks that an app or website is not looked at during the current to-do. The AI
+    /// decides from its name and the reason; `rules` are the owner's rules for these requests.
+    /// An approval also lifts its blocks and takes its titles out of the activity record.
+    pub fn request_privacy(
+        &self,
+        now: DateTime<Utc>,
+        target: GrantTarget,
+        purpose: &str,
+        rules: &str,
+    ) -> Result<GrantLogEntry, AccessError> {
+        let _busy = self.access_busy.try_lock().ok_or(AccessError::Busy)?;
+        let config = self.store.get();
+        if !config.session_active || config.task.trim().is_empty() {
+            return Err(AccessError::NoSession);
+        }
+        let target = target.normalized();
+        match &target {
+            _ if target.is_empty() => return Err(AccessError::EmptyTarget),
+            GrantTarget::App { process } if config.is_browser(process) => {
+                return Err(AccessError::WholeBrowser)
+            }
+            GrantTarget::Site { keyword } if keyword.chars().count() < 2 => {
+                return Err(AccessError::KeywordTooShort)
+            }
+            _ => {}
+        }
+        let purpose = purpose.trim();
+        if purpose.chars().count() < MIN_PURPOSE_CHARS {
+            return Err(AccessError::PurposeTooShort);
+        }
+        let decision = (self.reviewer)(&config)?.review_privacy(&PrivacyRequest {
+            task: &config.task,
+            target: &target,
+            purpose,
+            rules,
+            recent: &self.recent_requests(true),
+        })?;
+        let minutes = states::max_minutes().min(privacy::LONGEST_MINUTES);
+        let entry = GrantLogEntry {
+            at: now,
+            target: target.clone(),
+            purpose: purpose.to_string(),
+            event: GrantEvent::Requested {
+                duration: GrantDuration::AiDecides,
+                approved: decision.approved,
+                granted_minutes: decision.approved.then_some(minutes),
+            },
+            message: decision.reply,
+            state_id: String::new(),
+            privacy: true,
+        };
+        // The to-do it was asked for, even if another one started while the AI thought.
+        let pass = decision.approved.then(|| PrivacyPass {
+            id: format!("p{}", now.timestamp_millis()),
+            target,
+            purpose: purpose.to_string(),
+            scope: privacy::task_scope(&config).to_string(),
+            at: now,
+            until: now + ChronoDuration::minutes(i64::from(minutes)),
+        });
+        self.access_log.update(|access_log| {
+            access_log.push_log(entry.clone());
+            if let Some(pass) = &pass {
+                access_log.privacy.retain(|earlier| {
+                    now < earlier.until
+                        && (&earlier.scope, &earlier.target) != (&pass.scope, &pass.target)
+                });
+                access_log.privacy.push(pass.clone());
+            }
+        })?;
+        if let Some(pass) = &pass {
+            info!("not looked at during this to-do: {}", pass.target.label());
+            let mut state = self.state.lock();
+            state.unblock_matching(&pass.target);
+            for seen in &mut state.history {
+                if pass.covers(&config, &seen.process_name, &seen.title) {
+                    seen.title = HIDDEN_TITLE.to_string();
+                }
+            }
+        }
+        Ok(entry)
+    }
+
+    /// The user lets an app or website be looked at again; `false` when it already was.
+    pub fn end_privacy(&self, id: &str) -> std::io::Result<bool> {
+        let mut ended = false;
+        self.access_log.update(|access_log| {
+            let before = access_log.privacy.len();
+            access_log.privacy.retain(|pass| pass.id != id);
+            ended = access_log.privacy.len() < before;
+        })?;
+        Ok(ended)
     }
 
     /// Keep the temporary states in step: read them again when another device changed them,
@@ -1419,6 +1552,7 @@ impl FocusMonitor {
         foreground: &Foreground,
         others: &[OtherWindow],
         judge_front: bool,
+        private: &[PrivacyPass],
     ) -> Result<Judgement, JudgeError> {
         if let Some((spent, limit)) = self
             .usage
@@ -1427,18 +1561,20 @@ impl FocusMonitor {
         {
             return Err(JudgeError::BudgetReached { spent, limit });
         }
-        let private_on_screen = config.is_private(&foreground.process_name)
-            || (!config.private_apps.is_empty()
-                && self
-                    .desktop
-                    .visible_processes()
-                    .iter()
-                    .any(|name| config.is_private(name)));
-        let screenshot = if config.send_screenshot && !private_on_screen {
-            self.desktop.screenshot(foreground).and_then(encode_jpeg)
-        } else {
-            None
+        // Asked again after the screenshot: a private window may have come up meanwhile.
+        let private_on_screen = || {
+            let mut on_screen = self.desktop.visible_processes();
+            on_screen.push(foreground.process_name.clone());
+            on_screen.extend(self.desktop.foreground().map(|front| front.process_name));
+            on_screen.iter().any(|name| {
+                config.is_private(name) || private.iter().any(|pass| pass.may_show_in(config, name))
+            })
         };
+        let screenshot = (config.send_screenshot && !private_on_screen())
+            .then(|| self.desktop.screenshot(foreground))
+            .flatten()
+            .filter(|_| !private_on_screen())
+            .and_then(encode_jpeg);
         let history = self.state.lock().history_text();
         let search_query = search::query_of(&foreground.title).filter(|_| {
             config.is_browser(&foreground.process_name) && !youtube::is_youtube(&foreground.title)
@@ -2142,6 +2278,7 @@ mod tests {
     // --- access grants ---------------------------------------------------------
 
     use crate::access_review::{AccessDecision, AccessReviewer};
+    use crate::privacy::PrivacyDecision;
 
     /// Responsibility: Test double for AccessReviewer: approve or reject everything, counting
     /// calls.
@@ -2152,6 +2289,14 @@ mod tests {
     }
 
     impl AccessReviewer for FixedReviewer {
+        fn review_privacy(&self, _request: &PrivacyRequest) -> Result<PrivacyDecision, JudgeError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(PrivacyDecision {
+                approved: self.approve,
+                reply: if self.approve { "ok" } else { "no" }.into(),
+            })
+        }
+
         fn review(&self, _request: &AccessRequest) -> Result<AccessDecision, JudgeError> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             Ok(AccessDecision {
@@ -2256,6 +2401,136 @@ mod tests {
             calls.load(Ordering::SeqCst) + second_calls.load(Ordering::SeqCst),
             0
         );
+    }
+
+    /// The owner: "앱별, 웹사이트별 privacy요청을 해서 할일과 연계된 프로그램혹은 사이트라고
+    /// 판단되면 검사를 안하는 방식".
+    #[test]
+    fn a_private_website_is_not_looked_at_during_its_to_do() {
+        let clinic = foreground("chrome.exe", "예약 - 마음상담소");
+        let mut config = session("상담 예약하기");
+        config.task_scope = "t1".into();
+        let fixture = harness(Verdict::OffTask, clinic.clone(), config);
+        let (fixture, reviews) = with_reviewer(fixture, true, 0);
+        let start_time = Utc::now();
+        let later = |seconds: i64| start_time + ChronoDuration::seconds(seconds);
+        // Before the request: judged, seen and closed.
+        fixture.monitor.step(start_time);
+        assert_eq!(fixture.tabs_closed.load(Ordering::SeqCst), 1);
+        assert!(fixture.saw_screenshot.load(Ordering::SeqCst));
+        assert!(fixture
+            .monitor
+            .state()
+            .history_text()
+            .contains("마음상담소"));
+
+        let entry = fixture
+            .monitor
+            .request_privacy(later(1), site("마음상담소"), "진료 내용이 보임", "")
+            .unwrap();
+        assert!(entry.is_approved() && entry.privacy);
+        assert_eq!(reviews.load(Ordering::SeqCst), 1);
+        assert!(fixture.monitor.state().blocked_tabs.is_empty());
+
+        // In front: no check, and its title is nowhere in what the next checks read.
+        let checks = fixture.calls.load(Ordering::SeqCst);
+        fixture.monitor.step(later(3));
+        assert_eq!(fixture.calls.load(Ordering::SeqCst), checks);
+        assert_eq!(fixture.tabs_closed.load(Ordering::SeqCst), 1);
+        assert!(!fixture
+            .monitor
+            .state()
+            .history_text()
+            .contains("마음상담소"));
+
+        // Behind another program: that one is judged, the private page is not listed, and no
+        // screenshot is sent while a browser window is on the screen.
+        *fixture.current.lock() = Some(foreground("notepad.exe", "메모"));
+        fixture.open.lock().push(OpenWindow {
+            window: 7,
+            pid: 99,
+            process_name: clinic.process_name.clone(),
+            title: clinic.title.clone(),
+            minimized: false,
+        });
+        fixture.visible.lock().push("chrome.exe".into());
+        fixture.monitor.step(later(6));
+        assert_eq!(fixture.calls.load(Ordering::SeqCst), checks + 1);
+        assert!(fixture.saw_others.lock().is_empty());
+        assert!(!fixture.saw_screenshot.load(Ordering::SeqCst));
+
+        // Another to-do: it is judged again, and again while the first one is back.
+        let set_scope = |scope: &str| {
+            fixture
+                .monitor
+                .store()
+                .update(|config| {
+                    config.task_scope = scope.into();
+                    config.task = format!("일 {scope}");
+                })
+                .unwrap()
+        };
+        set_scope("t2");
+        fixture.monitor.step(later(9));
+        assert_eq!(fixture.saw_others.lock().len(), 1);
+        set_scope("t1");
+        fixture.monitor.step(later(12));
+        assert!(fixture.saw_others.lock().is_empty());
+
+        // The user ends it: looked at again.
+        let id = fixture.monitor.access_log().get().privacy[0].id.clone();
+        assert!(fixture.monitor.end_privacy(&id).unwrap());
+        assert!(!fixture.monitor.end_privacy(&id).unwrap());
+        fixture.monitor.step(later(15));
+        assert_eq!(fixture.saw_others.lock().len(), 1);
+    }
+
+    #[test]
+    fn a_private_app_stays_unseen_and_a_rejected_one_does_not() {
+        for approve in [true, false] {
+            let fixture = harness(
+                Verdict::OnTask,
+                foreground("KakaoTalk.exe", "담당 선생님"),
+                session("병원 연락"),
+            );
+            let (fixture, _) = with_reviewer(fixture, approve, 0);
+            let app = GrantTarget::App {
+                process: "KakaoTalk".into(),
+            };
+            fixture
+                .monitor
+                .request_privacy(Utc::now(), app, "환자 정보가 보임", "")
+                .unwrap();
+            fixture.monitor.step(Utc::now());
+            assert_eq!(fixture.calls.load(Ordering::SeqCst), usize::from(!approve));
+            let history = fixture.monitor.state().history_text();
+            assert_eq!(history.contains("담당 선생님"), !approve);
+        }
+    }
+
+    #[test]
+    fn a_whole_browser_or_a_single_letter_cannot_be_private() {
+        let fixture = harness(
+            Verdict::OnTask,
+            foreground("chrome.exe", "x"),
+            session("thesis"),
+        );
+        let (fixture, reviews) = with_reviewer(fixture, true, 0);
+        let request = |target| {
+            fixture
+                .monitor
+                .request_privacy(Utc::now(), target, "개인 정보가 보임", "")
+        };
+        let browser = GrantTarget::App {
+            process: "chrome".into(),
+        };
+        assert!(matches!(request(browser), Err(AccessError::WholeBrowser)));
+        assert!(matches!(
+            request(site("a")),
+            Err(AccessError::KeywordTooShort)
+        ));
+        assert!(matches!(request(site(" ")), Err(AccessError::EmptyTarget)));
+        assert_eq!(reviews.load(Ordering::SeqCst), 0);
     }
 
     #[test]

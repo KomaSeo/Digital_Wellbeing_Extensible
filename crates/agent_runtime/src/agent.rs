@@ -374,6 +374,7 @@ fn states_from_old_grants(
             // Logged like an approved request, so the state is tied to its app (an approved
             // app is not closed as another program's helper, `AiWindowCheck::keeps`).
             Ok(Some(state)) => migrated.push(GrantLogEntry {
+                privacy: false,
                 at: now,
                 target,
                 purpose: purpose.to_string(),

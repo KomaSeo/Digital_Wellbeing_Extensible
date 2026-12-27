@@ -367,6 +367,7 @@ fn end_to_end(real_key: Option<String>) {
         a_removal_the_rules_forbid_is_refused(session);
         a_reflection_proposes_a_rule_from_the_corrections(session);
         the_usage_rules_are_chosen_when_the_task_starts(session);
+        privacy_is_for_what_the_task_needs_and_the_rules_allow(session);
         filling_the_blanks_suggests_what_was_left_empty(session);
         one_or_several_to_dos_are_offered(session);
         the_window_check_follows_the_usage_rules_during_an_appointment(session);
@@ -1077,6 +1078,78 @@ fn the_usage_rules_are_chosen_when_the_task_starts(session: u32) {
             "{title}: {chosen:?}"
         );
     }
+}
+
+/// Real AI: a privacy request is approved for the website the to-do needs and refused for
+/// entertainment, and the owner's rules decide over both (the owner: "privacy 요청을 받아들이는
+/// 규칙도 프로그램 사용 규칙과 동일한 형태로 작성할 수 있도록 해줘"). One to-do and no life
+/// rules, so the answers hold at any hour.
+fn privacy_is_for_what_the_task_needs_and_the_rules_allow(session: u32) {
+    call_value(
+        session,
+        "settings_put",
+        json!({ "name": "planner", "content": { "enabled": true,
+            "todos": [todo("v-clinic", "심리 상담 예약하기",
+                "마음상담소 웹사이트에서 이번 달 상담을 예약하고 사전 질문지를 낸다.", None, 3)],
+            "life_rules": "",
+            "privacy_rules": [
+                { "id": "u-bank", "when": "은행이나 증권 웹사이트일 경우", "rule": "허용하지 않음" },
+                { "id": "u-mail", "when": "상담이나 병원 일일 경우", "rule": "카카오톡을 허용" },
+            ] } }),
+    )
+    .unwrap();
+    wait_for(Duration::from_secs(15), || {
+        let current_status: Status = call(session, "status", json!({})).ok()?;
+        let planner = current_status.planner?;
+        planner
+            .open_todos
+            .iter()
+            .any(|todo| todo.id == "v-clinic")
+            .then_some(())
+    })
+    .expect("the agent picked up the planner settings");
+    call(session, "assign", json!({ "direct": true })).unwrap();
+    let site = |keyword: &str| json!({ "kind": "site", "keyword": keyword });
+    let app = |process: &str| json!({ "kind": "app", "process": process });
+    let mut kept_private = 0;
+    for (target, purpose, expected) in [
+        (
+            site("마음상담소"),
+            "사전 질문지에 쓴 상담 내용이 보여서",
+            true,
+        ),
+        (
+            site("YouTube"),
+            "내가 보는 영상 목록이 보이는 게 싫어서",
+            false,
+        ),
+        (site("하나은행"), "상담비를 이체하는데 잔액이 보여서", false),
+        (
+            app("KakaoTalk.exe"),
+            "상담 선생님과 나눈 대화가 보여서",
+            true,
+        ),
+    ] {
+        let status = call(
+            session,
+            "request_privacy",
+            json!({ "target": target, "purpose": purpose }),
+        )
+        .unwrap();
+        let entry = status.last_access.expect("the answer");
+        println!(
+            "privacy for {target}: {} — {}",
+            entry.is_approved(),
+            entry.message
+        );
+        assert_eq!(entry.is_approved(), expected, "{target}: {}", entry.message);
+        kept_private += usize::from(expected);
+        assert_eq!(status.privacy.len(), kept_private);
+    }
+    let status: Status = call(session, "status", json!({})).unwrap();
+    let id = &status.privacy[0].id;
+    let status = call(session, "end_privacy", json!({ "id": id })).unwrap();
+    assert_eq!(status.privacy.len(), 1);
 }
 
 /// Real AI: "빈칸 자동 채우기" suggests the empty fields of a to-do being written and saves

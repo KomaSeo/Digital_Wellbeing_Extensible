@@ -201,6 +201,12 @@ const USAGE_RULES: Block = Block {
     paths: &[&["usage_rules"]],
     has_default: false,
 };
+const PRIVACY_RULES: Block = Block {
+    id: "privacy_rules",
+    file: "planner",
+    paths: &[&["privacy_rules"]],
+    has_default: false,
+};
 const REFLECTION_REMINDER: Block = Block {
     id: "reflection_reminder",
     file: "planner",
@@ -290,6 +296,12 @@ const PROGRAM_UPDATES: Block = Block {
     paths: &[&["updatable_programs"], &["auto_update_programs"]],
     has_default: true,
 };
+const UPDATE_WAIT: Block = Block {
+    id: "update_wait",
+    file: "ai_focus",
+    paths: &[&["update_wait_hours"]],
+    has_default: true,
+};
 const CONFIRMATIONS: Block = Block {
     id: "confirmations",
     file: "planner",
@@ -308,7 +320,7 @@ const TIME_ZONE: Block = Block {
     has_default: false,
 };
 /// Every group; an edit outside them (such as a timestamp) is not the user's.
-const BLOCKS: [&Block; 33] = [
+const BLOCKS: [&Block; 35] = [
     &API_KEY,
     &MODEL,
     &BUDGET,
@@ -320,6 +332,7 @@ const BLOCKS: [&Block; 33] = [
     &APPOINTMENT_ADD_REVIEW,
     &APPOINTMENT_REMOVE_REVIEW,
     &USAGE_RULES,
+    &PRIVACY_RULES,
     &APPOINTMENT_INSTRUCTION,
     &EXTENSION_INSTRUCTION,
     &PICK_INSTRUCTION,
@@ -337,6 +350,7 @@ const BLOCKS: [&Block; 33] = [
     &PRIVATE_APPS,
     &BROWSERS,
     &PROGRAM_UPDATES,
+    &UPDATE_WAIT,
     &CONFIRMATIONS,
     &TIME_ZONE,
     &STRICT_HOURS,
@@ -1723,9 +1737,33 @@ impl SettingsTab {
              고릅니다(지운 규칙은 바로 효력이 없어집니다).",
         );
         if let Some(drafts) = &mut self.drafts {
-            usage_rules_ui(ui, &mut drafts.planner.usage_rules);
+            usage_rules_ui(
+                ui,
+                &mut drafts.planner.usage_rules,
+                "예: 취미 생활일 경우",
+                "예: 노래 듣는 걸 허용",
+            );
         }
         self.block_bar(ui, &USAGE_RULES, snapshot, protected);
+
+        crate::style::section(ui, "프라이버시 요청 규칙");
+        ui.label(
+            "차단 탭의 프라이버시 요청(이 할 일을 하는 동안 AI가 어떤 앱이나 웹사이트를 보지 않게 \
+             해 달라는 요청)을 AI가 심사할 때 따를 규칙입니다. AI는 요청마다 이 목록을 모두 보고, \
+             적용할 때가 맞는 규칙을 따릅니다. 비어 있으면 AI가 그 앱이나 웹사이트가 지금 할 일에 \
+             필요한지, 보여 주기 싫을 만한 내용인지를 보고 정합니다.",
+        );
+        if let Some(drafts) = &mut self.drafts {
+            ui.push_id("privacy_rules", |ui| {
+                usage_rules_ui(
+                    ui,
+                    &mut drafts.planner.privacy_rules,
+                    "예: 병원이나 상담 일일 경우",
+                    "예: 예약 웹사이트와 메신저를 허용",
+                );
+            });
+        }
+        self.block_bar(ui, &PRIVACY_RULES, snapshot, protected);
 
         crate::style::section(ui, "AI 지시문");
         ui.label(
@@ -2241,7 +2279,7 @@ impl SettingsTab {
     /// This program's own update: check, then install through the update guard (in strict
     /// mode the screens are covered while it installs). Open whether the settings are protected
     /// or not.
-    fn self_update_ui(&mut self, ui: &mut egui::Ui, protected: bool) {
+    fn self_update_ui(&mut self, ui: &mut egui::Ui, snapshot: &SettingsSnapshot, protected: bool) {
         use system_care::self_update::RequestKind;
         crate::style::section(ui, "이 프로그램 업데이트");
         let status = match &self.self_update {
@@ -2302,10 +2340,37 @@ impl SettingsTab {
                         self.request_self_update("install");
                     }
                 }
+                (None, Some(_)) if state.waiting.is_some() => {}
                 (None, Some(checked)) => {
                     ui.colored_label(GREEN, format!("최신 버전입니다({} 확인).", local(checked)));
                 }
                 (None, None) => {}
+            }
+            if let Some(waiting) = &state.waiting {
+                let hours = serde_json::from_value::<ai_window_check::AiFocusConfig>(
+                    snapshot.files.get("ai_focus").cloned().unwrap_or_default(),
+                )
+                .unwrap_or_default()
+                .update_wait_hours;
+                ui.colored_label(
+                    YELLOW,
+                    match waiting.ready_at(hours) {
+                        Some(ready) if ready <= Utc::now() => format!(
+                            "새 버전 {}을 이제 설치할 수 있습니다. 업데이트 확인을 누르세요.",
+                            waiting.version
+                        ),
+                        Some(ready) => format!(
+                            "새 버전 {}이 있습니다. 올라온 지 {hours}시간이 지나는 {}부터 설치할 수 \
+                             있습니다.",
+                            waiting.version,
+                            local(ready)
+                        ),
+                        None => format!(
+                            "새 버전 {}이 언제 올라왔는지 GitHub가 알려 주지 않아 설치하지 않습니다.",
+                            waiting.version
+                        ),
+                    },
+                );
             }
             if ui.button("업데이트 확인").clicked() {
                 self.request_self_update("check");
@@ -2327,6 +2392,24 @@ impl SettingsTab {
         if !self.self_update_message.is_empty() {
             ui.small(&self.self_update_message);
         }
+        ui.add_space(6.0);
+        if let Some(drafts) = &mut self.drafts {
+            ui.horizontal(|ui| {
+                ui.label("GitHub에 올라온 지");
+                ui.add(
+                    egui::DragValue::new(&mut drafts.ai_focus.update_wait_hours)
+                        .range(0..=system_care::self_update::LONGEST_WAIT_HOURS)
+                        .suffix("시간"),
+                );
+                ui.label("이 지난 버전만 설치하기");
+            });
+            ui.small(
+                "0시간이면 기다리지 않습니다. 저절로 하는 업데이트와 버튼으로 하는 업데이트 모두 이 \
+                 시간을 지킵니다. 시간을 늘리는 변경은 바로 적용되고, 엄격 모드에서 줄이는 변경은 \
+                 예약됩니다.",
+            );
+        }
+        self.block_bar(ui, &UPDATE_WAIT, snapshot, protected);
     }
 
     fn request_self_update(&mut self, action: &str) {
@@ -2457,7 +2540,7 @@ impl SettingsTab {
                 crate::relay_window::ask_to_reopen(ui.ctx());
             }
         }
-        self.self_update_ui(ui, protected);
+        self.self_update_ui(ui, snapshot, protected);
 
         crate::style::section(ui, "프로그램 업데이트");
         ui.small(
@@ -2651,7 +2734,7 @@ impl SettingsTab {
                 } else {
                     (GREEN, "적용하면 바로")
                 };
-                let described = if block.id == USAGE_RULES.id {
+                let described = if [USAGE_RULES.id, PRIVACY_RULES.id].contains(&block.id) {
                     usage_rule_edit_text(edit, &current[index], &in_force)
                 } else if block.id == CHEAT.id {
                     cheat::edit_text(edit)
@@ -3312,7 +3395,9 @@ fn nearest_morning_day(now: chrono::NaiveDateTime) -> chrono::NaiveDate {
 /// off, and one to add a rule (the owner: "프로그램 사용 규칙은 리스트 형식").
 /// One change to the program usage rules in words, e.g. "규칙 추가·바꿈: 취미 생활일 경우 → 노래 듣는 걸 허용"
 /// (the generic line would show the rule's JSON).
+/// Also for the privacy rules, which have the same form.
 fn usage_rule_edit_text(edit: &Edit, draft: &Value, in_force: &Value) -> String {
+    let list = edit.path().first().map_or("", String::as_str);
     let rule_text = |item: &Value| {
         format!(
             "{} → {}",
@@ -3327,7 +3412,7 @@ fn usage_rule_edit_text(edit: &Edit, draft: &Value, in_force: &Value) -> String 
         )
     };
     let find = |file: &Value, wanted: &str| {
-        file.get("usage_rules")
+        file.get(list)
             .and_then(Value::as_array)
             .and_then(|rules| {
                 rules
@@ -3347,7 +3432,12 @@ fn usage_rule_edit_text(edit: &Edit, draft: &Value, in_force: &Value) -> String 
     }
 }
 
-fn usage_rules_ui(ui: &mut egui::Ui, rules: &mut Vec<task_planner::UsageRule>) {
+fn usage_rules_ui(
+    ui: &mut egui::Ui,
+    rules: &mut Vec<task_planner::UsageRule>,
+    when_hint: &str,
+    rule_hint: &str,
+) {
     let mut removed = None;
     // Fixed widths per row (a Grid squeezes text boxes to its columns' first-frame width).
     let when_width = 200.0;
@@ -3368,11 +3458,11 @@ fn usage_rules_ui(ui: &mut egui::Ui, rules: &mut Vec<task_planner::UsageRule>) {
         ui.horizontal(|ui| {
             ui.add_sized(
                 [when_width, row_height],
-                egui::TextEdit::singleline(&mut rule.when).hint_text("예: 취미 생활일 경우"),
+                egui::TextEdit::singleline(&mut rule.when).hint_text(when_hint),
             );
             ui.add_sized(
                 [rule_width, row_height],
-                egui::TextEdit::singleline(&mut rule.rule).hint_text("예: 노래 듣는 걸 허용"),
+                egui::TextEdit::singleline(&mut rule.rule).hint_text(rule_hint),
             );
             if ui.small_button("지우기").clicked() {
                 removed = Some(index);

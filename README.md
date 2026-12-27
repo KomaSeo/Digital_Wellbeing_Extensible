@@ -11,6 +11,7 @@ Digital Wellbeing is a Windows program that helps one person stay on the to-dos 
 - **AI check (AI 검사)**: the AI (Claude) looks at the open windows and the screen and judges whether each window is needed for the current task.
 - **Block (차단)**: closing an app or a browser tab that the AI judged to be unrelated to the current task. A block does not expire with time.
 - **Access request (접근 요청)**: telling the AI what a blocked app or website is needed for. If the AI allows it, the purpose becomes a temporary state: for the time the AI sets, the user can use any app or website for that purpose.
+- **Privacy request (프라이버시 요청)**: asking that the AI does not look at one app or website while the current to-do runs. If the AI allows it, that app or website is neither checked nor sent.
 - **Temporary state (임시 상태)**: a situation of the user's that lasts at most the length set in Settings (a day by default) and that an AI sets, such as "YouTube allowed (purpose: an Excel lecture)". Every AI decision (the window check, picking the task, the reviews) reads the temporary states, and any of them may add or end one. The user can end one on the Work tab.
 - **Strict mode (엄격 모드)**: the state in which the settings are locked. Older versions called it **settings protection** (설정 보호). Before strict mode is on (the **setup stage**, 설정 단계), every settings change applies at once. After it is on, only changes that make the rules stricter apply at once; a change that loosens them applies only after it is confirmed several times (by default three times, two hours apart). The changes of one item of the settings always apply together: when one of them loosens the rules, the whole item waits. When turning strict mode on, the user chooses how it can be turned off: with administrator rights or with a password. The same way also pauses it for a chosen time, after which it turns on again by itself. Turning strict mode off (or pausing it) also lifts every block.
 - **Service and agent**: the service is a Windows service that runs with administrator rights (SYSTEM). It starts one agent for each signed-in account, and the agent watches and blocks that account's apps.
@@ -63,7 +64,7 @@ This repository is a Rust workspace.
 | `apps/mcp` | `digital-wellbeing-mcp.exe`. The MCP server Claude Desktop uses |
 | `apps/phone` | The phone app's native library (`libdigital_wellbeing_phone.so`): the phone's own agent and sync, called by the Android app in `android/` |
 | `crates/enforcer` | Watches the processes and closes the programs the rules say to block, together with their helpers |
-| `crates/ai_window_check` | The AI window check, blocks, access requests |
+| `crates/ai_window_check` | The AI window check, blocks, access and privacy requests |
 | `crates/task_planner` | The to-do list and the current task, change requests and their AI review. It is connected to the AI check only through the `FocusLink` trait |
 | `crates/machine` | The data folder and paths, settings and strict mode (`settings`), locking all apps (`lockdown`), signing in, sessions |
 | `crates/system_care` | Work that needs administrator rights: updating winget programs, keeping the time zone, updating this program (`self_update`) |

@@ -11,6 +11,7 @@ Digital Wellbeing은 한 사람이 정한 할 일에 집중하도록 돕는 Wind
 - **AI 검사**: AI(Claude)가 열린 창과 화면을 보고, 그 창이 지금 할 일에 필요한지 판정하는 것입니다.
 - **차단**: AI가 지금 할 일과 상관없다고 판정한 앱을 끄거나 브라우저 탭을 닫는 것입니다. 차단은 시간이 지나도 풀리지 않습니다.
 - **접근 요청**: 차단된 앱이나 웹사이트가 일에 필요하다고 AI에게 목적을 적어 보내는 것입니다. AI가 허용하면 그 목적이 임시 상태가 되어, AI가 정한 시간 동안 그 목적으로는 어느 앱이나 사이트든 쓸 수 있습니다.
+- **프라이버시 요청**: 지금 할 일을 하는 동안 어떤 앱이나 웹사이트를 AI가 보지 않게 해 달라고 보내는 것입니다. AI가 허용하면 그 앱이나 웹사이트는 검사하지 않고, 그 내용을 AI에게 보내지도 않습니다.
 - **임시 상태**: AI가 정하는, 길어야 설정한 최대 길이(기본 하루) 동안 이어지는 사용자의 상황입니다(예: "YouTube 사이트 허용(목적: 엑셀 강의 수강)"). 모든 AI 판단(창 검사, 할 일 고르기, 여러 심사)이 임시 상태를 함께 보고, 어느 AI든 임시 상태를 더하거나 끝낼 수 있습니다. 사용자도 일하기 탭에서 끝낼 수 있습니다.
 - **엄격 모드**: 설정을 잠그는 상태입니다. 예전 버전에서는 **설정 보호**라고 불렀습니다. 엄격 모드를 켜기 전(**설정 단계**)에는 모든 설정 변경이 바로 적용됩니다. 엄격 모드를 켠 뒤에는 규칙을 더 엄격하게 만드는 변경만 바로 적용되고, 느슨하게 만드는 변경은 여러 번(기본값은 두 시간 간격으로 세 번) 확인해야 적용됩니다. 설정의 한 항목에 든 변경은 언제나 한꺼번에 적용됩니다. 그 가운데 하나라도 느슨하게 만들면 그 항목은 통째로 기다립니다. 엄격 모드를 끄는 방법은 엄격 모드를 켤 때 관리자 권한과 비밀번호 중에서 고릅니다. 같은 방법으로 엄격 모드를 정한 시간 동안 일시 정지할 수도 있고, 그 시간이 지나면 저절로 다시 켜집니다. 엄격 모드를 끄거나 일시 정지하면 걸린 차단도 모두 풀립니다.
 - **서비스와 agent**: 서비스는 관리자 권한(SYSTEM)으로 도는 Windows 서비스입니다. 서비스는 로그인한 계정마다 agent를 하나씩 띄우고, agent가 그 계정의 앱을 감시하고 차단합니다.
@@ -44,7 +45,7 @@ Digital Wellbeing은 한 사람이 정한 할 일에 집중하도록 돕는 Wind
 | [`docs/multi_account.md`](docs/multi_account.md) | 서비스와 agent의 구조, 설치, 데이터 폴더, 엄격 모드, 우회 막기 |
 | [`docs/ai_window_check.md`](docs/ai_window_check.md) | AI 창 검사, 차단, 차단 창, 도우미 프로그램, 모든 앱 잠금 |
 | [`docs/task_planner.md`](docs/task_planner.md) | 할 일, 지금 할 일 고르기, 변경 요청, 약속 |
-| [`docs/access_grants.md`](docs/access_grants.md) | 접근 요청 |
+| [`docs/access_grants.md`](docs/access_grants.md) | 접근 요청과 프라이버시 요청 |
 | [`docs/temporary_states.md`](docs/temporary_states.md) | AI가 정하는 임시 상태와, 모든 AI 호출에 그것을 덧붙이는 방법 |
 | [`docs/claude_desktop.md`](docs/claude_desktop.md) | Claude Desktop으로 이 프로그램 쓰기 |
 | [`docs/cost_reduction_options.md`](docs/cost_reduction_options.md) | AI 비용을 줄이는 방법과 소유자의 결정 |
@@ -63,7 +64,7 @@ Digital Wellbeing은 한 사람이 정한 할 일에 집중하도록 돕는 Wind
 | `apps/mcp` | `digital-wellbeing-mcp.exe`. Claude Desktop이 쓰는 MCP 서버 |
 | `apps/phone` | 휴대폰 앱의 네이티브 라이브러리(`libdigital_wellbeing_phone.so`). 휴대폰 자신의 agent와 동기화이고, `android/`의 안드로이드 앱이 부릅니다 |
 | `crates/enforcer` | 프로세스를 살펴보고, 규칙이 막으라는 프로그램과 그 도우미를 끕니다 |
-| `crates/ai_window_check` | AI 창 검사, 차단, 접근 요청 |
+| `crates/ai_window_check` | AI 창 검사, 차단, 접근 요청과 프라이버시 요청 |
 | `crates/task_planner` | 할 일 목록과 지금 할 일, 변경 요청과 그 AI 심사. AI 검사와는 `FocusLink` trait으로만 이어집니다 |
 | `crates/machine` | 데이터 폴더와 경로, 설정과 엄격 모드(`settings`), 모든 앱 잠금(`lockdown`), 로그인, 세션 |
 | `crates/system_care` | 관리자 권한이 필요한 일: winget 프로그램 업데이트, 시간대 지키기, 이 프로그램 업데이트(`self_update`) |

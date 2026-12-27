@@ -17,6 +17,11 @@
 //!   ([`automatic_due`], [`RequestKind::Automatic`]). Not again within an hour of the last
 //!   automatic try, or a failing install (which starts the service again) would cover the
 //!   screen every few minutes.
+//! - Only a release that has been on GitHub for the settings' number of hours is installed
+//!   ([`UpdateWait`]; the owner: "깃허브에 올라온 이후 N시간(이 N은 설정에서 설정 가능)이 지난
+//!   업데이트만 받아들이도록"): the owner and a friend write this program, so either could
+//!   publish a version that lifts the rules in a weak moment. The hours give them time to take
+//!   it back. The button waits like the automatic update.
 //! - Builds made on the old sync branch (`sync-windows-latest`) show a build after their
 //!   version; they update to the numbered releases like any other.
 //!
@@ -52,9 +57,51 @@ pub fn this_version_and_build() -> String {
     }
 }
 
-/// What this build updates to: the newest numbered release newer than this one.
-pub fn newest_available(fetched: &Value) -> Option<Release> {
-    newest_release(fetched, this_version())
+/// Responsibility: Say which releases are old enough to install: those on GitHub for `hours`
+/// at `now`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UpdateWait {
+    pub hours: u32,
+    pub now: DateTime<Utc>,
+}
+
+/// The longest wait the settings allow, in hours (a week).
+pub const LONGEST_WAIT_HOURS: u32 = 168;
+
+impl UpdateWait {
+    pub fn new(hours: u32, now: DateTime<Utc>) -> Self {
+        Self {
+            hours: hours.min(LONGEST_WAIT_HOURS),
+            now,
+        }
+    }
+
+    /// May this release be installed now? One whose upload time GitHub did not give only
+    /// without a wait.
+    fn is_over(&self, release: &Release) -> bool {
+        self.hours == 0
+            || release
+                .ready_at(self.hours)
+                .is_some_and(|ready| ready <= self.now)
+    }
+}
+
+/// What this build updates to: the newest numbered release newer than this one that has
+/// waited long enough.
+pub fn newest_available(fetched: &Value, wait: UpdateWait) -> Option<Release> {
+    newest_release(fetched, this_version(), |release| wait.is_over(release))
+}
+
+/// The newest release that still has to wait, when it is newer than what can be installed now.
+pub fn newest_waiting(fetched: &Value, wait: UpdateWait) -> Option<Release> {
+    let installable = newest_available(fetched, wait);
+    newest_release(
+        fetched,
+        installable
+            .as_ref()
+            .map_or(this_version(), |release| release.version.as_str()),
+        |release| !wait.is_over(release),
+    )
 }
 
 /// This program's release version (`installer/RELEASE_VERSION`, e.g. `0.1.0-rc.36`).
@@ -104,6 +151,18 @@ pub struct Release {
     pub setup_url: String,
     /// Lower-case hex, as GitHub gives it for the setup program.
     pub sha256: String,
+    /// When it came to be on GitHub as it is now: the latest of the release's publication and
+    /// the setup program's upload (GitHub's own times: neither can be set, and a setup program
+    /// put in place of an older one starts the wait again).
+    #[serde(default)]
+    pub posted_at: Option<DateTime<Utc>>,
+}
+
+impl Release {
+    /// When it has been on GitHub for `hours`.
+    pub fn ready_at(&self, hours: u32) -> Option<DateTime<Utc>> {
+        Some(self.posted_at? + chrono::Duration::hours(i64::from(hours)))
+    }
 }
 
 /// Responsibility: Record how one install ended.
@@ -126,6 +185,8 @@ pub struct UpdateState {
     pub last_check: Option<DateTime<Utc>>,
     /// A newer release than this program, as the last check found.
     pub available: Option<Release>,
+    /// A still newer release that has not been on GitHub long enough ([`UpdateWait`]).
+    pub waiting: Option<Release>,
     /// Why the last check or download failed.
     pub error: String,
     /// The guard is installing (since then).
@@ -291,8 +352,12 @@ pub fn request(
 }
 
 /// The newest release in GitHub's release list (`GET …/releases`) that is newer than
-/// `current` and has a setup program with a SHA-256; `None` when `current` is the newest.
-pub fn newest_release(releases: &Value, current: &str) -> Option<Release> {
+/// `current`, has a setup program with a SHA-256 and is `wanted`; `None` when there is none.
+fn newest_release(
+    releases: &Value,
+    current: &str,
+    wanted: impl Fn(&Release) -> bool,
+) -> Option<Release> {
     releases
         .as_array()?
         .iter()
@@ -315,13 +380,23 @@ pub fn newest_release(releases: &Value, current: &str) -> Option<Release> {
             {
                 return None;
             }
+            let times: Option<Vec<DateTime<Utc>>> = [
+                &release["published_at"],
+                &asset["created_at"],
+                &asset["updated_at"],
+            ]
+            .into_iter()
+            .map(|time| time.as_str()?.parse().ok())
+            .collect();
             Some(Release {
+                posted_at: times.and_then(|times| times.into_iter().max()),
                 setup_url: asset["browser_download_url"].as_str()?.to_string(),
                 version,
                 sha256,
             })
         })
         .filter(|release| version_order(&release.version) > version_order(current))
+        .filter(|release| wanted(release))
         .max_by_key(|release| version_order(&release.version))
 }
 
@@ -413,6 +488,7 @@ pub fn covers_screen_while_installing(data_directory: &Path) -> bool {
 /// starts the update guard with the setup program's path). Runs every few seconds.
 pub fn handle_request(
     data_directory: &Path,
+    wait: UpdateWait,
     fetch: &dyn Fn() -> Result<Value, String>,
     download: &dyn Fn(&Release) -> Result<PathBuf, String>,
     start_guard: &dyn Fn(&Path) -> Result<(), String>,
@@ -433,25 +509,35 @@ pub fn handle_request(
         request.kind,
         request.requested_by
     );
-    let checked = fetch().map(|releases| newest_available(&releases));
+    let checked = fetch().map(|releases| {
+        let waiting = newest_waiting(&releases, wait);
+        change_state(data_directory, |state| state.waiting = waiting.clone());
+        (newest_available(&releases, wait), waiting)
+    });
     let outcome = match (request.kind, checked) {
         (_, Err(error)) => Err(error),
-        (RequestKind::Check | RequestKind::Automatic, Ok(available @ None))
-        | (RequestKind::Check, Ok(available)) => {
+        (RequestKind::Check | RequestKind::Automatic, Ok((available @ None, _)))
+        | (RequestKind::Check, Ok((available, _))) => {
             change_state(data_directory, |state| {
                 state.available = available;
                 state.last_check = Some(Utc::now());
             });
             Ok(())
         }
-        (RequestKind::Install, Ok(None)) => {
+        (RequestKind::Install, Ok((None, waiting))) => {
             change_state(data_directory, |state| {
                 state.available = None;
                 state.last_check = Some(Utc::now());
             });
-            Err("설치할 새 버전이 없습니다".into())
+            Err(match waiting {
+                Some(release) => format!(
+                    "새 버전 {}은 GitHub에 올라온 지 {}시간이 지나야 설치할 수 있습니다",
+                    release.version, wait.hours
+                ),
+                None => "설치할 새 버전이 없습니다".into(),
+            })
         }
-        (RequestKind::Install | RequestKind::Automatic, Ok(Some(release))) => {
+        (RequestKind::Install | RequestKind::Automatic, Ok((Some(release), _))) => {
             install(data_directory, &release, download, start_guard)
         }
     };
@@ -509,13 +595,91 @@ mod tests {
             { "tag_name": "sync-latest", "assets": [] },
             release("v0.1.0-rc.38", false),
         ]);
-        let newest = newest_release(&releases, "0.1.0-rc.36").unwrap();
+        let newest = newest_release(&releases, "0.1.0-rc.36", |_| true).unwrap();
         assert_eq!(newest.version, "0.1.0-rc.40");
         assert_eq!(newest.sha256, "b".repeat(64));
         assert!(newest.setup_url.ends_with("Setup-0.1.0-rc.40.exe"));
         // Nothing newer: up to date.
-        assert_eq!(newest_release(&releases, "0.1.0-rc.40"), None);
-        assert_eq!(newest_release(&releases, "0.1.0"), None);
+        assert_eq!(newest_release(&releases, "0.1.0-rc.40", |_| true), None);
+        assert_eq!(newest_release(&releases, "0.1.0", |_| true), None);
+    }
+
+    /// The owner: "깃허브에 올라온 이후 N시간(이 N은 설정에서 설정 가능)이 지난 업데이트만
+    /// 받아들이도록".
+    #[test]
+    fn a_release_is_installed_only_after_it_has_been_on_github_for_the_hours_set() {
+        let now: DateTime<Utc> = "2026-12-28T12:00:00Z".parse().unwrap();
+        let posted = |tag: &str, published: &str, uploaded: &str| {
+            let mut listed = release(tag, false);
+            listed["published_at"] = json!(published);
+            listed["assets"][1]["created_at"] = json!(uploaded);
+            listed["assets"][1]["updated_at"] = json!(uploaded);
+            listed
+        };
+        let (older, newer) = (
+            format!("{}8", this_version()),
+            format!("{}9", this_version()),
+        );
+        let version = |release: Option<Release>| release.map(|release| release.version);
+        let yesterday = "2026-12-27T11:00:00Z";
+        let releases = json!([
+            posted(
+                &format!("v{newer}"),
+                "2026-12-28T10:00:00Z",
+                "2026-12-28T10:00:00Z"
+            ),
+            posted(&format!("v{older}"), yesterday, yesterday),
+        ]);
+        // No wait: the newest. A day: the one posted 25 hours ago; the newest still waits.
+        let none = UpdateWait::new(0, now);
+        let day = UpdateWait::new(24, now);
+        assert_eq!(
+            version(newest_available(&releases, none)),
+            Some(newer.clone())
+        );
+        assert_eq!(newest_waiting(&releases, none), None);
+        assert_eq!(
+            version(newest_available(&releases, day)),
+            Some(older.clone())
+        );
+        let waiting = newest_waiting(&releases, day).unwrap();
+        assert_eq!(waiting.version, newer);
+        assert_eq!(
+            waiting.ready_at(24),
+            Some("2026-12-29T10:00:00Z".parse().unwrap())
+        );
+        // The setup program of the older release was replaced two hours ago, or its times are
+        // missing: it waits too.
+        let replaced = json!([posted(
+            &format!("v{older}"),
+            yesterday,
+            "2026-12-28T10:00:00Z"
+        )]);
+        assert_eq!(newest_available(&replaced, day), None);
+        assert_eq!(
+            newest_available(&json!([release(&format!("v{older}"), false)]), day),
+            None
+        );
+        // Asked to install all the same: refused, with the reason.
+        let folder =
+            std::env::temp_dir().join(format!("dw_self_update_wait_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        change_state(&folder, |state| {
+            state.available = newest_available(&replaced, none)
+        });
+        let never = |_: &Path| -> Result<(), String> { panic!("nothing may be installed") };
+        let download = |_: &Release| Ok(folder.join("setup.exe"));
+        request(&folder, RequestKind::Install, "work", now).unwrap();
+        handle_request(&folder, day, &|| Ok(replaced.clone()), &download, &never);
+        let state = read_state(&folder);
+        assert!(state.error.contains("24시간"), "{}", state.error);
+        assert_eq!(version(state.waiting), Some(older));
+        // The automatic update just waits.
+        assert!(request_automatic(&folder, now));
+        handle_request(&folder, day, &|| Ok(replaced.clone()), &download, &never);
+        assert_eq!(read_state(&folder).error, "");
+        let _ = fs::remove_dir_all(&folder);
     }
 
     #[test]
@@ -546,7 +710,13 @@ mod tests {
         assert!(request(&folder, RequestKind::Install, "work", Utc::now()).is_err());
         request(&folder, RequestKind::Check, "work", Utc::now()).unwrap();
         assert!(request(&folder, RequestKind::Check, "work", Utc::now()).is_err());
-        handle_request(&folder, &fetch, &download, &start_guard);
+        handle_request(
+            &folder,
+            UpdateWait::new(0, Utc::now()),
+            &fetch,
+            &download,
+            &start_guard,
+        );
         let state = read_state(&folder);
         assert_eq!(state.busy, None);
         assert_eq!(state.error, "");
@@ -560,7 +730,13 @@ mod tests {
         assert!(started.borrow().is_empty());
 
         request(&folder, RequestKind::Install, "work", Utc::now()).unwrap();
-        handle_request(&folder, &fetch, &download, &start_guard);
+        handle_request(
+            &folder,
+            UpdateWait::new(0, Utc::now()),
+            &fetch,
+            &download,
+            &start_guard,
+        );
         assert_eq!(started.borrow().len(), 1);
         assert!(read_state(&folder).installing_since.is_some());
         // While it installs, nothing else is taken.
@@ -569,7 +745,13 @@ mod tests {
         // A failing check is reported.
         change_state(&folder, |state| state.installing_since = None);
         request(&folder, RequestKind::Check, "work", Utc::now()).unwrap();
-        handle_request(&folder, &|| Err("offline".into()), &download, &start_guard);
+        handle_request(
+            &folder,
+            UpdateWait::new(0, Utc::now()),
+            &|| Err("offline".into()),
+            &download,
+            &start_guard,
+        );
         assert_eq!(read_state(&folder).error, "offline");
         let _ = fs::remove_dir_all(&folder);
     }
@@ -680,7 +862,13 @@ mod tests {
         };
         // Nothing newer: recorded as checked, no error, nothing installed.
         assert!(request_automatic(&folder, Utc::now()));
-        handle_request(&folder, &|| Ok(json!([])), &download, &start_guard);
+        handle_request(
+            &folder,
+            UpdateWait::new(0, Utc::now()),
+            &|| Ok(json!([])),
+            &download,
+            &start_guard,
+        );
         let state = read_state(&folder);
         assert!(state.last_automatic.is_some() && state.last_check.is_some());
         assert_eq!((state.error.as_str(), *started.borrow()), ("", 0));
@@ -688,7 +876,13 @@ mod tests {
         let newer = format!("{}9", this_version());
         let releases = json!([release(&format!("v{newer}"), false)]);
         assert!(request_automatic(&folder, Utc::now()));
-        handle_request(&folder, &|| Ok(releases.clone()), &download, &start_guard);
+        handle_request(
+            &folder,
+            UpdateWait::new(0, Utc::now()),
+            &|| Ok(releases.clone()),
+            &download,
+            &start_guard,
+        );
         assert_eq!(*started.borrow(), 1);
         // While it installs, the service does not ask again.
         assert!(!request_automatic(&folder, Utc::now()));

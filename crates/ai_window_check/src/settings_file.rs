@@ -4,8 +4,8 @@
 use crate::AiFocusConfig;
 use serde_json::Value;
 use setting_edits::{
-    adding_is_stricter, lookup, new_number, old_number, removing_is_stricter, round_trip,
-    smaller_is_stricter, true_is_stricter, Direction, Edit, SettingsFile,
+    adding_is_stricter, larger_is_stricter, lookup, new_number, old_number, removing_is_stricter,
+    round_trip, smaller_is_stricter, true_is_stricter, Direction, Edit, SettingsFile,
 };
 
 /// The AI focus check's settings file.
@@ -78,6 +78,8 @@ fn direction(path: &[&str], edit: &Edit, in_force: &Value) -> Direction {
         // 금지 하지 않도록 해줄래? 어차피 사용은 AI가 감시하니까"): an installed program is
         // still judged by the window checks.
         ["updatable_programs"] => Neutral,
+        // A shorter wait lets a release that lifts the rules in sooner.
+        ["update_wait_hours"] => larger_is_stricter(edit, in_force),
         // Takes effect at once (the owner: "API Key도 프로그램 업데이트와 마찬가지로 바로 적용되도록
         // 만들어줘"): an expiring key must not leave the computer locked for days. A key that
         // does not work locks everything anyway (`machine::lockdown`), so a new key frees

@@ -94,7 +94,10 @@ fn main() -> anyhow::Result<()> {
         Some("self-update-check") => {
             let releases =
                 system_care::self_update::fetch_releases().map_err(anyhow::Error::msg)?;
-            match system_care::self_update::newest_available(&releases) {
+            match system_care::self_update::newest_available(
+                &releases,
+                system_care::self_update::UpdateWait::new(0, chrono::Utc::now()),
+            ) {
                 Some(release) => println!("newer: {} ({})", release.version, release.setup_url),
                 None => println!(
                     "up to date ({})",

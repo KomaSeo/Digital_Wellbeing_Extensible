@@ -5,6 +5,7 @@ use crate::claude::{text_block, ClaudeClient};
 use crate::config::AiFocusConfig;
 use crate::grants::{GrantDuration, GrantLogEntry, GrantTarget};
 use crate::judge::JudgeError;
+use crate::privacy::{self, PrivacyDecision, PrivacyRequest};
 use ai_client::states::{self, one_line, AiCall, NewState, StatePrompt};
 
 /// The longest purpose (and state description) passed on, in characters.
@@ -90,6 +91,7 @@ pub struct AccessDecision {
 /// Responsibility: Decide access requests (Claude in production, fakes in tests).
 pub trait AccessReviewer: Send + Sync {
     fn review(&self, request: &AccessRequest) -> Result<AccessDecision, JudgeError>;
+    fn review_privacy(&self, request: &PrivacyRequest) -> Result<PrivacyDecision, JudgeError>;
 }
 
 pub type ReviewerProvider =
@@ -121,6 +123,17 @@ impl AccessReviewer for ClaudeAccessReviewer {
             ACCESS_PROMPT,
             vec![text_block(request_text(request))],
             decision_schema(),
+            &self.effort,
+        )
+    }
+
+    fn review_privacy(&self, request: &PrivacyRequest) -> Result<PrivacyDecision, JudgeError> {
+        self.client.structured_for(
+            AiCall::AccessReview,
+            "privacy review",
+            privacy::PRIVACY_PROMPT,
+            privacy::request_content(request),
+            privacy::decision_schema(),
             &self.effort,
         )
     }

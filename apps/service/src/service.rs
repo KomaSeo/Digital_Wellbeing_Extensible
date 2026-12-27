@@ -274,6 +274,7 @@ fn care_loop(job: CareJob) {
                 }
                 self_update::handle_request(
                     &data_directory,
+                    self_update::UpdateWait::new(config.update_wait_hours, chrono::Utc::now()),
                     &self_update::fetch_releases,
                     &|release| self_update::download_setup(&data_directory, release),
                     &crate::update_guard::start,

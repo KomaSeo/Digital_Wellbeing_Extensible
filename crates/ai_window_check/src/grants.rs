@@ -10,6 +10,7 @@
 //! itself; the names `Grant…` and the file `grants\<user>.json` stay from then.
 
 use crate::config::AiFocusConfig;
+use crate::privacy::PrivacyPass;
 use chrono::{DateTime, Utc};
 use enforcer::normalize_process_name;
 use serde::{Deserialize, Serialize};
@@ -125,6 +126,15 @@ pub struct GrantLogEntry {
     /// The temporary state an approval made (empty when rejected, and in older logs).
     #[serde(default)]
     pub state_id: String,
+    /// It asked that the app or website is not looked at (`privacy.rs`), not for access.
+    #[serde(default)]
+    pub privacy: bool,
+}
+
+impl GrantLogEntry {
+    pub fn is_approved(&self) -> bool {
+        matches!(self.event, GrantEvent::Requested { approved: true, .. })
+    }
 }
 
 /// Responsibility: Hold the log of access requests (the contents of `grants\<user>.json`;
@@ -137,6 +147,9 @@ pub struct GrantLogEntry {
 pub struct GrantState {
     /// Newest last, capped.
     pub log: VecDeque<GrantLogEntry>,
+    /// Apps and websites that are not looked at while their to-do runs; the ended ones are
+    /// taken out at the next approval.
+    pub privacy: Vec<PrivacyPass>,
 }
 
 impl GrantState {

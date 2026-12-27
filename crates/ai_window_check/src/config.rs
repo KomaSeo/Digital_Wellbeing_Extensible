@@ -103,6 +103,9 @@ pub struct AiFocusConfig {
     pub updatable_programs: BTreeSet<String>,
     /// Update [`Self::updatable_programs`] once a day without being asked.
     pub auto_update_programs: bool,
+    /// This program installs only its own releases that have been on GitHub for this many
+    /// hours (`system_care::self_update::UpdateWait`; at most a week; 0: at once).
+    pub update_wait_hours: u32,
     /// The Windows time zone the service keeps (`Korea Standard Time`, with `_dstoff` when
     /// daylight saving is off). A standard user may change the time zone; the service puts
     /// this one back within seconds, so the life rules' hours cannot be shifted. Empty: the
@@ -141,6 +144,7 @@ impl Default for AiFocusConfig {
             ended_states: BTreeSet::new(),
             unblocked: BTreeSet::new(),
             updatable_programs: BTreeSet::new(),
+            update_wait_hours: 0,
             auto_update_programs: true,
             time_zone: String::new(),
             visible_runs: BTreeSet::new(),

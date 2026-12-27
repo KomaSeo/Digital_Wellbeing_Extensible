@@ -39,7 +39,7 @@ mod todo;
 mod tray;
 mod week_grid;
 
-use agent_api::user_api::grants::{GrantEvent, GrantLogEntry};
+use agent_api::user_api::grants::{GrantEvent, GrantLogEntry, GrantTarget};
 use agent_api::user_api::{call, Status};
 use ai_client::states::StateEvent;
 use chrono::{Local, Utc};
@@ -107,6 +107,41 @@ struct AccessForm {
     site: bool,
     target: String,
     purpose: String,
+}
+
+impl AccessForm {
+    /// The app or website as the agent takes it.
+    fn target(&self) -> Value {
+        if self.site {
+            json!({ "kind": "site", "keyword": self.target.trim() })
+        } else {
+            json!({ "kind": "app", "process": self.target.trim() })
+        }
+    }
+
+    fn is_filled(&self) -> bool {
+        !self.target.trim().is_empty() && self.purpose.trim().chars().count() >= 4
+    }
+
+    /// Website or app (with an example of each), its name, and what the request is for.
+    fn fields_ui(&mut self, ui: &mut egui::Ui, site: &str, app: &str, purpose_hint: &str) {
+        ui.horizontal(|ui| {
+            ui.radio_value(&mut self.site, true, "웹사이트");
+            ui.radio_value(&mut self.site, false, "앱");
+            let hint = if self.site {
+                format!("탭 제목에 들어 있는 말, 예: {site}")
+            } else {
+                format!("프로그램, 예: {app}")
+            };
+            ui.add(egui::TextEdit::singleline(&mut self.target).hint_text(hint));
+        });
+        ui.add(
+            egui::TextEdit::multiline(&mut self.purpose)
+                .desired_rows(2)
+                .desired_width(f32::INFINITY)
+                .hint_text(purpose_hint),
+        );
+    }
 }
 
 impl Default for AccessForm {
@@ -181,6 +216,8 @@ struct FocusApp {
     /// The assignment whose websites were opened last (`None` before the first status).
     opened_for: Option<Option<String>>,
     access: AccessForm,
+    /// The privacy request form (`ai_window_check::privacy`).
+    privacy: AccessForm,
     login: login::LoginForm,
     timetable: timetable::TimetableView,
     todo_ui: todo::TodoUiState,
@@ -279,6 +316,7 @@ impl FocusApp {
             seen_time_up: None,
             opened_for: None,
             access: AccessForm::default(),
+            privacy: AccessForm::default(),
             login: login::LoginForm::default(),
             timetable: timetable::TimetableView::default(),
             todo_ui: todo::TodoUiState::default(),
@@ -381,11 +419,7 @@ impl FocusApp {
     /// Send the access form as a request; the AI decides how long (within the settings'
     /// limits).
     fn send_access_request(&mut self) {
-        let target = if self.access.site {
-            json!({ "kind": "site", "keyword": self.access.target.trim() })
-        } else {
-            json!({ "kind": "app", "process": self.access.target.trim() })
-        };
+        let target = self.access.target();
         let duration = json!({ "kind": "ai_decides" });
         self.send(
             "request_access",
@@ -399,26 +433,14 @@ impl FocusApp {
             ui.label("AI 검사가 멈춰 있으므로 따로 요청할 것이 없습니다.");
             return;
         }
-        ui.horizontal(|ui| {
-            ui.radio_value(&mut self.access.site, true, "웹사이트");
-            ui.radio_value(&mut self.access.site, false, "앱");
-            let hint = if self.access.site {
-                "탭 제목에 들어 있는 말, 예: YouTube"
-            } else {
-                "프로그램, 예: spotify.exe"
-            };
-            ui.add(egui::TextEdit::singleline(&mut self.access.target).hint_text(hint));
-        });
-        ui.add(
-            egui::TextEdit::multiline(&mut self.access.purpose)
-                .desired_rows(2)
-                .desired_width(f32::INFINITY)
-                .hint_text("무엇에 쓸지, 예: Rust async 강의 영상 시청"),
+        self.access.fields_ui(
+            ui,
+            "YouTube",
+            "spotify.exe",
+            "무엇에 쓸지, 예: Rust async 강의 영상 시청",
         );
         let idle = !self.pending.load(Ordering::SeqCst);
-        let ready = idle
-            && !self.access.target.trim().is_empty()
-            && self.access.purpose.trim().chars().count() >= 4;
+        let ready = idle && self.access.is_filled();
         ui.horizontal(|ui| {
             if ui
                 .add_enabled(ready, egui::Button::new("요청하기"))
@@ -431,10 +453,73 @@ impl FocusApp {
                 ui.spinner();
             }
         });
+        self.access_answer_ui(ui, false);
+    }
+
+    /// Asking that an app or website is not looked at during the current to-do, and those that
+    /// are not now (the owner: "앱별, 웹사이트별 privacy요청을 해서 할일과 연계된 프로그램혹은
+    /// 사이트라고 판단되면 검사를 안하는 방식").
+    fn privacy_ui(&mut self, ui: &mut egui::Ui, status: &Status) {
+        crate::style::section(ui, "할 일에 필요한 앱과 웹사이트 프라이버시 요청");
+        if !status.session_active {
+            ui.label("AI 검사가 멈춰 있으므로 따로 요청할 것이 없습니다.");
+            return;
+        }
+        ui.small("허용되면 이 할 일을 하는 동안 AI가 그 앱이나 웹사이트를 보지 않습니다.");
+        self.privacy.fields_ui(
+            ui,
+            "마음상담소",
+            "kakaotalk.exe",
+            "왜 보여 주기 싫은지, 예: 병원 예약에 진료 내용이 보임",
+        );
+        let idle = !self.pending.load(Ordering::SeqCst);
+        ui.horizontal(|ui| {
+            // Its own id: the button above has the same words.
+            ui.push_id("privacy", |ui| {
+                if ui
+                    .add_enabled(
+                        idle && self.privacy.is_filled(),
+                        egui::Button::new("요청하기"),
+                    )
+                    .clicked()
+                {
+                    self.send(
+                        "request_privacy",
+                        json!({
+                            "target": self.privacy.target(),
+                            "purpose": self.privacy.purpose,
+                        }),
+                    );
+                    self.privacy.purpose.clear();
+                }
+            });
+            if !idle {
+                ui.spinner();
+            }
+        });
+        self.access_answer_ui(ui, true);
+        for pass in &status.privacy {
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(GREEN, "AI가 보지 않음");
+                ui.label(format!(
+                    "{} — {}까지, 또는 이 할 일이 끝날 때까지",
+                    target_name(&pass.target),
+                    pass.until.with_timezone(&Local).format("%m-%d %H:%M"),
+                ));
+                if ui.small_button("끝내기").clicked() {
+                    self.send("end_privacy", json!({ "id": pass.id }));
+                }
+            });
+        }
+    }
+
+    /// The AI's answer to the last request for access, or (`privacy`) for privacy.
+    fn access_answer_ui(&mut self, ui: &mut egui::Ui, privacy: bool) {
         let access = self.shared.lock().access.clone();
-        if let Some(entry) = &access {
-            let approved = matches!(entry.event, GrantEvent::Requested { approved: true, .. });
+        if let Some(entry) = access.as_ref().filter(|entry| entry.privacy == privacy) {
+            let approved = entry.is_approved();
             let granted = match entry.event {
+                GrantEvent::Requested { approved: true, .. } if privacy => "허용됨".into(),
                 GrantEvent::Requested {
                     approved: true,
                     granted_minutes: Some(minutes),
@@ -542,8 +627,16 @@ pub(crate) fn state_end_text(state: &ai_client::states::TemporaryState) -> Strin
     }
 }
 
+/// An app or website of a request, for the screen.
+fn target_name(target: &GrantTarget) -> String {
+    match target {
+        GrantTarget::App { process } => process.clone(),
+        GrantTarget::Site { keyword } => format!("제목에 \"{keyword}\"가 들어 있는 웹사이트"),
+    }
+}
+
 impl FocusApp {
-    /// The Blocking tab: what the AI checks, what is blocked, and asking for access.
+    /// The Blocking tab: what the AI checks, what is blocked, and asking for access or privacy.
     fn blocking_tab(&mut self, ui: &mut egui::Ui, status: &Status) {
         crate::style::section(ui, "AI 검사");
         if status.session_active {
@@ -574,6 +667,7 @@ impl FocusApp {
         }
 
         self.access_ui(ui, status);
+        self.privacy_ui(ui, status);
         self.states_ui(ui, status);
 
         ui.separator();

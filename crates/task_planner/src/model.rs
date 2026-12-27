@@ -97,6 +97,14 @@ pub struct UsageRule {
 }
 
 impl UsageRule {
+    /// The rules that say something, one per line, for a review that reads them all.
+    pub fn list_text(rules: &[UsageRule]) -> String {
+        crate::advisor::usable(rules)
+            .map(|rule| format!("- {}", rule.text()))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
     /// "취미 생활일 경우 → 노래 듣는 걸 허용", as the AI and the screens show it.
     pub fn text(&self) -> String {
         format!("{} → {}", self.when.trim(), self.rule.trim())
@@ -307,6 +315,11 @@ pub struct PlannerConfig {
     /// The owner's program usage rules ([`UsageRule`]); like the life rules they change only
     /// in the settings (scheduled in strict mode).
     pub usage_rules: Vec<UsageRule>,
+    /// The owner's rules for privacy requests (`ai_window_check::privacy`), in the form of the
+    /// program usage rules (the owner: "privacy 요청을 받아들이는 규칙도 프로그램 사용 규칙과
+    /// 동일한 형태로 작성할 수 있도록 해줘"). The review of a request reads all of them and
+    /// decides itself which conditions fit.
+    pub privacy_rules: Vec<UsageRule>,
     /// The owner's standing rules for how time is spent ("no leisure before
     /// 18:00 on weekdays", "a 30-minute break after two hours of work"). Every
     /// AI decision of the planner follows them. They change only in the settings

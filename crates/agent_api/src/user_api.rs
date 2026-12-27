@@ -28,6 +28,8 @@
 //! | `waiting_end` | `{ id, arrived }` (arrived: dealing with it becomes a to-do) | [`Status`] |
 //! | `request_change` | `{ "request": ChangeKind, "reason": "…" }` | [`Status`], `last_decision` set |
 //! | `request_access` | `{ "target": GrantTarget, "duration": GrantDuration, "purpose": "…" }` (an approval lifts the target's blocks and makes the purpose a temporary state) | [`Status`], `last_access` set |
+//! | `request_privacy` | `{ "target": GrantTarget, "purpose": "…" }` (an approval keeps the app or website from being looked at during the current to-do) | [`Status`] with `last_access` |
+//! | `end_privacy` | `{ "id": "…" }` | [`Status`] |
 //! | `end_state` | `{ "id": "…" }` (ends a temporary state now; `ai_client::states`) | [`Status`] |
 //! | `propose_todo`   | `{ "todo": ProposalInput, "via": "…" }` (= `todo_change` add) | [`Status`], `last_proposal` set |
 //! | `todo_change`    | `{ "change": TodoChange, "reason": "…", "via": "…" }` | [`Status`], `last_todo_change` set; approved = in force |
@@ -71,6 +73,7 @@
 
 use ai_client::states::{StateLogEntry, TemporaryState};
 use ai_window_check::grants::{GrantDuration, GrantLogEntry, GrantTarget};
+use ai_window_check::privacy::PrivacyPass;
 use ai_window_check::{FocusMonitor, VerdictLogEntry};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -141,7 +144,10 @@ pub struct Status {
     /// Recent access requests, newest first.
     #[serde(default)]
     pub access_log: Vec<GrantLogEntry>,
-    /// Set only in the reply to `request_access`.
+    /// Apps and websites that are not looked at during the current to-do.
+    #[serde(default)]
+    pub privacy: Vec<PrivacyPass>,
+    /// Set only in the reply to `request_access` and `request_privacy`.
     pub last_access: Option<GrantLogEntry>,
     /// Set only in the reply to `propose_todo`.
     #[serde(default)]
@@ -441,6 +447,7 @@ fn status(api: &AgentApi) -> Status {
         states,
         state_log,
         access_log: access_log.log.into_iter().rev().take(10).collect(),
+        privacy: monitor.privacy_in_force(&config, now),
         last_access: None,
         last_proposal: None,
         last_todo_change: None,
@@ -1424,6 +1431,35 @@ pub fn dispatch(api: &AgentApi, method: &str, params: &Value) -> Result<Value, S
                 .request_access(Utc::now(), target, duration, purpose)
                 .map_err(|error| error.to_string())?;
             last_access = Some(entry);
+        }
+        // The app or website is not looked at during the current to-do, if the AI agrees.
+        "request_privacy" => {
+            let target: GrantTarget = serde_json::from_value(params["target"].clone())
+                .map_err(|error| format!("params.target: {error}"))?;
+            let rules = api.planner.as_ref().map_or_else(String::new, |planner| {
+                task_planner::UsageRule::list_text(&planner.config_store().get().privacy_rules)
+            });
+            let entry = api
+                .monitor
+                .request_privacy(
+                    Utc::now(),
+                    target,
+                    params["purpose"].as_str().unwrap_or_default(),
+                    &rules,
+                )
+                .map_err(|error| error.to_string())?;
+            last_access = Some(entry);
+        }
+        // Being looked at again is stricter, so it is allowed at any time.
+        "end_privacy" => {
+            let id = params["id"].as_str().unwrap_or_default();
+            if !api
+                .monitor
+                .end_privacy(id)
+                .map_err(|error| error.to_string())?
+            {
+                return Err("이미 끝난 프라이버시 요청입니다".into());
+            }
         }
         "end_state" => {
             // Ending takes back what the state allowed, so it is allowed at any time, also in

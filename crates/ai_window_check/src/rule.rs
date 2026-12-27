@@ -56,12 +56,21 @@ impl BlockRule for AiWindowCheck {
     }
 
     /// Always-allowed programs, browsers (their tabs are judged instead) and an app whose
-    /// access request was approved, while its temporary state holds, are never closed as
+    /// access request was approved, while its temporary state holds, or that is not looked at
+    /// after a privacy request, are never closed as
     /// another program's helper (one in the same folder, such as Excel beside a blocked
     /// Outlook).
     fn keeps(&self, process: &ProcessSnapshot) -> bool {
         let config = self.monitor.store().get();
         if config.is_always_allowed(&process.name) || config.is_browser(&process.name) {
+            return true;
+        }
+        if self
+            .monitor
+            .privacy_in_force(&config, Utc::now())
+            .iter()
+            .any(|pass| pass.covers(&config, &process.name, ""))
+        {
             return true;
         }
         let in_force: HashSet<String> = ai_client::states::active(Utc::now())

@@ -209,11 +209,11 @@ impl FocusApp {
         // 막 선택할 수 있는 옵션이 뜨던데"): add, and the toolbar's view choices.
         canvas_response.context_menu(|ui| {
             if ui.button("+ 할 일 추가").clicked() {
-                self.open_add_form_window(None, false);
+                self.open_add_form_in(None, false);
                 ui.close_menu();
             }
             if ui.button("+ 묶음 추가").clicked() {
-                self.open_add_form_window(None, true);
+                self.open_add_form_in(None, true);
                 ui.close_menu();
             }
             ui.separator();
@@ -986,7 +986,7 @@ impl FocusApp {
         }
         if let Some(parent) = &todo.parent {
             if ui.button("같은 묶음에 할 일 추가").clicked() {
-                self.open_add_form_window(Some(parent.clone()), false);
+                self.open_add_form_in(Some(parent.clone()), false);
                 ui.close_menu();
             }
         }
@@ -1009,11 +1009,11 @@ impl FocusApp {
         idle: bool,
     ) {
         if ui.button("이 묶음에 할 일 추가").clicked() {
-            self.open_add_form_window(Some(group.id.clone()), false);
+            self.open_add_form_in(Some(group.id.clone()), false);
             ui.close_menu();
         }
         if ui.button("이 묶음에 묶음 추가").clicked() {
-            self.open_add_form_window(Some(group.id.clone()), true);
+            self.open_add_form_in(Some(group.id.clone()), true);
             ui.close_menu();
         }
         if ui.button("묶음 고치기").clicked() {

@@ -16,6 +16,7 @@ pub mod grants;
 mod judge;
 mod monitor;
 pub mod platform;
+pub mod privacy;
 mod rule;
 mod settings_file;
 

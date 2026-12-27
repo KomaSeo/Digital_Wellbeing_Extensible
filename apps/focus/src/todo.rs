@@ -61,11 +61,6 @@ pub struct TodoUiState {
     ready_only: bool,
     /// The list as a graph (boxes and arrows) instead of an outline.
     graph_view: bool,
-    /// The form was just opened from a group's "+ 할 일": scroll to it once.
-    scroll_to_form: bool,
-    /// The adding form was opened from the graph's right-click menu: shown in a window over
-    /// the graph, like editing, instead of below the graph out of sight.
-    form_in_window: bool,
     /// The arrow the user clicked in the graph, to take away: what waits, and what it waits
     /// for.
     removing_order: Option<(String, String)>,
@@ -1476,15 +1471,6 @@ impl FocusApp {
         };
         self.todo_ui.editing = None;
         self.todo_ui.form_open = true;
-        self.todo_ui.form_in_window = false;
-        self.todo_ui.scroll_to_form = true;
-    }
-
-    /// [`Self::open_add_form_in`] in a window over the list (from the graph's menu).
-    fn open_add_form_window(&mut self, parent: Option<String>, group: bool) {
-        self.open_add_form_in(parent, group);
-        self.todo_ui.form_in_window = true;
-        self.todo_ui.scroll_to_form = false;
     }
 
     /// Asking the AI to change what the planner assigned. `current_todo`: the to-do from the
@@ -1738,6 +1724,8 @@ impl FocusApp {
                 self.todo_ui.graph_view = !self.todo_ui.graph_view;
             }
         });
+        // Above the list: below it, the answer to a change is out of sight in a long list.
+        self.last_change_ui(ui);
         if self.todo_ui.graph_view {
             self.graph_ui(ui, planner);
         } else {
@@ -1746,11 +1734,10 @@ impl FocusApp {
         if planner.open_todos.is_empty() {
             ui.label("목록이 비어 있습니다.");
         }
-        if self.todo_ui.form_open && (self.todo_ui.editing.is_some() || self.todo_ui.form_in_window)
-        {
-            // Editing opens a window of its own over the list (the owner: "고치기 버튼 누르면
-            // 목록 맨 밑에 고치기 뜨게 하지 말고 새 창을 띄워서"); adding stays below the list,
-            // except from the graph's menu.
+        if self.todo_ui.form_open {
+            // Editing and adding open a window of their own over the list (the owner: "고치기
+            // 버튼 누르면 목록 맨 밑에 고치기 뜨게 하지 말고 새 창을 띄워서"; "할 일이 100개 이상
+            // 쌓이면 밑으로 내려가 버려서 불편. 차라리 새 창이 떠서 거기서 작성하게 해줘").
             let mut open = true;
             let title = match (&self.todo_ui.editing, self.todo_ui.form.group) {
                 (Some(_), _) => "할 일 고치기",
@@ -1768,13 +1755,13 @@ impl FocusApp {
             if !open {
                 self.todo_ui.form_open = false;
                 self.todo_ui.editing = None;
-                self.todo_ui.form_in_window = false;
             }
-            self.add_buttons_ui(ui);
         } else {
-            self.form_ui(ui, planner);
+            // The form was closed: an answer still coming for it is dropped.
+            self.todo_ui.fill = None;
+            self.todo_ui.fill_message = None;
         }
-        self.last_change_ui(ui);
+        self.add_buttons_ui(ui);
     }
 
     fn todo_details_ui(&mut self, ui: &mut egui::Ui, todo: &TodoItem, planner: &PlannerStatus) {
@@ -1942,7 +1929,6 @@ impl FocusApp {
         ui.horizontal(|ui| {
             if ui.button("+ 할 일 추가").clicked() {
                 self.open_add_form_in(None, false);
-                self.todo_ui.scroll_to_form = false;
             }
             if ui
                 .button("+ 묶음 추가")
@@ -1953,7 +1939,6 @@ impl FocusApp {
                 .clicked()
             {
                 self.open_add_form_in(None, true);
-                self.todo_ui.scroll_to_form = false;
             }
         });
     }
@@ -2040,17 +2025,13 @@ impl FocusApp {
 
     fn form_ui(&mut self, ui: &mut egui::Ui, planner: &PlannerStatus) {
         let idle = !self.pending.load(Ordering::SeqCst);
-        // The form was closed, or shows another to-do now: the answer still coming is dropped.
-        if !self.todo_ui.form_open || self.todo_ui.fill_for != self.todo_ui.editing {
+        // The form shows another to-do now: the answer still coming is dropped.
+        if self.todo_ui.fill_for != self.todo_ui.editing {
             self.todo_ui.fill = None;
             self.todo_ui.fill_message = None;
             self.todo_ui.fill_for = self.todo_ui.editing.clone();
         }
         self.take_fill();
-        if !self.todo_ui.form_open {
-            self.add_buttons_ui(ui);
-            return;
-        }
         let editing = self.todo_ui.editing.clone();
         let group = self.todo_ui.form.group;
         // Whether this form's change goes to the AI: the setup stage reviews nothing, strict
@@ -2079,8 +2060,8 @@ impl FocusApp {
         });
         ui.group(|ui| {
             ui.set_width(ui.available_width());
-            match &editing {
-                Some(todo_id) => {
+            // Adding is named by the window's own title.
+            if let Some(todo_id) = &editing {
                     let title = planner
                         .open_todos
                         .iter()
@@ -2090,16 +2071,6 @@ impl FocusApp {
                     // 오해하지 않게"): whether the AI reviews it is the user's own setting.
                     ui.strong(format!("\"{title}\" 고치기"));
                 }
-                None if group => {
-                    ui.strong("묶음 추가");
-                }
-                None => {
-                    ui.strong("할 일 추가");
-                }
-            }
-            if std::mem::take(&mut self.todo_ui.scroll_to_form) {
-                ui.scroll_to_cursor(Some(egui::Align::Center));
-            }
             let outline = Outline::new(&planner.open_todos);
             let without_review = form_without_review;
             let form = &mut self.todo_ui.form;
