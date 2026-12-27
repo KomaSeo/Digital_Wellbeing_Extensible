@@ -477,7 +477,13 @@ jobs:
           & $exe install --manage-all --delete-data
           if ($LASTEXITCODE -ne 0) { throw "install --delete-data failed ($LASTEXITCODE)" }
           if (Test-Path "$data\left-by-the-last-install.txt") { throw "install --delete-data kept the old data" }
-          if ((Get-Service DigitalWellbeing).Status -ne "Running") { throw "the service does not run after install --delete-data" }
+          # The install only asks Windows to start it: wait while it is starting. A stopped one
+          # fails at once (Windows would start a crashed one again after five seconds).
+          $deadline = (Get-Date).AddSeconds(30)
+          while (($state = (Get-Service DigitalWellbeing).Status) -eq "StartPending" -and (Get-Date) -lt $deadline) {
+            Start-Sleep -Milliseconds 200
+          }
+          if ($state -ne "Running") { throw "the service does not run after install --delete-data ($state)" }
 
           Write-Host "== uninstall --delete-data removes the owner's data"
           & $exe uninstall --delete-data
