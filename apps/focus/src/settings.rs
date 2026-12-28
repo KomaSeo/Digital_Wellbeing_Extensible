@@ -1831,7 +1831,7 @@ impl SettingsTab {
                 &COMPLETION_INSTRUCTION,
             ),
             (
-                "하는 일을 바꾸는 요청 심사(다른 일 받기, AI 검사 멈추기)",
+                "하는 일을 바꾸는 요청 심사(급한 일로 바꾸기, 약속 연장)",
                 |planner| &mut planner.instructions.change_review,
                 REVIEW_PROMPT,
                 &REVIEW_INSTRUCTION,

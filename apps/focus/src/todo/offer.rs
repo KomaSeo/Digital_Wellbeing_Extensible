@@ -1,0 +1,409 @@
+//! Responsibility: Draw what "할 일 받기" offers and what the user can say about it before
+//! starting (the owner: "이미 처리했어요, 일이 변경되었어요, 다른 일 받기는 일을 하러 들어가서가
+//! 아니라 일을 추천해줄 때 유저가 할 수 있는 일"), and the way back to it after starting.
+
+use super::{current_time, deadline_text, minutes_text, outline_list, task_planner_label};
+use crate::{FocusApp, Tab, GREEN, RED};
+use agent_api::user_api::Status;
+use chrono::{DateTime, Duration, Utc};
+use eframe::egui;
+use serde_json::json;
+use std::sync::atomic::Ordering;
+use task_planner::choice::Choice;
+use task_planner::outline::Outline;
+use task_planner::{ChangeKind, ChangeRecord, PlannerStatus};
+
+/// The fewest characters of a reason that is asked for (the planner refuses shorter ones).
+const MIN_REASON_CHARS: usize = 4;
+/// How long the answer to a request stays on the screens without a task.
+const ANSWER_MINUTES: i64 = 10;
+
+/// Responsibility: Hold what the user writes about the offer, until it is taken.
+pub(super) struct OfferForm {
+    /// [`ChangeKind::AlreadyDone`], [`ChangeKind::Changed`] (about `todo_id`) or
+    /// [`ChangeKind::Repick`].
+    request: ChangeKind,
+    todo_id: Option<String>,
+    reason: String,
+    /// When it was sent, until its answer (or error) has come.
+    sent_at: Option<DateTime<Utc>>,
+}
+
+impl OfferForm {
+    fn new(request: ChangeKind, todo_id: Option<&str>) -> Self {
+        Self {
+            request,
+            todo_id: todo_id.map(str::to_string),
+            reason: String::new(),
+            sent_at: None,
+        }
+    }
+
+    fn is_about(&self, request: &ChangeKind, todo_id: Option<&str>) -> bool {
+        &self.request == request && self.todo_id.as_deref() == todo_id
+    }
+}
+
+/// Said about the offer, not about a running task.
+fn about_offer(request: &ChangeKind) -> bool {
+    matches!(
+        request,
+        ChangeKind::AlreadyDone | ChangeKind::Changed | ChangeKind::Repick
+    )
+}
+
+impl FocusApp {
+    /// What "할 일 받기" offers: a card for each candidate, also when there is only one (the
+    /// owner: "해야할 일이 하나일 때도 고르는 창이 나오도록 통일하고"), with the AI's reason. No
+    /// time runs until one is started.
+    pub(super) fn choice_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        status: &Status,
+        planner: &PlannerStatus,
+        choice: &Choice,
+    ) {
+        let idle = !self.pending.load(Ordering::SeqCst);
+        self.close_answered_offer_form(idle);
+        let single = choice.candidates.len() == 1 && !choice.narrowed;
+        ui.heading(if choice.candidates.len() == 1 {
+            "지금은 이 일을 하세요"
+        } else {
+            "지금은 이 중 하나를 골라 하세요"
+        });
+        // The answer to the last thing said about the offer; a rejection stays by its form.
+        if self.todo_ui.offer_form.is_none() {
+            if let Some(decision) = self
+                .fresh_decision()
+                .filter(|decision| about_offer(&decision.request))
+            {
+                self.decision_ui(ui, &decision);
+            }
+        }
+        if single {
+            crate::style::notice(
+                ui,
+                crate::style::Tone::Warning,
+                format!("하나만 추천하는 이유: {}", choice.why),
+            );
+        } else {
+            ui.label(format!("AI의 말: {}", choice.why));
+        }
+        let outline = Outline::new(&planner.open_todos);
+        let mut picked = None;
+        for candidate in &choice.candidates {
+            let Some(todo) = planner
+                .open_todos
+                .iter()
+                .find(|todo| todo.id == candidate.todo_id)
+            else {
+                continue;
+            };
+            ui.group(|ui| {
+                ui.set_width(ui.available_width());
+                let path = outline.path_text(&todo.id);
+                if !path.is_empty() {
+                    ui.colored_label(outline_list::BLUE, path);
+                }
+                ui.strong(&todo.title);
+                ui.label(&candidate.task);
+                if !single {
+                    ui.small(&candidate.why);
+                }
+                let left = match current_time(planner, todo).remaining {
+                    Some(remaining) => minutes_text(remaining),
+                    None => "없음".into(),
+                };
+                ui.small(format!(
+                    "마감 {} · 중요도 {} · 남은 예상 {left}",
+                    deadline_text(todo).unwrap_or_else(|| "없음".into()),
+                    todo.priority,
+                ));
+                ui.horizontal_wrapped(|ui| {
+                    let label = format!("이걸로 하기 ({})", minutes_text(candidate.minutes.into()));
+                    if ui
+                        .add_enabled(idle, crate::style::primary(label, idle))
+                        .clicked()
+                    {
+                        picked = Some(json!({ "todo_id": candidate.todo_id }));
+                    }
+                    self.offer_button(
+                        ui,
+                        idle,
+                        "이미 처리했어요",
+                        ChangeKind::AlreadyDone,
+                        Some(&candidate.todo_id),
+                    );
+                    if self.todo_ui.without_review {
+                        // Outside strict mode a changed to-do is simply edited in the form.
+                        if ui
+                            .add_enabled(idle, egui::Button::new("일이 변경되었어요"))
+                            .on_hover_text(
+                                "할 일 탭에서 이 할 일을 고치는 양식을 엽니다. 고친 뒤 \"다른 일 \
+                                 받기\"를 보내면, AI가 바뀐 목록에서 다시 고릅니다.",
+                            )
+                            .clicked()
+                        {
+                            self.open_edit_form(todo);
+                            self.tab = Tab::Todo;
+                        }
+                    } else {
+                        self.offer_button(
+                            ui,
+                            idle,
+                            "일이 변경되었어요",
+                            ChangeKind::Changed,
+                            Some(&candidate.todo_id),
+                        );
+                    }
+                });
+                self.offer_form_ui(ui, idle, Some(&candidate.todo_id));
+            });
+        }
+        ui.horizontal(|ui| {
+            self.offer_button(ui, idle, "다른 일 받기", ChangeKind::Repick, None);
+            if choice.candidates.len() > 1
+                && ui
+                    .add_enabled(idle, egui::Button::new("AI가 하나 골라 주기"))
+                    .on_hover_text("AI가 가장 먼저 꼽은 맨 위의 일을 시작합니다.")
+                    .clicked()
+            {
+                picked = Some(json!({}));
+            }
+            if !idle && self.todo_ui.offer_form.is_none() {
+                ui.spinner();
+                ui.label("시작하는 중…");
+            }
+        });
+        self.offer_form_ui(ui, idle, None);
+        let covered = status.lockdown.is_some();
+        ui.small(if covered {
+            "고를 때까지 시간은 흐르지 않고, 이 앱이 화면을 덮습니다."
+        } else {
+            "고를 때까지 시간은 흐르지 않습니다."
+        });
+        if let Some(params) = picked {
+            self.todo_ui.offer_form = None;
+            self.send("choose", params);
+        }
+    }
+
+    /// A button that opens (or shuts) the form for `request`.
+    fn offer_button(
+        &mut self,
+        ui: &mut egui::Ui,
+        idle: bool,
+        label: &str,
+        request: ChangeKind,
+        todo_id: Option<&str>,
+    ) {
+        if !ui.add_enabled(idle, egui::Button::new(label)).clicked() {
+            return;
+        }
+        let open_already = self
+            .todo_ui
+            .offer_form
+            .as_ref()
+            .is_some_and(|form| form.is_about(&request, todo_id));
+        self.todo_ui.offer_form = (!open_already).then(|| OfferForm::new(request, todo_id));
+    }
+
+    /// The open form, when it is about `todo_id` (`None`: about the offer as a whole).
+    fn offer_form_ui(&mut self, ui: &mut egui::Ui, idle: bool, todo_id: Option<&str>) {
+        let without_review = self.todo_ui.without_review;
+        let Some(form) = self
+            .todo_ui
+            .offer_form
+            .as_mut()
+            .filter(|form| form.todo_id.as_deref() == todo_id)
+        else {
+            return;
+        };
+        // Outside strict mode "이미 처리했어요" is taken at once, with no reason needed.
+        let at_once = without_review && form.request == ChangeKind::AlreadyDone;
+        let (explanation, label, hint, send) = match form.request {
+            ChangeKind::AlreadyDone => (
+                "이미 끝낸 일로 기록합니다. 다른 후보가 있으면 그대로 남고, 없으면 AI가 다시 고릅니다.",
+                if at_once {
+                    "언제, 어디서 했는지(선택)"
+                } else {
+                    "언제, 어디서 했는지(4글자 이상)"
+                },
+                if at_once {
+                    "엄격 모드가 아니라서 AI 없이 바로 끝낸 것으로 기록됩니다"
+                } else {
+                    "증거는 필요 없고, AI는 이 말을 믿습니다"
+                },
+                "이미 처리했다고 보내기",
+            ),
+            ChangeKind::Changed => (
+                "마감, 범위, 내용이 바뀌었거나 더는 필요 없으면, 무엇이 바뀌었는지 적으세요. AI가 그에 \
+                 맞게 할 일을 고치거나 지우고, 바뀐 목록에서 다시 고릅니다.",
+                "무엇이 바뀌었는지(4글자 이상)",
+                "예: 마감이 다음 주 금요일로 미뤄짐",
+                "변경 내용 보내기",
+            ),
+            _ => (
+                "왜 다른 일이 필요한지 적으세요. AI가 그 이유를 보고 다시 고릅니다. 이유가 약하면 같은 \
+                 일이 다시 나올 수 있습니다.",
+                "이유(4글자 이상)",
+                "예: 밖이라 노트북이 없음, 자료를 기다리는 중",
+                "이유 보내기",
+            ),
+        };
+        ui.small(explanation);
+        ui.label(label);
+        ui.add(
+            egui::TextEdit::multiline(&mut form.reason)
+                .desired_rows(2)
+                .desired_width(f32::INFINITY)
+                .hint_text(hint),
+        );
+        let enough = at_once || form.reason.trim().chars().count() >= MIN_REASON_CHARS;
+        let (mut sent, mut closed) = (None, false);
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(idle && enough, crate::style::primary(send, idle && enough))
+                .clicked()
+            {
+                form.sent_at = Some(Utc::now());
+                sent = Some(json!({
+                    "request": form.request,
+                    "todo_id": form.todo_id,
+                    "reason": form.reason,
+                }));
+            }
+            closed = ui
+                .add_enabled(idle, egui::Button::new("그만두기"))
+                .clicked();
+            if !idle {
+                ui.spinner();
+                ui.label(if at_once {
+                    "기록하는 중…"
+                } else {
+                    "AI가 보는 중…"
+                });
+            }
+        });
+        if idle && !enough {
+            ui.small("4글자 이상 적어야 보낼 수 있습니다.");
+        }
+        // Why the AI said no, next to what it said no to.
+        let request = form.request.clone();
+        if let Some(decision) = self
+            .fresh_decision()
+            .filter(|decision| decision.request == request && !decision.approved)
+        {
+            self.decision_ui(ui, &decision);
+        }
+        if closed {
+            self.todo_ui.offer_form = None;
+        }
+        if let Some(params) = sent {
+            self.send("request_change", params);
+        }
+    }
+
+    /// Shut the form once what it sent was taken; after a refusal or an error it stays, with
+    /// its text.
+    fn close_answered_offer_form(&mut self, idle: bool) {
+        let Some(form) = self.todo_ui.offer_form.as_mut().filter(|_| idle) else {
+            return;
+        };
+        let Some(sent_at) = form.sent_at.take() else {
+            return;
+        };
+        let taken = self
+            .shared
+            .lock()
+            .decision
+            .as_ref()
+            .is_some_and(|decision| decision.at >= sent_at && decision.approved);
+        if taken {
+            self.todo_ui.offer_form = None;
+        }
+    }
+
+    /// The answer to the last request, while it is fresh.
+    pub(super) fn fresh_decision(&self) -> Option<ChangeRecord> {
+        self.shared
+            .lock()
+            .decision
+            .clone()
+            .filter(|decision| Utc::now() - decision.at < Duration::minutes(ANSWER_MINUTES))
+    }
+
+    /// The answer to a request, what it changed in the list, and the button that puts it into
+    /// the reflection box.
+    pub(super) fn decision_ui(&mut self, ui: &mut egui::Ui, decision: &ChangeRecord) {
+        let (color, label) = match (&decision.request, decision.approved) {
+            // Nobody approves this one: the AI that picks weighed the reason.
+            (ChangeKind::Repick, true) => (GREEN, "다시 고름"),
+            (_, true) => (GREEN, "승인"),
+            (_, false) => (RED, "거절"),
+        };
+        let decision_key = format!("d{}", decision.at.timestamp());
+        ui.horizontal_wrapped(|ui| {
+            ui.colored_label(color, label);
+            ui.label(&decision.reply);
+            self.flag_button_ui(
+                ui,
+                decision_key.clone(),
+                task_planner::reflection::ReflectionKind::ChangeReview,
+                decision.at,
+                format!(
+                    "{label}: {} ({})",
+                    task_planner_label(&decision.request),
+                    decision.from_task
+                ),
+                format!("이유: {} / AI 답: {}", decision.reason, decision.reply),
+            );
+        });
+        self.flag_form_ui(ui, &decision_key);
+        for line in &decision.list_summary {
+            ui.small(format!("할 일 목록: {line}"));
+        }
+    }
+
+    /// The running task came from an offer: who picked it when there were several, and the way
+    /// back to the offer in the first minutes ("다시 고르기").
+    pub(super) fn choose_again_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        planner: &PlannerStatus,
+        choice: &Choice,
+    ) {
+        let count = choice.candidates.len();
+        if count > 1 {
+            ui.colored_label(
+                GREEN,
+                if choice.by_user {
+                    format!("후보 {count}개 가운데 직접 고른 일입니다.")
+                } else {
+                    format!("후보 {count}개 가운데 AI가 고른 일입니다.")
+                },
+            );
+        }
+        let seconds = planner
+            .choose_again_until
+            .map_or(0, |until| (until - Utc::now()).num_seconds());
+        if seconds <= 0 {
+            return;
+        }
+        let idle = !self.pending.load(Ordering::SeqCst);
+        if ui
+            .add_enabled(
+                idle,
+                egui::Button::new(format!("다시 고르기 ({}분 남음)", (seconds + 59) / 60)),
+            )
+            .on_hover_text(
+                "추천 화면으로 돌아갑니다. 추천 화면에서는 이미 처리했거나 바뀐 일을 알리거나 다른 일을 \
+                 받을 수 있습니다. 지금까지 이 일에 쓴 시간은 그대로 기록됩니다. 처음 고른 뒤 5분 동안만 \
+                 할 수 있습니다.",
+            )
+            .clicked()
+        {
+            self.send("choose_again", json!({}));
+        }
+    }
+}

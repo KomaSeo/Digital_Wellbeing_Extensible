@@ -16,12 +16,11 @@ current task, and schedule an update of the settings. The app's own AI decides e
 proposal and change request against rules the account owner set. When a proposal or \
 request is rejected, tell the user the reason; do not retry it in other words. The \
 user never chooses what to work on next, not even through you: the app's AI does. When \
-they want to stop the current task, send request_change with change \"repick\" and their \
+they do not want what is offered, send request_change with change \"repick\" and their \
 reason, not a task of your or their choosing. When the task's time is up, the app \
 accepts only a report (request_change done or not_finished); the next task comes when \
 the user asks for it (get_my_task). Appointments (add_appointment; the app's AI accepts \
-them by the owner's appointment rules) replace the task at their time; leaving one early \
-needs an urgent reason. A \
+them by the owner's appointment rules) replace the task at their time. A \
 scheduled settings update takes effect only after the user confirms it in the app as often \
 and as far apart as the settings say (planner's confirmations; by default three times, two \
 days apart); tell the user that, and never press them to confirm.";
@@ -109,11 +108,12 @@ pub fn tools() -> Value {
         },
         {
             "name": "request_change",
-            "description": "Ask to change the assigned task: it is done, get something else (repick: the app's AI picks what comes next; the user only gives the reason and never chooses the next task), or stop (end). Every task runs until a planned end (\"until\" in get_status); the same changes are accepted before and after it: done (reviewed by the app's AI), not_finished (the to-do stays on the list, no review), extend (more minutes, reviewed), already_done (the to-do had been done before this assignment, elsewhere: done, but this time is not counted on it), changed (the to-do itself changed or is no longer needed, as the reason says: the app's AI edits or removes it and picks the next task), repick and end. Once the end has passed (report_due in get_status), no new task comes before one of them is sent. After a report or end, nothing is assigned until the user asks again (get_my_task). The app's AI approves or rejects the other requests.",
+            "description": "Report on the running task, or on what is offered. While a task runs (until its planned end, \"until\" in get_status, and after it): done (reviewed by the app's AI), not_finished (stop; the to-do stays on the list, no review), extend (more minutes, reviewed). Once the end has passed (report_due in get_status), no new task comes before one of them is sent; afterwards nothing is assigned until the user asks again (get_my_task). While to-dos are offered and none is started (\"offered\" in get_status): already_done (that offered to-do had been done elsewhere; give its todo_id), changed (that offered to-do itself changed or is no longer needed, as the reason says: the app's AI edits or removes it; give its todo_id), repick (something else than what is offered: the app's AI weighs the reason and offers anew, maybe the same; the user never chooses the next task).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "change": { "type": "string", "enum": ["done", "already_done", "changed", "not_finished", "extend", "repick", "end"] },
+                    "change": { "type": "string", "enum": ["done", "not_finished", "extend", "already_done", "changed", "repick"] },
+                    "todo_id": { "type": "string", "description": "For already_done and changed: the offered to-do's id (offered.candidates in get_status)" },
                     "minutes": { "type": "integer", "minimum": 5, "maximum": 240, "description": "For extend: how many more minutes the user asks for" },
                     "reason": { "type": "string", "description": "The user's reason, in their words" }
                 },
@@ -330,7 +330,6 @@ pub fn call_tool(name: &str, arguments: &Value, agent: Agent, via: &str) -> Resu
                 "done" => json!({ "kind": "done" }),
                 "already_done" => json!({ "kind": "already_done" }),
                 "changed" => json!({ "kind": "changed" }),
-                "end" => json!({ "kind": "end" }),
                 "not_finished" => json!({ "kind": "not_finished" }),
                 "extend" => json!({
                     "kind": "extend",
@@ -346,6 +345,7 @@ pub fn call_tool(name: &str, arguments: &Value, agent: Agent, via: &str) -> Resu
                 json!({
                     "request": request,
                     "reason": reason,
+                    "todo_id": arguments["todo_id"],
                 }),
             )?;
             let decision = status
@@ -356,6 +356,7 @@ pub fn call_tool(name: &str, arguments: &Value, agent: Agent, via: &str) -> Resu
                 "approved": decision.approved,
                 "reply": decision.reply,
                 "assignment": summary(&status)["assignment"],
+                "offered": summary(&status)["offered"],
             })))
         }
         "request_access" => {
@@ -544,6 +545,7 @@ pub fn summary(status: &Status) -> Value {
         "offered": planner.and_then(|planner| planner.choice.as_ref()).map(|choice| json!({
             "why": choice.why,
             "candidates": choice.candidates.iter().map(|candidate| json!({
+                "todo_id": candidate.todo_id,
                 "task": candidate.task,
                 "why": candidate.why,
                 "minutes": candidate.minutes,

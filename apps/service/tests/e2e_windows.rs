@@ -227,8 +227,8 @@ fn installed_agent_end_to_end() {
         .last_proposal
         .as_ref()
         .is_some_and(|proposal| proposal.approved));
-    // With a to-do on the list the planner is on (always): plain "stop" is refused, and
-    // pausing the AI checks is a change request the AI reviews.
+    // With a to-do on the list the planner is on (always): plain "stop" is refused, and a
+    // task is stopped with "다 못 했다".
     assert!(call(session, "stop_session", json!({})).is_err());
     // A task comes only when the user asks for it ("할 일 받기").
     call(session, "assign", json!({ "direct": true })).unwrap();
@@ -238,11 +238,11 @@ fn installed_agent_end_to_end() {
             call(
                 session,
                 "request_change",
-                json!({ "request": { "kind": "end" }, "reason": "the end-to-end test is done" }),
+                json!({ "request": { "kind": "not_finished" }, "reason": "the end-to-end test is done" }),
             )
             .ok()
         })
-        .expect("the pause request was answered");
+        .expect("the report was answered");
     assert!(paused
         .last_decision
         .as_ref()

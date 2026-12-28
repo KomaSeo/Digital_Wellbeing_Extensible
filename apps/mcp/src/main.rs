@@ -193,13 +193,14 @@ mod tests {
         handle(
             &json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {
                 "name": "request_change",
-                "arguments": { "change": "repick", "reason": "blocked on data" }
+                "arguments": { "change": "already_done", "todo_id": "t1", "reason": "done at the lab" }
             }}),
             &agent,
         );
         let (method, params) = seen.borrow()[1].clone();
         assert_eq!(method, "request_change");
-        assert_eq!(params["request"], json!({ "kind": "repick" }));
+        assert_eq!(params["request"], json!({ "kind": "already_done" }));
+        assert_eq!(params["todo_id"], "t1");
         // Choosing the next task is not offered.
         let refused = handle(
             &json!({ "jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {

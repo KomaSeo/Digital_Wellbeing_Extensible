@@ -1,9 +1,13 @@
 //! Responsibility: Offer the user what to work on now ("할 일 받기") and start the to-do they
-//! pick. The AI alone decides which to-dos are offered; no time runs until one is picked.
+//! pick, or hear what is wrong with the offer. The AI alone decides which to-dos are offered;
+//! no time runs until one is picked.
 
 use super::*;
 use crate::advisor::Pick;
-use crate::choice::{Candidate, Choice, MAX_CANDIDATES};
+use crate::choice::{Candidate, Choice, TurnedDown, MAX_CANDIDATES};
+
+/// How long the AI that picks is told of an offer that was turned down.
+const TURNED_DOWN_HOURS: i64 = 2;
 
 impl TaskPlanner {
     /// "할 일 받기": the task that runs already (or the appointment whose time it is), or an
@@ -56,6 +60,133 @@ impl TaskPlanner {
         Ok(())
     }
 
+    /// What the user says about the offer instead of starting one of its to-dos (the owner:
+    /// "이미 처리했어요, 일이 변경되었어요, 다른 일 받기는 일을 하러 들어가서가 아니라 일을
+    /// 추천해줄 때 유저가 할 수 있는 일"):
+    ///
+    /// * [`ChangeKind::AlreadyDone`] about the candidate `todo_id`: recorded as done, and the
+    ///   others stay offered. The AI is asked only `with_review` (strict mode).
+    /// * [`ChangeKind::Changed`] about the candidate `todo_id`: the AI edits or removes the
+    ///   to-do (the caller applies the record's `list_writes`), and the offer ends.
+    /// * [`ChangeKind::Repick`]: the AI sees the reason and offers anew; nobody reviews it.
+    ///
+    /// After an approved report the caller calls [`Self::offer`], which picks anew when no
+    /// offer stands.
+    pub fn request_about_offer(
+        &self,
+        now: DateTime<Utc>,
+        todo_id: Option<&str>,
+        request: ChangeKind,
+        reason: &str,
+        with_review: bool,
+    ) -> Result<ChangeRecord, PlannerError> {
+        let _busy = self.busy.try_lock().ok_or(PlannerError::Busy)?;
+        let state = self.state.get();
+        if state.assignment.is_some() {
+            return Err(PlannerError::OnlyOnTheOffer);
+        }
+        let choice = self
+            .standing_choice(&state, now)
+            .ok_or(PlannerError::NothingOffered)?;
+        let reason = reason.trim();
+        let at_once = request == ChangeKind::AlreadyDone && !with_review;
+        if !at_once && reason.chars().count() < MIN_REASON_CHARS {
+            return Err(PlannerError::ReasonTooShort);
+        }
+        if request == ChangeKind::Repick {
+            return self.offer_others(now, &choice, reason);
+        }
+        if !matches!(request, ChangeKind::AlreadyDone | ChangeKind::Changed) {
+            return Err(PlannerError::NothingAssigned);
+        }
+        let candidate = choice
+            .candidates
+            .iter()
+            .find(|candidate| Some(candidate.todo_id.as_str()) == todo_id)
+            .ok_or(PlannerError::NothingOffered)?;
+        let open = self.open_todos();
+        let todo = open
+            .iter()
+            .find(|todo| todo.id == candidate.todo_id)
+            .ok_or_else(|| PlannerError::UnknownTodo(candidate.todo_id.clone()))?;
+        let review = if at_once {
+            Review {
+                approved: true,
+                reply: "엄격 모드가 아니어서 AI 심사 없이 이미 처리한 것으로 기록했습니다.".into(),
+                ..Default::default()
+            }
+        } else {
+            self.ask_for_review(now, &request, reason, &open, Some(candidate))?
+        };
+        let record = self.record_decision(
+            now,
+            request.clone(),
+            Some(&todo.title),
+            reason,
+            &review,
+            &open,
+            Some(todo),
+        )?;
+        if !review.approved {
+            return Ok(record);
+        }
+        if request == ChangeKind::AlreadyDone {
+            self.record_done(now, todo)?;
+            self.state.update(|planner_state| {
+                if let Some(standing) = planner_state.choice.as_mut() {
+                    // A routine stays on the list, so it is taken off the offer here.
+                    standing.candidates.retain(|other| other.todo_id != todo.id);
+                    standing.narrowed = true;
+                }
+            })?;
+        } else {
+            self.state
+                .update(|planner_state| planner_state.choice = None)?;
+        }
+        Ok(record)
+    }
+
+    /// "다른 일 받기": pick anew, knowing what the user turns down and why. The old
+    /// offer stands when the AI has nothing else or cannot answer.
+    fn offer_others(
+        &self,
+        now: DateTime<Utc>,
+        choice: &Choice,
+        reason: &str,
+    ) -> Result<ChangeRecord, PlannerError> {
+        let open = self.open_todos();
+        let offered = choice
+            .candidates
+            .iter()
+            .filter_map(|candidate| open.iter().find(|todo| todo.id == candidate.todo_id))
+            .map(|todo| format!("\"{}\"", todo.title))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let turned_down = TurnedDown {
+            at: now,
+            offered: offered.clone(),
+            reason: reason.to_string(),
+        };
+        let next = self.pick(now, Some(&turned_down))?;
+        let review = Review {
+            approved: true,
+            reply: "적은 이유를 보고 AI가 다시 골랐습니다.".into(),
+            ..Default::default()
+        };
+        let record = self.record_decision(
+            now,
+            ChangeKind::Repick,
+            Some(&offered),
+            reason,
+            &review,
+            &open,
+            None,
+        )?;
+        self.state
+            .update(|planner_state| planner_state.choice = Some(next.clone()))?;
+        Ok(record)
+    }
+
     /// The offer the user can pick from now: not while a task runs, not an old one, and only
     /// the to-dos that are still open and wait for nothing.
     pub(super) fn standing_choice(
@@ -68,21 +199,37 @@ impl TaskPlanner {
         }
         let mut choice = state.choice.clone().filter(|choice| choice.stands(now))?;
         let open = self.open_todos();
+        let offered = choice.candidates.len();
         choice
             .candidates
             .retain(|candidate| check_ready(&open, &candidate.todo_id).is_ok());
+        choice.narrowed |= choice.candidates.len() < offered;
         (!choice.candidates.is_empty()).then_some(choice)
     }
 
-    /// Ask the AI for the to-dos that fit now; `repick_reason` is set when the user asked for
-    /// something else. Changes nothing.
+    /// Ask the AI for the to-dos that fit now; `turned_down` is the offer the user turns down
+    /// when they ask for something else. Changes nothing.
     pub(super) fn pick(
         &self,
         now: DateTime<Utc>,
-        repick_reason: Option<&str>,
+        turned_down: Option<&TurnedDown>,
     ) -> Result<Choice, PlannerError> {
         let open = self.open_todos();
         let state = self.state.get();
+        let turned_down_before: Vec<TurnedDown> = state
+            .requests
+            .iter()
+            .filter(|request| {
+                request.request == ChangeKind::Repick
+                    && request.approved
+                    && now - request.at < Duration::hours(TURNED_DOWN_HOURS)
+            })
+            .map(|request| TurnedDown {
+                at: request.at,
+                offered: request.from_task.clone(),
+                reason: request.reason.clone(),
+            })
+            .collect();
         let recently_done: Vec<DoneRecord> = state.done.iter().rev().take(10).cloned().collect();
         let history = self.focus.recent_activity();
         let now_local = local_now_text(now);
@@ -107,7 +254,8 @@ impl TaskPlanner {
             recently_done: &recently_done,
             previous: state.assignment.as_ref(),
             history: &history,
-            repick_reason,
+            turned_down,
+            turned_down_before: &turned_down_before,
             appointments: &self.appointments(now),
             situation: &state.situation,
             time: &time,
@@ -138,6 +286,7 @@ impl TaskPlanner {
             candidates,
             first_picked: None,
             by_user: false,
+            narrowed: false,
         })
     }
 
@@ -196,6 +345,22 @@ impl TaskPlanner {
     }
 }
 
+/// The sentence the AI meant: now and then it goes on with an empty line and dots, or with a
+/// closing bracket that nothing opened.
+fn one_sentence(text: &str) -> String {
+    let mut sentence = text.trim().lines().next().unwrap_or_default().trim_end();
+    while let Some((closing, opening)) = [(')', '('), (']', '['), ('}', '{')]
+        .into_iter()
+        .find(|(closing, _)| sentence.ends_with(*closing))
+    {
+        if sentence.matches(opening).count() >= sentence.matches(closing).count() {
+            break;
+        }
+        sentence = sentence[..sentence.len() - 1].trim_end();
+    }
+    sentence.to_string()
+}
+
 /// The candidates that can be started: one that is not on the list, or waits for another, is
 /// left out. When that leaves nothing, the first one's problem; when none was offered, the
 /// AI's reason.
@@ -205,7 +370,8 @@ fn usable_candidates(open: &[TodoItem], answer: &Pick) -> Result<Vec<Candidate>,
     }
     let mut candidates: Vec<Candidate> = Vec::new();
     let mut problem = PlannerError::BadPick(String::new());
-    for candidate in answer.candidates.iter().rev().cloned() {
+    for mut candidate in answer.candidates.iter().rev().cloned() {
+        candidate.why = one_sentence(&candidate.why);
         if !open.iter().any(|todo| todo.id == candidate.todo_id) {
             problem = PlannerError::BadPick(candidate.todo_id);
         } else if let Err(error) = check_ready(open, &candidate.todo_id) {
@@ -219,5 +385,24 @@ fn usable_candidates(open: &[TodoItem], answer: &Pick) -> Result<Vec<Candidate>,
         Err(problem)
     } else {
         Ok(candidates)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn what_the_ai_adds_after_the_sentence_is_dropped() {
+        for (written, meant) in [
+            ("눈을 쉬게 하기 좋습니다.]", "눈을 쉬게 하기 좋습니다."),
+            (
+                "먼저 끝내기 좋습니다.\n\n...\t...\n",
+                "먼저 끝내기 좋습니다.",
+            ),
+            ("마감이 가깝습니다(1월 8일)", "마감이 가깝습니다(1월 8일)"),
+            ("짧습니다.)]", "짧습니다."),
+            ("", ""),
+        ] {
+            assert_eq!(super::one_sentence(written), meant);
+        }
     }
 }

@@ -12,6 +12,7 @@
 
 mod appointment_calendar;
 mod graph;
+mod offer;
 mod outline_list;
 mod split;
 
@@ -65,6 +66,9 @@ pub struct TodoUiState {
     /// What the user writes about their situation next to "할 일 받기"; `None` until it is
     /// filled from the last one the planner kept.
     situation: Option<String>,
+    /// What the user writes about the offer ("이미 처리했어요", "일이 변경되었어요", "다른 일
+    /// 받기").
+    offer_form: Option<offer::OfferForm>,
     /// The to-do whose details are open in the list.
     expanded: Option<String>,
     /// Groups folded shut in the list.
@@ -484,144 +488,12 @@ impl FocusApp {
                 ui.colored_label(GREEN, "AI 검사 켜짐");
                 ui.label(format!("지금 하는 일: {}", status.task));
                 if ui
-                    .add_enabled(idle, egui::Button::new("AI 검사 멈추기"))
+                    .add_enabled(idle, egui::Button::new("하던 일 끝내기"))
                     .clicked()
                 {
                     self.send("stop_session", json!({}));
                 }
             });
-        }
-    }
-
-    /// What "할 일 받기" offers: a card for each candidate, also when there is only one, with
-    /// the AI's reason (the owner: "해야할 일이 하나일 때도 고르는 창이 나오도록 통일하고,
-    /// 하나만 추천하는 이유 … 가 나오도록 해줘").
-    fn choice_ui(
-        &mut self,
-        ui: &mut egui::Ui,
-        status: &Status,
-        planner: &PlannerStatus,
-        choice: &task_planner::choice::Choice,
-    ) {
-        let idle = !self.pending.load(Ordering::SeqCst);
-        let single = choice.candidates.len() == 1;
-        ui.heading(if single {
-            "지금은 이 일을 하세요"
-        } else {
-            "지금은 이 중 하나를 골라 하세요"
-        });
-        if single {
-            crate::style::notice(
-                ui,
-                crate::style::Tone::Warning,
-                format!("하나만 추천하는 이유: {}", choice.why),
-            );
-        } else {
-            ui.label(format!("AI의 말: {}", choice.why));
-        }
-        let outline = Outline::new(&planner.open_todos);
-        let mut picked = None;
-        for candidate in &choice.candidates {
-            let Some(todo) = planner
-                .open_todos
-                .iter()
-                .find(|todo| todo.id == candidate.todo_id)
-            else {
-                continue;
-            };
-            ui.group(|ui| {
-                ui.set_width(ui.available_width());
-                let path = outline.path_text(&todo.id);
-                if !path.is_empty() {
-                    ui.colored_label(outline_list::BLUE, path);
-                }
-                ui.strong(&todo.title);
-                ui.label(&candidate.task);
-                if !single {
-                    ui.small(&candidate.why);
-                }
-                let left = match current_time(planner, todo).remaining {
-                    Some(remaining) => minutes_text(remaining),
-                    None => "없음".into(),
-                };
-                ui.small(format!(
-                    "마감 {} · 중요도 {} · 남은 예상 {left}",
-                    deadline_text(todo).unwrap_or_else(|| "없음".into()),
-                    todo.priority,
-                ));
-                let label = format!("이걸로 하기 ({})", minutes_text(candidate.minutes.into()));
-                if ui
-                    .add_enabled(idle, crate::style::primary(label, idle))
-                    .clicked()
-                {
-                    picked = Some(json!({ "todo_id": candidate.todo_id }));
-                }
-            });
-        }
-        ui.horizontal(|ui| {
-            if !single
-                && ui
-                    .add_enabled(idle, egui::Button::new("AI가 하나 골라 주기"))
-                    .on_hover_text("AI가 가장 먼저 꼽은 맨 위의 일을 시작합니다.")
-                    .clicked()
-            {
-                picked = Some(json!({}));
-            }
-            if !idle {
-                ui.spinner();
-                ui.label("시작하는 중…");
-            }
-        });
-        let covered = status.lockdown.is_some();
-        ui.small(if covered {
-            "고를 때까지 시간은 흐르지 않고, 이 앱이 화면을 덮습니다."
-        } else {
-            "고를 때까지 시간은 흐르지 않습니다."
-        });
-        if let Some(params) = picked {
-            self.send("choose", params);
-        }
-    }
-
-    /// The running task came from an offer of several: who picked it, and "다시 고르기" in the
-    /// first minutes.
-    fn choose_again_ui(
-        &mut self,
-        ui: &mut egui::Ui,
-        planner: &PlannerStatus,
-        choice: &task_planner::choice::Choice,
-    ) {
-        let count = choice.candidates.len();
-        if count < 2 {
-            return;
-        }
-        ui.colored_label(
-            GREEN,
-            if choice.by_user {
-                format!("후보 {count}개 가운데 직접 고른 일입니다.")
-            } else {
-                format!("후보 {count}개 가운데 AI가 고른 일입니다.")
-            },
-        );
-        let seconds = planner
-            .choose_again_until
-            .map_or(0, |until| (until - Utc::now()).num_seconds());
-        if seconds <= 0 {
-            return;
-        }
-        let idle = !self.pending.load(Ordering::SeqCst);
-        if ui
-            .add_enabled(
-                idle,
-                egui::Button::new(format!("다시 고르기 ({}분 남음)", (seconds + 59) / 60)),
-            )
-            .on_hover_text(
-                "같은 후보가 다시 나옵니다. 지금까지 이 일에 쓴 시간은 그대로 기록됩니다. 처음 고른 \
-                 뒤 5분 동안만 할 수 있습니다.",
-            )
-            .clicked()
-        {
-            self.send("choose_again", json!({}));
         }
     }
 
@@ -637,6 +509,10 @@ impl FocusApp {
             if let Some(choice) = &planner.choice {
                 self.choice_ui(ui, status, planner, choice);
                 return;
+            }
+            // The answer to the last request ("끝냈다"), while it is fresh.
+            if let Some(decision) = self.fresh_decision() {
+                self.decision_ui(ui, &decision);
             }
             crate::style::notice(ui, crate::style::Tone::Information, WAITING_TEXT);
             let off_strict_hours = planner.strict_hours.limited && !planner.strict_hours.strict_now;
@@ -871,7 +747,7 @@ impl FocusApp {
                 ui.colored_label(
                     YELLOW,
                     "약속입니다. 정해진 시간에 저절로 시작했고, 끝나는 시각에 저절로 끝납니다. \
-                     일찍 끝나면 \"끝냈다\"를 보내세요. 다른 일로 바꾸려면 급한 이유가 필요합니다.",
+                     일찍 끝나면 \"끝냈다\"를, 다 마치지 못하고 떠나면 \"다 못 했다\"를 보내세요.",
                 );
             }
             if let Some(todo_id) = &assignment.todo_id {
@@ -898,7 +774,7 @@ impl FocusApp {
             .as_ref()
             .map(|todo| current_time(planner, todo))
             .filter(|time| time.over_by.is_some());
-        self.change_ui(ui, current_todo.as_ref(), over_estimate);
+        self.change_ui(ui, current_todo.as_ref(), over_estimate, assignment.at);
     }
 
     /// The current to-do went over its estimate: say so, and let the user write a new one
@@ -1519,6 +1395,7 @@ impl FocusApp {
         ui: &mut egui::Ui,
         current_todo: Option<&TodoItem>,
         over_estimate: Option<TodoTime>,
+        started_at: DateTime<Utc>,
     ) {
         let idle = !self.pending.load(Ordering::SeqCst);
         // The answer to the request sent last has come (or the request failed): an answer
@@ -1545,33 +1422,9 @@ impl FocusApp {
                 let choice_before = self.choice;
                 ui.horizontal_wrapped(|ui| {
                     ui.radio_value(&mut self.choice, ChangeChoice::Done, "끝냈다");
-                    ui.radio_value(&mut self.choice, ChangeChoice::AlreadyDone, "이미 처리했어요");
-                    ui.radio_value(&mut self.choice, ChangeChoice::Changed, "일이 변경되었어요");
                     ui.radio_value(&mut self.choice, ChangeChoice::Extend, "연장하기");
                     ui.radio_value(&mut self.choice, ChangeChoice::NotFinished, "다 못 했다");
-                    ui.radio_value(&mut self.choice, ChangeChoice::Repick, "다른 일 받기");
-                    ui.radio_value(&mut self.choice, ChangeChoice::End, "AI 검사 멈추기");
                 });
-                // Outside strict mode a changed to-do is simply edited in the form.
-                if self.choice == ChangeChoice::Changed && self.todo_ui.without_review {
-                    match current_todo {
-                        Some(todo) => {
-                            ui.small(
-                                "엄격 모드가 아니라서, 바뀐 내용은 할 일 고치기 양식에서 직접 고칩니다. \
-                                 고친 뒤 필요하면 \"다른 일 받기\"로 다음 일을 받으세요.",
-                            );
-                            if ui.button("이 할 일 고치기 양식 열기").clicked() {
-                                let todo = todo.clone();
-                                self.open_edit_form(&todo);
-                                self.tab = Tab::Todo;
-                            }
-                        }
-                        None => {
-                            ui.small("지금 할 일은 목록의 할 일이 아니라서(약속이나 목록 밖의 일) 고칠 수 없습니다.");
-                        }
-                    }
-                    return;
-                }
                 // A new choice starts the reason with what it asks for, unless the user
                 // already wrote their own.
                 if self.choice != choice_before
@@ -1580,10 +1433,9 @@ impl FocusApp {
                 {
                     self.reason = reason_start(self.choice).to_string();
                 }
-                // Outside strict mode "끝냈다" and "이미 처리했어요" are taken at once, with no
-                // reason needed.
-                let done_at_once = self.todo_ui.without_review
-                    && matches!(self.choice, ChangeChoice::Done | ChangeChoice::AlreadyDone);
+                // Outside strict mode "끝냈다" is taken at once, with no reason needed.
+                let done_at_once =
+                    self.todo_ui.without_review && self.choice == ChangeChoice::Done;
                 match self.choice {
                     ChangeChoice::NotFinished => {
                         ui.small(
@@ -1607,33 +1459,12 @@ impl FocusApp {
                              요청 심사\" 지시문에 따라 정합니다.",
                         );
                     }
-                    ChangeChoice::Repick => {
-                        ui.small(
-                            "지금 할 일을 그만두고 다른 일을 받습니다. 이유만 적으세요. AI가 \
-                             승인하면 지금 맞는 할 일을 보여 주고, 그중에서 고릅니다.",
-                        );
-                    }
-                    ChangeChoice::AlreadyDone => {
-                        ui.small(
-                            "이 할 일이 이번 할당 전에 이미 끝나 있었다고 알립니다. 끝낸 것으로 기록하지만, \
-                             이번 할당의 시간은 이 일에 들인 시간으로 세지 않습니다.",
-                        );
-                    }
-                    ChangeChoice::Changed => {
-                        ui.small(
-                            "마감, 범위, 내용이 바뀌었거나 더는 필요 없으면, 무엇이 바뀌었는지 적으세요. \
-                             AI가 그에 맞게 할 일을 고치거나 지우고, 바뀐 목록에서 다음 일을 고릅니다.",
-                        );
-                    }
-                    _ => {}
+                    ChangeChoice::Done => {}
                 }
                 // The text the request is judged by, named.
                 ui.label(match (self.choice, done_at_once) {
                     (ChangeChoice::Done, true) => "끝낸 것(선택)",
                     (ChangeChoice::Done, false) => "끝낸 것(4글자 이상)",
-                    (ChangeChoice::AlreadyDone, true) => "언제, 어디서 했는지(선택)",
-                    (ChangeChoice::AlreadyDone, false) => "언제, 어디서 했는지(4글자 이상)",
-                    (ChangeChoice::Changed, _) => "무엇이 바뀌었는지(4글자 이상)",
                     (ChangeChoice::NotFinished, _) => "한 데까지(4글자 이상)",
                     _ => "이유(4글자 이상)",
                 });
@@ -1643,25 +1474,18 @@ impl FocusApp {
                         .desired_width(f32::INFINITY)
                         .hint_text(if done_at_once {
                             "엄격 모드가 아니라서 AI 없이 바로 끝낸 것으로 기록됩니다"
-                        } else if matches!(
-                            self.choice,
-                            ChangeChoice::Done | ChangeChoice::AlreadyDone
-                        ) {
+                        } else if self.choice == ChangeChoice::Done {
                             "무엇을 끝냈는지 적으세요. 증거는 필요 없고, AI는 이 말을 믿습니다"
                         } else {
                             "충분한 이유인지 AI가 정합니다"
                         }),
                 );
                 let request = match self.choice {
-                    ChangeChoice::Done => Some(ChangeKind::Done),
-                    ChangeChoice::AlreadyDone => Some(ChangeKind::AlreadyDone),
-                    ChangeChoice::Changed => Some(ChangeKind::Changed),
-                    ChangeChoice::End => Some(ChangeKind::End),
-                    ChangeChoice::Repick => Some(ChangeKind::Repick),
-                    ChangeChoice::NotFinished => Some(ChangeKind::NotFinished),
-                    ChangeChoice::Extend => Some(ChangeKind::Extend {
+                    ChangeChoice::Done => ChangeKind::Done,
+                    ChangeChoice::NotFinished => ChangeKind::NotFinished,
+                    ChangeChoice::Extend => ChangeKind::Extend {
                         minutes: self.extend_minutes,
-                    }),
+                    },
                 };
                 // What the user wrote, without the opening words a choice puts in the box
                 // ("끝낸 것: "): those alone are no reason. The same whichever way the form was
@@ -1676,34 +1500,31 @@ impl FocusApp {
                 let cause_missing = self.choice == ChangeChoice::NotFinished
                     && over_estimate.is_some()
                     && self.todo_ui.miss_cause.is_none();
-                let ready =
-                    idle && request.is_some() && (done_at_once || enough) && !cause_missing;
+                let ready = idle && (done_at_once || enough) && !cause_missing;
                 ui.horizontal(|ui| {
                     if ui
                         .add_enabled(
                             ready,
-                            egui::Button::new(match (done_at_once, self.choice) {
-                                (true, ChangeChoice::AlreadyDone) => "이미 처리했다고 기록하기",
-                                (true, _) => "끝냈다고 기록하기",
-                                (false, _) => "요청 보내기",
+                            egui::Button::new(if done_at_once {
+                                "끝냈다고 기록하기"
+                            } else {
+                                "요청 보내기"
                             }),
                         )
                         .clicked()
                     {
-                        if let Some(request) = request {
-                            let params = json!({ "request": request, "reason": self.reason });
-                            if matches!(request, ChangeKind::NotFinished) {
-                                if let (Some(todo), Some(time), Some(cause)) =
-                                    (current_todo, over_estimate, self.todo_ui.miss_cause.take())
-                                {
-                                    self.send_estimate_miss(todo, &time, cause);
-                                }
+                        let params = json!({ "request": request, "reason": self.reason });
+                        if request == ChangeKind::NotFinished {
+                            if let (Some(todo), Some(time), Some(cause)) =
+                                (current_todo, over_estimate, self.todo_ui.miss_cause.take())
+                            {
+                                self.send_estimate_miss(todo, &time, cause);
                             }
-                            // The texts stay until the AI answers (see below), so an error
-                            // does not lose them.
-                            self.change_sent_at = Some(Utc::now());
-                            self.send("request_change", params);
                         }
+                        // The texts stay until the AI answers (see below), so an error does
+                        // not lose them.
+                        self.change_sent_at = Some(Utc::now());
+                        self.send("request_change", params);
                     }
                     if !idle {
                         ui.spinner();
@@ -1717,31 +1538,10 @@ impl FocusApp {
                         "4글자 이상 적어야 보낼 수 있습니다."
                     });
                 }
+                // The answer to the last request during this task.
                 let decision = self.shared.lock().decision.clone();
-                if let Some(decision) = &decision {
-                    let (color, label) = if decision.approved {
-                        (GREEN, "승인")
-                    } else {
-                        (RED, "거절")
-                    };
-                    let decision_key = format!("d{}", decision.at.timestamp());
-                    ui.horizontal_wrapped(|ui| {
-                        ui.colored_label(color, label);
-                        ui.label(&decision.reply);
-                        self.flag_button_ui(
-                            ui,
-                            decision_key.clone(),
-                            task_planner::reflection::ReflectionKind::ChangeReview,
-                            decision.at,
-                            format!("{label}: {:?} (하던 일: {})", decision.request, decision.from_task),
-                            format!("이유: {} / AI 답: {}", decision.reason, decision.reply),
-                        );
-                    });
-                    self.flag_form_ui(ui, &decision_key);
-                    // What the AI changed in the list with it.
-                    for line in &decision.list_summary {
-                        ui.small(format!("할 일 목록: {line}"));
-                    }
+                if let Some(decision) = decision.filter(|decision| decision.at >= started_at) {
+                    self.decision_ui(ui, &decision);
                 }
             });
     }
@@ -2884,7 +2684,7 @@ fn task_planner_label(request: &ChangeKind) -> String {
         ChangeKind::Changed => "일이 변경되었어요".into(),
         ChangeKind::SwitchTodo { todo_id } => format!("{todo_id}(으)로 바꾸기"),
         ChangeKind::SwitchFree { task } => format!("\"{task}\"(으)로 바꾸기"),
-        ChangeKind::Repick => "다른 일 받기(AI가 고름)".into(),
+        ChangeKind::Repick => "다른 일 받기".into(),
         ChangeKind::End => "AI 검사 멈추기".into(),
         ChangeKind::NotFinished => "다 못 했다(보고)".into(),
         ChangeKind::ExtendAppointment { minutes, .. } => format!("약속 {minutes}분 연장"),
@@ -3260,12 +3060,8 @@ pub(crate) fn minutes_text(minutes: i64) -> String {
 fn reason_start(choice: ChangeChoice) -> &'static str {
     match choice {
         ChangeChoice::Done => "끝낸 것: ",
-        ChangeChoice::AlreadyDone => "이미 한 때와 곳: ",
-        ChangeChoice::Changed => "바뀐 것: ",
         ChangeChoice::Extend => "더 필요한 까닭: ",
         ChangeChoice::NotFinished => "한 데까지: ",
-        ChangeChoice::Repick => "다른 일을 받으려는 까닭: ",
-        ChangeChoice::End => "AI 검사를 멈추려는 까닭: ",
     }
 }
 

@@ -980,10 +980,12 @@ pub enum ChangeKind {
     SwitchTodo { todo_id: String },
     /// Work on something that is not on the list.
     SwitchFree { task: String },
-    /// Drop the current task and let the AI pick another one; the user gives the reason
-    /// but does not choose what comes next (choosing it themselves makes them lazy).
+    /// Something else than what is offered ("다른 일 받기"): the user gives the reason, and the
+    /// AI that picks weighs it and offers anew. Before rc.166 it dropped the running task,
+    /// after a review.
     Repick,
-    /// Stop the focus session altogether.
+    /// Stop the focus session altogether. No longer sent (rc.166: "다 못 했다" does the same);
+    /// kept so older records can be read.
     End,
     /// The time is up and the to-do is not finished: it stays on the list, and the next task
     /// comes when the user asks for one. Needs no AI review.
@@ -997,13 +999,12 @@ pub enum ChangeKind {
         appointment_id: String,
         minutes: u32,
     },
-    /// The current to-do had already been done before this assignment, at another time or
-    /// place ("이미 처리했어요"): it is done, but this assignment's time is not counted as
-    /// spent on it.
+    /// An offered to-do had already been done, at another time or place ("이미 처리했어요").
+    /// Before rc.166 it was said of the running task.
     AlreadyDone,
-    /// The current to-do itself changed ("일이 변경되었어요": its deadline, scope or content,
-    /// or it is no longer needed), as the reason says. Approved, the AI's list changes edit
-    /// or remove it and the next task is picked from the updated list.
+    /// An offered to-do itself changed ("일이 변경되었어요": its deadline, scope or content, or
+    /// it is no longer needed), as the reason says. Approved, the AI's list changes edit or
+    /// remove it, and a new offer is made from the updated list.
     Changed,
     /// Change what happens when the current task's time is up. Asking for `NotifyOnly`
     /// (keep working past the planned end) needs the AI's approval; asking for `Reassign`

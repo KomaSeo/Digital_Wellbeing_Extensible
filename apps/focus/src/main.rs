@@ -158,17 +158,10 @@ impl Default for AccessForm {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ChangeChoice {
     Done,
-    /// Something else, picked by the AI; the user only gives the reason.
-    Repick,
-    End,
-    /// The time is up and the to-do is not finished (it stays on the list).
+    /// The to-do is not finished (it stays on the list).
     NotFinished,
     /// More time for the current task ("연장하기"), reviewed by the AI.
     Extend,
-    /// The to-do had already been done before ("이미 처리했어요").
-    AlreadyDone,
-    /// The to-do itself changed ("일이 변경되었어요"): outside strict mode the edit form opens.
-    Changed,
 }
 
 /// Responsibility: Name the Focus window's tabs: what to do (the planner's assignment, the

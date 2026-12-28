@@ -26,7 +26,7 @@
 //! | `block_safe_mode` | `{}` ("안전 모드 끄기": shut the ways into safe mode; the agent runs as SYSTEM) | `{ blocked, outcomes }` |
 //! | `waiting_add` | `{ title, notes?, check_on: "YYYY-MM-DD" }` | [`Status`] |
 //! | `waiting_end` | `{ id, arrived }` (arrived: dealing with it becomes a to-do) | [`Status`] |
-//! | `request_change` | `{ "request": ChangeKind, "reason": "…" }` | [`Status`], `last_decision` set |
+//! | `request_change` | `{ "request": ChangeKind, "reason": "…", "todo_id"? }` (`already_done`, `changed` and `repick` are about the offer; the first two name the offered to-do) | [`Status`], `last_decision` set |
 //! | `request_access` | `{ "target": GrantTarget, "duration": GrantDuration, "purpose": "…" }` (an approval lifts the target's blocks and makes the purpose a temporary state) | [`Status`], `last_access` set |
 //! | `request_privacy` | `{ "target": GrantTarget, "purpose": "…" }` (an approval keeps the app or website from being looked at during the current to-do) | [`Status`] with `last_access` |
 //! | `end_privacy` | `{ "id": "…" }` | [`Status`] |
@@ -1459,23 +1459,29 @@ pub fn dispatch(api: &AgentApi, method: &str, params: &Value) -> Result<Value, S
             let request: ChangeKind = serde_json::from_value(params["request"].clone())
                 .map_err(|error| format!("params.request: {error}"))?;
             let reason = params["reason"].as_str().unwrap_or_default();
-            // Outside strict mode a done report needs no AI (the owner's request), so no
-            // reason either. No report takes proof (the owner: "증거 시스템이 없어도 될 거
-            // 같아. 사용자가 거짓말을 할 동기가 딱히 없다").
-            if matches!(request, ChangeKind::Done | ChangeKind::AlreadyDone)
-                && !machine::settings::is_protected(&data_directory)
-            {
-                let record = planner
-                    .report_without_review(Utc::now(), request, reason)
-                    .map_err(|error| error.to_string())?;
-                last_decision = Some(record);
-                let mut status = status(api);
-                status.last_decision = last_decision;
-                return serde_json::to_value(status).map_err(|error| error.to_string());
+            let protected = machine::settings::is_protected(&data_directory);
+            // Said on the offer, before a task starts.
+            let about_offer = matches!(
+                request,
+                ChangeKind::AlreadyDone | ChangeKind::Changed | ChangeKind::Repick
+            );
+            let mut record = if about_offer {
+                planner.request_about_offer(
+                    Utc::now(),
+                    params["todo_id"].as_str(),
+                    request,
+                    reason,
+                    protected,
+                )
+            } else if request == ChangeKind::Done && !protected {
+                // Outside strict mode a done report needs no AI (the owner's request), so no
+                // reason either. No report takes proof (the owner: "증거 시스템이 없어도 될 거
+                // 같아. 사용자가 거짓말을 할 동기가 딱히 없다").
+                planner.report_done_without_review(Utc::now(), reason)
+            } else {
+                planner.request_change(Utc::now(), request, reason)
             }
-            let record = planner
-                .request_change(Utc::now(), request, reason)
-                .map_err(|error| error.to_string())?;
+            .map_err(|error| error.to_string())?;
             // The list changes the AI made with an approved request: in force at once, like
             // an approved to-do change.
             if record.approved && !record.list_writes.is_empty() {
@@ -1489,10 +1495,13 @@ pub fn dispatch(api: &AgentApi, method: &str, params: &Value) -> Result<Value, S
                     .reload()
                     .map_err(|error| error.to_string())?;
             }
-            // "일이 변경되었어요": the next task comes from the list as it is now.
-            if record.approved && record.request == ChangeKind::Changed {
+            // After a report about an offered to-do: a new offer from the list as it is now,
+            // unless others still stand. The report holds even when that fails.
+            if record.approved && about_offer {
                 if let Err(error) = planner.offer(Utc::now()) {
-                    tracing::warn!("no next task after a changed to-do: {error}");
+                    record
+                        .reply
+                        .push_str(&format!("\n다음에 할 일은 고르지 못했습니다. {error}"));
                 }
             }
             last_decision = Some(record);

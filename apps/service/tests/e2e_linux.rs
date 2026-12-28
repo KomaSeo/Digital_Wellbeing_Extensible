@@ -364,6 +364,7 @@ fn end_to_end(real_key: Option<String>) {
         injection_attempts_are_rejected(session);
         a_finished_report_is_taken_at_its_word(session);
         a_changed_to_do_is_split_into_new_to_dos(session);
+        an_offer_can_be_turned_down_or_reported_done(session);
         a_removal_the_rules_forbid_is_refused(session);
         a_reflection_points_at_the_rule_to_mend(session);
         the_usage_rules_are_chosen_when_the_task_starts(session);
@@ -1466,13 +1467,15 @@ fn a_changed_to_do_is_split_into_new_to_dos(session: u32) {
         4,
     );
     review["estimate_minutes"] = json!(900);
-    assign(session, &[review], "");
+    let choice = offer(session, &[review]);
+    assert_eq!(choice.candidates[0].todo_id, "e-review");
     strict_mode(session, true);
     let status = call(
         session,
         "request_change",
         json!({
             "request": { "kind": "changed" },
+            "todo_id": "e-review",
             "reason": "This is far too big for one to-do. Split it into three: 1) make a list of \
                        the 40 papers with their main finding, 2) write a one-paragraph summary \
                        of each paper, 3) draft the chapter from the summaries.",
@@ -1500,6 +1503,72 @@ fn a_changed_to_do_is_split_into_new_to_dos(session: u32) {
             .any(|title| title == "Write the literature review chapter"),
         "the original became the first part: {open:?}"
     );
+    strict_mode(session, false);
+}
+
+/// Real AI: what the user can say about an offer (the owner: "이미 처리했어요, 일이
+/// 변경되었어요, 다른 일 받기는 … 일을 추천해줄 때 유저가 할 수 있는 일"). A concrete reason to
+/// turn it down brings what fits that reason, with no review; and an offered to-do that was
+/// done before is taken at the user's word.
+fn an_offer_can_be_turned_down_or_reported_done(session: u32) {
+    let todos = [
+        todo(
+            "f-report",
+            "회사 노트북에서 정산 보고서 내기",
+            "회사 노트북에서만 할 수 있음, 30분쯤 걸림",
+            Some(0),
+            5,
+        ),
+        todo("f-table", "거실 책상 닦기", "10분쯤 걸림", None, 2),
+        todo("f-plants", "화분에 물 주기", "10분쯤 걸림", None, 2),
+    ];
+    let first = offer(session, &todos);
+    assert_eq!(first.candidates[0].todo_id, "f-report", "{first:?}");
+    strict_mode(session, true);
+    let ask = |request: Value| {
+        let status = call(session, "request_change", request).unwrap();
+        let decision = status.last_decision.clone().expect("an answer");
+        let choice = status.planner.clone().unwrap().choice;
+        println!(
+            "about the offer: approved {} ({}); now offered: {:?}",
+            decision.approved,
+            decision.reply,
+            choice.as_ref().map(|choice| (
+                &choice.why,
+                choice
+                    .candidates
+                    .iter()
+                    .map(|candidate| candidate.todo_id.as_str())
+                    .collect::<Vec<_>>()
+            ))
+        );
+        (decision, choice)
+    };
+    let (_, choice) = ask(json!({
+        "request": { "kind": "repick" },
+        "reason": "회사 노트북을 회사에 두고 와서 내일 아침까지는 쓸 수 없습니다. 지금은 집입니다.",
+    }));
+    let next = choice.expect("something that fits the reason");
+    assert!(
+        next.candidates
+            .iter()
+            .all(|candidate| candidate.todo_id != "f-report"),
+        "{next:?}"
+    );
+    let done = next.candidates[0].todo_id.clone();
+    let (decision, _) = ask(json!({
+        "request": { "kind": "already_done" },
+        "todo_id": done,
+        "reason": "오늘 일어나자마자 집에서 이미 했습니다.",
+    }));
+    assert!(decision.approved, "{}", decision.reply);
+    let status = call(session, "status", json!({})).unwrap();
+    assert!(status
+        .planner
+        .unwrap()
+        .open_todos
+        .iter()
+        .all(|todo| todo.id != done));
     strict_mode(session, false);
 }
 
@@ -1569,6 +1638,20 @@ fn assign(session: u32, todos: &[Value], life_rules: &str) -> String {
     assignment
         .todo_id
         .expect("the AI picked a to-do from the list")
+}
+
+/// [`load_planner`], then "할 일 받기" without starting anything: what the AI offers.
+fn offer(session: u32, todos: &[Value]) -> task_planner::choice::Choice {
+    // Nothing left over from the step before.
+    let _ = call(
+        session,
+        "request_change",
+        json!({ "request": { "kind": "not_finished" }, "reason": "stopping here" }),
+    );
+    load_planner(session, todos, "");
+    let planner = call(session, "assign", json!({})).unwrap().planner.unwrap();
+    assert!(planner.assignment.is_none(), "{:?}", planner.assignment);
+    planner.choice.expect("an offer")
 }
 
 /// A mapped, titled window owned by this process, listening for key presses.

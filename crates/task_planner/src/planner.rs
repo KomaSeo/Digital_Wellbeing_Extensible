@@ -106,12 +106,10 @@ pub enum PlannerError {
         "할 일 시간이 다 됐습니다. 먼저 변경 요청으로 보고하세요(끝냈다, 다 못 했다, 연장하기 등)"
     )]
     ReportFirst,
-    #[error("지금 할 일은 목록의 할 일이 아닙니다(약속이나 목록 밖의 일)")]
-    NotFromTheList,
-    #[error(
-        "시간이 다 됐을 때의 동작은 더 이상 고르지 않습니다. 시간이 다 되면 완료 보고를 합니다"
-    )]
+    #[error("더 이상 쓰지 않는 요청입니다. 하던 일을 그만두려면 \"다 못 했다\"를 보내세요.")]
     NoLongerUsed,
+    #[error("\"이미 처리했어요\", \"일이 변경되었어요\", \"다른 일 받기\"는 할 일을 시작하기 전에 추천 화면에서 보냅니다. 시작한 지 5분이 안 됐으면 \"다시 고르기\"로 추천 화면에 돌아갈 수 있고, 그 뒤에는 할 일 탭에서 그 할 일을 고치거나 \"다 못 했다\"를 보내세요.")]
+    OnlyOnTheOffer,
     #[error("지금 할 일이 없습니다")]
     NothingAssigned,
     #[error("비상 사용이 꺼져 있습니다(설정 → 엄격 모드 → 비상 사용)")]
@@ -129,7 +127,7 @@ pub enum PlannerError {
     Reflection(String),
     #[error("고를 할 일이 없습니다. \"할 일 받기\"를 다시 누르세요.")]
     NothingOffered,
-    #[error("다시 고를 수 있는 시간이 지났습니다. 다른 일이 필요하면 \"다른 일 받기\"로 이유를 보내세요.")]
+    #[error("다시 고를 수 있는 시간이 지났습니다. 이 일을 그만두려면 \"다 못 했다\"를 보내세요.")]
     TooLateToChooseAgain,
     #[error("지금은 엄격 시간대 밖이라서 창 검사와 차단이 이미 쉬고 있습니다")]
     CheatOffStrictHours,
@@ -208,6 +206,14 @@ impl TaskPlanner {
     #[cfg(test)]
     pub(crate) fn state_store_for_tests(&self) -> &JsonStore<PlannerState> {
         &self.state
+    }
+
+    #[cfg(test)]
+    pub(crate) fn standing_choice_for_tests(
+        &self,
+        now: DateTime<Utc>,
+    ) -> Option<crate::choice::Choice> {
+        self.standing_choice(&self.state.get(), now)
     }
 
     /// The admin's to-dos plus approved proposals the admin has not removed,
@@ -2052,18 +2058,30 @@ impl TaskPlanner {
             );
         }
         let open = self.open_todos();
-        let target_title = target_title(&request, &open);
+        let review = self.ask_for_review(now, &request, reason, &open, None)?;
+        self.record_and_apply(now, request, reason, review, &open)
+    }
 
+    /// Ask the AI about a change request: one about the running task, or a report about a
+    /// to-do that is `offered` and not started.
+    pub(super) fn ask_for_review(
+        &self,
+        now: DateTime<Utc>,
+        request: &ChangeKind,
+        reason: &str,
+        open: &[TodoItem],
+        offered: Option<&crate::choice::Candidate>,
+    ) -> Result<Review, PlannerError> {
+        let target_title = target_title(request, open);
         let state = self.state.get();
         let recent: Vec<ChangeRecord> = state.requests.iter().rev().cloned().collect();
         let history = self.focus.recent_activity();
         let now_local = local_now_text(now);
         let advisor = (self.advisor)(&self.focus.ai_settings())?;
         let config = self.config.get();
-        let current_todo = state
-            .assignment
-            .as_ref()
-            .and_then(|assignment| assignment.todo_id.clone());
+        let todo_id = offered
+            .map(|candidate| candidate.todo_id.clone())
+            .or_else(|| state.assignment.as_ref()?.todo_id.clone());
         let review = advisor.review(&ReviewRequest {
             now,
             // "연장하기" and the reports about the to-do itself have their own instructions.
@@ -2077,16 +2095,15 @@ impl TaskPlanner {
             now_local: &now_local,
             life_rules: &config.life_rules,
             current: state.assignment.as_ref(),
-            request: &request,
+            offered,
+            request,
             target_title: target_title.as_deref(),
             reason,
-            open: &open,
+            open,
             recent_requests: &recent,
             history: &history,
-            notes: state
-                .assignment
+            notes: todo_id
                 .as_ref()
-                .and_then(|assignment| assignment.todo_id.as_ref())
                 .and_then(|todo_id| state.task_notes.get(todo_id)),
             planned_minutes: state.assignment.as_ref().and_then(|assignment| {
                 assignment
@@ -2097,15 +2114,15 @@ impl TaskPlanner {
                 .assignment
                 .as_ref()
                 .map_or(0, |assignment| (now - assignment.at).num_minutes().max(0)),
-            spent_on_todo_minutes: current_todo
+            spent_on_todo_minutes: todo_id
                 .as_deref()
                 .map_or(0, |todo_id| self.minutes_spent_on(todo_id, now)),
-            estimate_minutes: current_todo
+            estimate_minutes: todo_id
                 .as_deref()
                 .and_then(|todo_id| open.iter().find(|todo| todo.id == todo_id))
                 .and_then(|todo| todo.estimate_minutes),
         })?;
-        self.record_and_apply(now, request, reason, review, &open)
+        Ok(review)
     }
 
     /// "끝냈다" without the AI's review, approved at once and logged like a reviewed report:
@@ -2116,39 +2133,17 @@ impl TaskPlanner {
         now: DateTime<Utc>,
         reason: &str,
     ) -> Result<ChangeRecord, PlannerError> {
-        self.report_without_review(now, ChangeKind::Done, reason)
-    }
-
-    /// [`Self::report_done_without_review`] for "끝냈다" ([`ChangeKind::Done`]) or "이미
-    /// 처리했어요" ([`ChangeKind::AlreadyDone`]).
-    pub fn report_without_review(
-        &self,
-        now: DateTime<Utc>,
-        report: ChangeKind,
-        reason: &str,
-    ) -> Result<ChangeRecord, PlannerError> {
         let _busy = self.busy.try_lock().ok_or(PlannerError::Busy)?;
         if self.state.get().assignment.is_none() {
             return Err(PlannerError::NothingAssigned);
         }
-        let report = if report == ChangeKind::AlreadyDone {
-            ChangeKind::AlreadyDone
-        } else {
-            ChangeKind::Done
-        };
-        let already = report == ChangeKind::AlreadyDone;
         self.record_and_apply(
             now,
-            report,
+            ChangeKind::Done,
             reason.trim(),
             Review {
                 approved: true,
-                reply: if already {
-                    "엄격 모드가 아니어서 AI 심사 없이 이미 처리한 것으로 기록했습니다."
-                } else {
-                    "엄격 모드가 아니어서 AI 심사 없이 끝낸 것으로 기록했습니다."
-                }
-                .into(),
+                reply: "엄격 모드가 아니어서 AI 심사 없이 끝낸 것으로 기록했습니다.".into(),
                 ..Default::default()
             },
             &self.open_todos(),
@@ -2192,24 +2187,15 @@ impl TaskPlanner {
         // 것과 시간 끝나기 전에 보고하는 방식에 차이가 있을 필요가 없다"); once it is up, one
         // of them comes before a new task (`assign`, `ReportFirst`).
         match request {
-            ChangeKind::SetWhenTimeIsUp { .. } => return Err(PlannerError::NoLongerUsed),
-            ChangeKind::Done
-            | ChangeKind::AlreadyDone
-            | ChangeKind::Changed
-            | ChangeKind::NotFinished
-            | ChangeKind::Repick
-            | ChangeKind::End
-                if assignment.is_none() =>
-            {
-                return Err(PlannerError::NothingAssigned)
+            ChangeKind::SetWhenTimeIsUp { .. } | ChangeKind::End => {
+                return Err(PlannerError::NoLongerUsed)
             }
-            // Only a to-do from the list can have changed (not an appointment or a free task).
-            ChangeKind::Changed
-                if assignment
-                    .as_ref()
-                    .is_some_and(|assignment| assignment.todo_id.is_none()) =>
-            {
-                return Err(PlannerError::NotFromTheList)
+            // Said on the offer, before a task starts (`request_about_offer`).
+            ChangeKind::AlreadyDone | ChangeKind::Changed | ChangeKind::Repick => {
+                return Err(PlannerError::OnlyOnTheOffer)
+            }
+            ChangeKind::Done | ChangeKind::NotFinished if assignment.is_none() => {
+                return Err(PlannerError::NothingAssigned)
             }
             ChangeKind::Extend { .. } if assignment.is_none() => {
                 return Err(PlannerError::NothingAssigned)
@@ -2243,10 +2229,45 @@ impl TaskPlanner {
         review: Review,
         open: &[TodoItem],
     ) -> Result<ChangeRecord, PlannerError> {
+        let current = self.state.get().assignment;
+        let about = current
+            .as_ref()
+            .and_then(|assignment| assignment.todo_id.as_deref())
+            .and_then(|todo_id| open.iter().find(|todo| todo.id == todo_id));
+        let from_task = current.as_ref().map(|assignment| assignment.task.as_str());
+        let record = self.record_decision(
+            now,
+            request.clone(),
+            from_task,
+            reason,
+            &review,
+            open,
+            about,
+        )?;
+        if review.approved {
+            self.apply_change(now, &request, &review, open)?;
+        }
+        Ok(record)
+    }
+
+    /// Log the decision on a request made during `from_task` (or about it, when it was only
+    /// offered), with the writes its list changes come to. `about`: the to-do it is about; new
+    /// to-dos go right after it.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn record_decision(
+        &self,
+        now: DateTime<Utc>,
+        request: ChangeKind,
+        from_task: Option<&str>,
+        reason: &str,
+        review: &Review,
+        open: &[TodoItem],
+        about: Option<&TodoItem>,
+    ) -> Result<ChangeRecord, PlannerError> {
         let state = self.state.get();
         // The list changes the AI made with an approved request (applied by the agent).
         let (list_writes, list_summary, notes_updates) = if review.approved {
-            self.list_change_writes(now, &review.list_changes, open, &state)
+            self.list_change_writes(now, &review.list_changes, open, &state, about)
         } else {
             (Vec::new(), Vec::new(), Vec::new())
         };
@@ -2265,11 +2286,7 @@ impl TaskPlanner {
             at: now,
             target_title: target_title(&request, open),
             request: request.clone(),
-            from_task: state
-                .assignment
-                .as_ref()
-                .map(|assignment| assignment.task.clone())
-                .unwrap_or_default(),
+            from_task: from_task.unwrap_or_default().to_string(),
             reason: reason.to_string(),
             approved: review.approved,
             reply: review.reply.clone(),
@@ -2290,10 +2307,28 @@ impl TaskPlanner {
             },
             review.reply
         );
-        if review.approved {
-            self.apply_change(now, &request, reason, &review, open)?;
-        }
         Ok(record)
+    }
+
+    /// Put `todo` on the record of finished to-dos.
+    pub(super) fn record_done(
+        &self,
+        now: DateTime<Utc>,
+        todo: &TodoItem,
+    ) -> Result<(), PlannerError> {
+        let record = DoneRecord {
+            todo_id: todo.id.clone(),
+            title: todo.title.clone(),
+            at: now,
+            estimate_minutes: todo.estimate_minutes,
+            first_estimate_minutes: todo.first_estimate_minutes,
+            spent_minutes: Some(spent_this_round(&self.state.get(), todo, now)),
+            parent: todo.parent.clone(),
+            routine: todo.repeat,
+        };
+        self.state
+            .update(|planner_state| planner_state.done.push(record))?;
+        Ok(())
     }
 
     /// Turn the AI's list changes into checked writes to `planner.json` (plus notes and steps
@@ -2306,6 +2341,7 @@ impl TaskPlanner {
         changes: &[crate::advisor::ListChange],
         open: &[TodoItem],
         state: &PlannerState,
+        about: Option<&TodoItem>,
     ) -> (Vec<TodoListWrite>, Vec<String>, Vec<(String, TaskNotes)>) {
         const MAX_LIST_CHANGES: usize = 5;
         let in_settings: Vec<String> = self
@@ -2316,11 +2352,6 @@ impl TaskPlanner {
             .map(|todo| todo.id.clone())
             .collect();
         let (mut writes, mut summary, mut notes_updates) = (Vec::new(), Vec::new(), Vec::new());
-        let current = state
-            .assignment
-            .as_ref()
-            .and_then(|assignment| assignment.todo_id.as_deref())
-            .and_then(|todo_id| open.iter().find(|todo| todo.id == todo_id));
         for (index, change) in changes.iter().take(MAX_LIST_CHANGES).enumerate() {
             // Groups are not on the AI's list: it cannot change them.
             let target = open
@@ -2352,8 +2383,8 @@ impl TaskPlanner {
                             .then(|| change.estimate_minutes.min(6000)),
                         proposed: true,
                         // Right after the to-do the report is about, in the order given.
-                        parent: current.and_then(|todo| todo.parent.clone()),
-                        rank: current.map_or(0.0, |todo| todo.rank) + 0.5 + index as f64 / 100.0,
+                        parent: about.and_then(|todo| todo.parent.clone()),
+                        rank: about.map_or(0.0, |todo| todo.rank) + 0.5 + index as f64 / 100.0,
                         ..TodoItem::new(title.clone())
                     };
                     summary.push(format!("추가: {title}"));
@@ -2438,7 +2469,6 @@ impl TaskPlanner {
         &self,
         now: DateTime<Utc>,
         request: &ChangeKind,
-        reason: &str,
         review: &Review,
         open: &[TodoItem],
     ) -> Result<(), PlannerError> {
@@ -2489,44 +2519,26 @@ impl TaskPlanner {
             })?;
         }
         match request {
-            ChangeKind::Done | ChangeKind::AlreadyDone => {
-                let already = *request == ChangeKind::AlreadyDone;
-                if already {
-                    // Done at another time: this assignment's time is not counted on it.
-                    self.state.update(|planner_state| {
-                        if let Some(assignment) = planner_state.assignment.as_mut() {
-                            assignment.at = now;
-                            assignment.paused_since = None;
-                            assignment.idle.clear();
-                        }
-                    })?;
-                }
+            ChangeKind::Done => {
                 let current = self.state.get().assignment;
                 if let Some(todo) = current
                     .as_ref()
                     .and_then(|assignment| assignment.todo_id.as_deref())
                     .and_then(|id| open.iter().find(|todo| todo.id == id))
                 {
-                    let record = DoneRecord {
-                        todo_id: todo.id.clone(),
-                        title: todo.title.clone(),
-                        at: now,
-                        estimate_minutes: todo.estimate_minutes,
-                        first_estimate_minutes: todo.first_estimate_minutes,
-                        spent_minutes: Some(spent_this_round(&self.state.get(), todo, now)),
-                        parent: todo.parent.clone(),
-                        routine: todo.repeat,
-                    };
-                    self.state
-                        .update(|planner_state| planner_state.done.push(record))?;
+                    self.record_done(now, todo)?;
                 }
                 // The next task comes when the user asks for it ("할 일 받기").
                 self.end(now)?;
             }
             ChangeKind::NotFinished => self.end(now)?,
-            // The AI's list changes edit or remove the to-do (the agent writes them); the agent
-            // then picks the next task from the updated list.
-            ChangeKind::Changed => self.end(now)?,
+            // About an offer (`request_about_offer`), or no longer used: `check_change`
+            // refuses them for a running task.
+            ChangeKind::AlreadyDone
+            | ChangeKind::Changed
+            | ChangeKind::Repick
+            | ChangeKind::End
+            | ChangeKind::SetWhenTimeIsUp { .. } => {}
             // Applied above.
             ChangeKind::ExtendAppointment { .. } => {}
             ChangeKind::Extend { minutes } => {
@@ -2596,22 +2608,6 @@ impl TaskPlanner {
                     idle: Vec::new(),
                     usage_rules: None,
                     choice: None,
-                })?;
-            }
-            ChangeKind::Repick => {
-                let choice = self.pick(now, Some(reason)).inspect_err(|error| {
-                    tracing::warn!("could not pick another task: {error}");
-                })?;
-                self.end(now)?;
-                self.state
-                    .update(|planner_state| planner_state.choice = Some(choice.clone()))?;
-            }
-            ChangeKind::End => self.end(now)?,
-            ChangeKind::SetWhenTimeIsUp { action } => {
-                self.state.update(|planner_state| {
-                    if let Some(assignment) = planner_state.assignment.as_mut() {
-                        assignment.when_time_is_up = *action;
-                    }
                 })?;
             }
         }

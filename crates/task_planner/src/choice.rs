@@ -42,6 +42,19 @@ pub struct Choice {
     /// The user picked the running one (not "AI가 하나 골라 주기").
     #[serde(default)]
     pub by_user: bool,
+    /// Some of the candidates offered at first are gone (already done, removed): `why` was
+    /// written about all of them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub narrowed: bool,
+}
+
+/// Responsibility: Hold an offer the user turned down ("다른 일 받기"), for the next pick.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnedDown {
+    pub at: DateTime<Utc>,
+    /// The titles of the to-dos that were offered.
+    pub offered: String,
+    pub reason: String,
 }
 
 impl Choice {
@@ -49,10 +62,10 @@ impl Choice {
         now - self.at < Duration::minutes(OFFER_MINUTES)
     }
 
-    /// Until when the user may pick another of these; `None` when there is no other.
+    /// Until when the user may go back to this offer; `None` before one was picked. With one
+    /// candidate too: what can be said about it ("이미 처리했어요") is said on the offer.
     pub fn again_until(&self) -> Option<DateTime<Utc>> {
-        (self.candidates.len() > 1)
-            .then_some(self.first_picked?)
+        self.first_picked
             .map(|picked| picked + Duration::minutes(CHOOSE_AGAIN_MINUTES))
     }
 }

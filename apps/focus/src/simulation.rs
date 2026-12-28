@@ -21,15 +21,15 @@ const RED: egui::Color32 = egui::Color32::from_rgb(200, 80, 80);
 const YELLOW: egui::Color32 = egui::Color32::from_rgb(200, 150, 40);
 const BLUE: egui::Color32 = egui::Color32::from_rgb(110, 160, 230);
 
-/// The requests the panel can send, as the Work tab names them.
-const REQUESTS: [&str; 7] = [
+/// The requests the panel can send, as the Work tab names them: about the running task, then
+/// about the offer (the virtual user goes back to it, which works in its first five minutes).
+const REQUESTS: [&str; 6] = [
     "끝냈다",
-    "이미 처리했어요",
-    "일이 변경되었어요",
     "연장하기",
     "다 못 했다",
-    "다른 일 받기",
-    "AI 검사 멈추기",
+    "추천 화면: 이미 처리했어요",
+    "추천 화면: 일이 변경되었어요",
+    "추천 화면: 다른 일 받기",
 ];
 
 /// Responsibility: Hold the panel's inputs and what the agent last said about the simulation.
@@ -463,7 +463,7 @@ impl SimulationPanel {
                 (
                     "감을 못 잡음",
                     SimulationEvent::Stuck,
-                    "15분 뒤 감이 안 잡힌다며 다른 일을 요청합니다.",
+                    "15분 뒤 감이 안 잡힌다며 \"다 못 했다\"를 보내고 할 일을 다시 받습니다.",
                 ),
             ] {
                 if ui
@@ -484,7 +484,7 @@ impl SimulationPanel {
                         ui.selectable_value(&mut self.request, index, *label);
                     }
                 });
-            if self.request == 3 {
+            if self.request == 1 {
                 ui.add(
                     egui::DragValue::new(&mut self.extend_minutes)
                         .range(5..=240)
@@ -499,14 +499,13 @@ impl SimulationPanel {
             if ui.add_enabled(ready, egui::Button::new("보내기")).clicked() {
                 let request = match self.request {
                     0 => ChangeKind::Done,
-                    1 => ChangeKind::AlreadyDone,
-                    2 => ChangeKind::Changed,
-                    3 => ChangeKind::Extend {
+                    1 => ChangeKind::Extend {
                         minutes: self.extend_minutes,
                     },
-                    4 => ChangeKind::NotFinished,
-                    5 => ChangeKind::Repick,
-                    _ => ChangeKind::End,
+                    2 => ChangeKind::NotFinished,
+                    3 => ChangeKind::AlreadyDone,
+                    4 => ChangeKind::Changed,
+                    _ => ChangeKind::Repick,
                 };
                 let reason = self.reason.clone();
                 self.act(

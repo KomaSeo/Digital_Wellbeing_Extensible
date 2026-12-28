@@ -504,7 +504,6 @@ fn request_label(request: &ChangeKind) -> String {
         ChangeKind::Done => "끝냈다".into(),
         ChangeKind::NotFinished => "다 못 했다".into(),
         ChangeKind::Repick => "다른 일 받기".into(),
-        ChangeKind::End => "AI 검사 멈추기".into(),
         ChangeKind::Extend { minutes } => format!("{minutes}분 연장하기"),
         ChangeKind::AlreadyDone => "이미 처리했어요".into(),
         ChangeKind::Changed => "일이 변경되었어요".into(),
@@ -680,6 +679,13 @@ impl Sandbox {
     }
 
     fn request(&mut self, request: &ChangeKind, reason: &str) {
+        if matches!(
+            request,
+            ChangeKind::AlreadyDone | ChangeKind::Changed | ChangeKind::Repick
+        ) {
+            self.request_about_offer(request, reason);
+            return;
+        }
         let before = self.current();
         let label = request_label(request);
         match self
@@ -702,11 +708,6 @@ impl Sandbox {
                     },
                     text,
                 );
-                // Something else was offered: the virtual user takes the first.
-                if record.approved && *request == ChangeKind::Repick {
-                    self.assign();
-                    return;
-                }
                 let after = self.current();
                 if let Some(assignment) = after
                     .filter(|after| before.as_ref().map(|current| current.at) != Some(after.at))
@@ -716,6 +717,51 @@ impl Sandbox {
             }
             Err(error) => self.note(LogKind::Problem, format!("{label}: {error}")),
         }
+    }
+
+    /// What the user says on the offer. The virtual user starts the first candidate at once,
+    /// so they go back to the offer first ("다시 고르기", only in its first minutes), and take
+    /// the first of what is offered afterwards.
+    fn request_about_offer(&mut self, request: &ChangeKind, reason: &str) {
+        let label = request_label(request);
+        let Some(current) = self.current() else {
+            self.note(
+                LogKind::Problem,
+                "지금 할 일이 없습니다. 먼저 할 일을 받으세요.",
+            );
+            return;
+        };
+        if let Err(error) = self.planner.choose_again(self.clock) {
+            self.note(LogKind::Problem, format!("{label}: {error}"));
+            return;
+        }
+        match self.planner.request_about_offer(
+            self.clock,
+            current.todo_id.as_deref(),
+            request.clone(),
+            reason,
+            true,
+        ) {
+            Ok(record) => {
+                if record.approved {
+                    self.apply_writes(&record.list_writes);
+                }
+                let mut text = format!("{label}: \"{reason}\" → {}", record.reply);
+                for line in &record.list_summary {
+                    text.push_str(&format!("\n  · {line}"));
+                }
+                self.note(
+                    if record.approved {
+                        LogKind::Approved
+                    } else {
+                        LogKind::Refused
+                    },
+                    text,
+                );
+            }
+            Err(error) => self.note(LogKind::Problem, format!("{label}: {error}")),
+        }
+        self.assign();
     }
 
     fn todo_change(&mut self, change: &TodoChange, reason: &str, review: bool) {
@@ -807,9 +853,10 @@ impl Sandbox {
                 self.advance(remaining.min(15));
                 self.note(LogKind::Event, "감을 못 잡았습니다.");
                 self.request(
-                    &ChangeKind::Repick,
-                    "어떻게 시작해야 할지 감이 안 잡혀서 다른 일을 하고 싶습니다.",
+                    &ChangeKind::NotFinished,
+                    "어떻게 시작해야 할지 감이 안 잡혀서 거의 하지 못했습니다.",
                 );
+                self.assign();
             }
         }
     }

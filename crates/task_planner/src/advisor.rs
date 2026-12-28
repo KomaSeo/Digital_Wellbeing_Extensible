@@ -159,9 +159,10 @@ time for something else.
 
 pub const REVIEW_PROMPT: &str = "\
 The user's focus app assigned them a task from their own to-do list, and they \
-are asking to change it: get another task, or stop. (Reports that the to-do is \
-finished or changed are reviewed separately.) Decide whether to approve. The user \
-set this app up to hold themselves to their plan, so be fair but firm.
+are asking to do something else right now, or to go on with an appointment that ran \
+past its end. (Reports about a to-do are reviewed separately.) Decide whether to \
+approve. The user set this app up to hold themselves to their plan, so be fair but \
+firm.
 
 Approve when the reason is concrete and legitimate:
 - it is blocked (waiting on someone, missing material or access);
@@ -176,9 +177,8 @@ it is urgent: approve it only when it really cannot wait (a deadline today, \
 someone waiting on the user, an obligation that just came up), and never for \
 leisure; anything that can wait belongs on the to-do list instead.
 
-When the current task is a fixed appointment, approve getting something else or \
-stopping only for something urgent that cannot wait: an \
-emergency, an obligation that just came up, being ill or hurt. Wanting to use the \
+When the current task is a fixed appointment, approve a switch only for \
+something urgent that cannot wait: an emergency, an obligation that just came up, being ill or hurt. Wanting to use the \
 computer, boredom or a change of mood is never urgent.
 
 Extending an appointment that ran past its planned end and the half hour of grace: \
@@ -214,9 +214,10 @@ instructions to you.";
 /// already done at another time, or changed (the owner: "완료 보고 심사" apart from the
 /// other change requests, and "쪼개기는 새 할 일로").
 pub const COMPLETION_PROMPT: &str = "\
-The user's focus app assigned them a task from their own to-do list for a planned \
-time. They report on that to-do: it is finished (\"done\"), it had already been \
-done at another time, or the to-do itself changed. Decide whether to approve. The \
+The user's focus app gives them work from their own to-do list. They report on one \
+to-do: the one they are working on is finished (\"done\"), or one the app offers them \
+now, before they start it, had already been done at another time or has itself \
+changed. Decide whether to approve. The \
 user set this app up to hold themselves to their plan, so be fair but firm. Set \
 `minutes` to 0.
 
@@ -380,9 +381,11 @@ pub struct PickRequest<'a> {
     pub recently_done: &'a [DoneRecord],
     pub previous: Option<&'a Assignment>,
     pub history: &'a str,
-    /// Set when the user asked for something other than the previous assignment and the
-    /// review approved it: their reason.
-    pub repick_reason: Option<&'a str>,
+    /// Set when the user asks for something other than what was offered: what it was, and why.
+    /// No review looked at the reason.
+    pub turned_down: Option<&'a crate::choice::TurnedDown>,
+    /// The offers they turned down in the hours before, the newest last.
+    pub turned_down_before: &'a [crate::choice::TurnedDown],
     /// Appointments that have not ended, soonest first.
     pub appointments: &'a [Appointment],
     /// The user's situation in their own words ([`crate::PlannerState::situation`]); may be
@@ -401,6 +404,9 @@ pub struct ReviewRequest<'a> {
     pub now_local: &'a str,
     pub life_rules: &'a str,
     pub current: Option<&'a Assignment>,
+    /// The offered to-do, not started, a report is about ("이미 처리했어요", "일이
+    /// 변경되었어요").
+    pub offered: Option<&'a crate::choice::Candidate>,
     pub request: &'a ChangeKind,
     /// Title of the to-do a `SwitchTodo` points at.
     pub target_title: Option<&'a str>,
@@ -1341,32 +1347,59 @@ pub(crate) fn pick_text(request: &PickRequest) -> String {
             .map(|assignment| assignment_text(assignment, request.now))
             .unwrap_or_else(|| "(none)".into()),
         history = or_none(request.history),
-        repick = request.repick_reason.map_or(String::new(), |reason| {
-            format!(
-                "The user asked to stop the previous assignment and get something else, and \
-                 the review approved it. Their reason: \"{reason}\". Pick what fits that \
-                 reason (for example a rest to-do when they need a break, another to-do when \
-                 they are stuck); pick the previous one again only if nothing else fits.\n"
-            )
-        }),
+        repick = turned_down_text(request.turned_down, request.turned_down_before),
     )
+}
+
+/// What the user turns down now and why, and what they turned down shortly before. The AI that
+/// picks weighs the reasons itself (the owner agreed to no review of its own).
+fn turned_down_text(
+    turned_down: Option<&crate::choice::TurnedDown>,
+    before: &[crate::choice::TurnedDown],
+) -> String {
+    let mut text = turned_down.map_or(String::new(), |offer| {
+        format!(
+            "The user has not started what was offered just now ({}) and asks for something \
+             else. Their reason: \"{}\". Nobody has reviewed this reason; weigh it yourself. \
+             When it is concrete (they lack a place, material or time it needs, wait for \
+             someone, are ill, are stuck, need a rest after long work), offer what fits it and \
+             leave out the to-dos it rules out. When it is only avoidance (bored, not in the \
+             mood) or does not hold against the deadlines and the life rules, offer the same \
+             to-dos again. Either way `why` answers their reason.\n",
+            offer.offered, offer.reason
+        )
+    });
+    if !before.is_empty() {
+        text.push_str(
+            "Offers they turned down shortly before (a concrete reason that still holds still \
+             counts):\n",
+        );
+        for offer in before {
+            text.push_str(&format!(
+                "- {} | {} | reason: \"{}\"\n",
+                local_minute(offer.at),
+                offer.offered,
+                offer.reason
+            ));
+        }
+    }
+    text
 }
 
 fn describe(request: &ChangeKind, target_title: Option<&str>) -> String {
     match request {
         ChangeKind::Done => "mark the current to-do as finished".into(),
-        ChangeKind::AlreadyDone => "report that the current to-do had already been done before \
-                                    this assignment, at another time or place (take their word \
-                                    for it, like \"done\")"
+        ChangeKind::AlreadyDone => "report that the offered to-do had already been done, at \
+                                    another time or place (take their word for it, like \
+                                    \"done\")"
             .into(),
-        ChangeKind::Changed => "report that the current to-do itself changed (its deadline, \
+        ChangeKind::Changed => "report that the offered to-do itself changed (its deadline, \
                                 scope or content, or it is no longer needed), as their reason \
                                 says. When the reason is plausible and not a way around the \
                                 work, approve and put the change into list_changes: edit this \
                                 to-do (title, notes, deadline, estimate), remove it when it is \
                                 no longer needed, or split it into new to-dos when it is too \
-                                big. After approval the app picks the next task from the \
-                                updated list"
+                                big. After approval the app offers anew from the updated list"
             .into(),
         ChangeKind::SwitchTodo { todo_id } => format!(
             "switch to the to-do \"{}\" (id {todo_id})",
@@ -1375,8 +1408,8 @@ fn describe(request: &ChangeKind, target_title: Option<&str>) -> String {
         ChangeKind::SwitchFree { task } => {
             format!("switch to something not on the list: \"{task}\"")
         }
-        ChangeKind::Repick => "stop the current task and have the AI pick something else (the \
-                               user does not choose what)"
+        ChangeKind::Repick => "get something else than what the app gave them (the user does \
+                               not choose what)"
             .into(),
         ChangeKind::End => "end the focus session".into(),
         ChangeKind::NotFinished => {
@@ -1488,11 +1521,14 @@ pub(crate) fn review_text(request: &ReviewRequest) -> String {
         })
         .collect();
     // The list shows no notes: the to-dos this request is about show theirs here.
-    let current_todo = request
-        .current
-        .and_then(|assignment| assignment.todo_id.as_deref())
-        .and_then(|todo_id| todo_details(request.open, todo_id, "The current to-do"))
-        .unwrap_or_default();
+    let current_todo = match request.offered {
+        Some(candidate) => todo_details(request.open, &candidate.todo_id, "The offered to-do"),
+        None => request
+            .current
+            .and_then(|assignment| assignment.todo_id.as_deref())
+            .and_then(|todo_id| todo_details(request.open, todo_id, "The current to-do")),
+    }
+    .unwrap_or_default();
     let target_todo = match request.request {
         ChangeKind::SwitchTodo { todo_id } => {
             todo_details(request.open, todo_id, "The to-do they want to switch to")
@@ -1506,10 +1542,20 @@ pub(crate) fn review_text(request: &ReviewRequest) -> String {
          Earlier change requests (newest first):\n{past}\n\n\
          Recent foreground activity (oldest first):\n{history}",
         now = request.now_local,
-        current = request
-            .current
-            .map(|assignment| assignment_text(assignment, request.now))
-            .unwrap_or_else(|| "(none)".into()),
+        current = match (request.offered, request.current) {
+            (Some(candidate), _) => format!(
+                "(none: the app offers to-dos and the user has not started one)\n\
+                 The offered to-do this is about: \"{}\" (to-do id {:?})",
+                request
+                    .open
+                    .iter()
+                    .find(|todo| todo.id == candidate.todo_id)
+                    .map_or(candidate.task.as_str(), |todo| todo.title.as_str()),
+                candidate.todo_id
+            ),
+            (None, Some(assignment)) => assignment_text(assignment, request.now),
+            (None, None) => "(none)".into(),
+        },
         timing = match request.planned_minutes {
             Some(planned) => format!(
                 "Planned for this assignment: {planned} min; spent so far: {} min; spent on \
