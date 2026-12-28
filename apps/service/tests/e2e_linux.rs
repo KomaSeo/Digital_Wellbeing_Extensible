@@ -365,7 +365,7 @@ fn end_to_end(real_key: Option<String>) {
         a_finished_report_is_taken_at_its_word(session);
         a_changed_to_do_is_split_into_new_to_dos(session);
         a_removal_the_rules_forbid_is_refused(session);
-        a_reflection_proposes_a_rule_from_the_corrections(session);
+        a_reflection_points_at_the_rule_to_mend(session);
         the_usage_rules_are_chosen_when_the_task_starts(session);
         privacy_is_for_what_the_task_needs_and_the_rules_allow(session);
         filling_the_blanks_suggests_what_was_left_empty(session);
@@ -943,10 +943,11 @@ fn a_removal_the_rules_forbid_is_refused(session: u32) {
     strict_mode(session, false);
 }
 
-/// Real AI: two corrections whose notes state the same general wish make the reflection
-/// propose a rule that rests on them (the owner: "AI가 그에 맞춰서 규칙을 작성해주는 feature").
-/// The corrections name their own times, so the answer holds at any hour.
-fn a_reflection_proposes_a_rule_from_the_corrections(session: u32) {
+/// Real AI: two corrections whose notes go against a life rule make the reflection point at
+/// that sentence, and what the user writes takes its place (the owner: "AI가 규칙 자체를
+/// 제안하기 보다는 \"고쳐야할 규칙\"을 제안하고 유저가 작성하도록 만들자"). The corrections
+/// name their own times, so the answer holds at any hour.
+fn a_reflection_points_at_the_rule_to_mend(session: u32) {
     load_planner(
         session,
         &[
@@ -959,7 +960,7 @@ fn a_reflection_proposes_a_rule_from_the_corrections(session: u32) {
             ),
             todo("f-mail", "Sort the inbox", "", None, 2),
         ],
-        "Sleep from 23:00 to 07:00.",
+        "Sleep from 23:00 to 07:00.\nStart every morning with light work such as sorting mail.",
     );
     let today = chrono::Local::now().date_naive();
     for (days_back, note) in [
@@ -999,8 +1000,8 @@ fn a_reflection_proposes_a_rule_from_the_corrections(session: u32) {
     let answer = planner.reflection_proposals.expect("proposals");
     for proposal in &answer.proposals {
         println!(
-            "reflection proposal: {:?} {} — {}",
-            proposal.kind, proposal.title, proposal.text
+            "rule to mend: {:?} {} — now \"{}\" — {}",
+            proposal.kind, proposal.title, proposal.current, proposal.why
         );
     }
     let ids: Vec<String> = planner
@@ -1008,13 +1009,35 @@ fn a_reflection_proposes_a_rule_from_the_corrections(session: u32) {
         .iter()
         .map(|item| item.id.clone())
         .collect();
+    let mail_rule = answer
+        .proposals
+        .iter()
+        .find(|proposal| proposal.current.contains("light work"))
+        .unwrap_or_else(|| panic!("{answer:?}"));
     assert!(
-        answer
-            .proposals
-            .iter()
-            .any(|proposal| proposal.evidence.iter().any(|id| ids.contains(id))),
+        mail_rule.evidence.iter().any(|id| ids.contains(id)),
         "{answer:?}"
     );
+    // The user writes the rule; the sentence pointed at goes, the other stays.
+    let status = call(
+        session,
+        "reflection_apply",
+        json!({ "written": [{ "id": mail_rule.id, "text": "Mornings are for the thesis." }] }),
+    )
+    .unwrap();
+    let settings = call_value(session, "settings_get", json!({})).unwrap();
+    let life_rules = settings["files"]["planner"]["life_rules"].as_str().unwrap();
+    assert!(
+        life_rules.starts_with("Sleep from 23:00 to 07:00.")
+            && life_rules.contains("Mornings are for the thesis.")
+            && !life_rules.contains(&mail_rule.current),
+        "{life_rules}"
+    );
+    let planner = status.planner.expect("the planner");
+    assert!(planner
+        .reflections
+        .iter()
+        .all(|item| !mail_rule.evidence.contains(&item.id)));
 }
 
 /// Real AI: when a task starts, the AI chooses the program usage rules whose condition fits

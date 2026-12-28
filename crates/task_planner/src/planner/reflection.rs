@@ -1,4 +1,4 @@
-//! Responsibility: Keep the reflection box and ask the AI for rule changes from it (see
+//! Responsibility: Keep the reflection box and ask the AI which rules it shows need mending (see
 //! [`crate::reflection`]): add and remove items, say when the reminder is due, keep the AI's
 //! proposals, and empty the box once a reflection is done.
 
@@ -76,7 +76,7 @@ impl TaskPlanner {
         Ok(())
     }
 
-    /// Ask the AI for rule changes from the box and the timetable from `from` to `to`
+    /// Ask the AI which rules need mending from the box and the timetable from `from` to `to`
     /// (local dates); the answer is kept until applied or asked again.
     pub fn propose_rules(
         &self,
@@ -103,18 +103,20 @@ impl TaskPlanner {
         let open = self.open_todos();
         let now_local = super::local_now_text(now);
         let advisor = (self.advisor)(&self.focus.ai_settings())?;
-        let answer = advisor.propose_rules(&RulesRequest {
+        let request = RulesRequest {
             now_local: &now_local,
             life_rules: &config.life_rules,
             appointment_rules: &config.appointment_rules,
             usage_rules: &config.usage_rules,
+            instructions: &config.instructions,
             open: &open,
             from,
             to,
             timetable: &timetable,
             items: &state.reflections,
-        })?;
-        let (proposals, not_ruled) = checked_proposals(answer, &open, &state.reflections);
+        };
+        let answer = advisor.propose_rules(&request)?;
+        let (proposals, not_ruled) = checked_proposals(answer, &request);
         let kept = ReflectionProposals {
             at: now,
             from,
@@ -126,16 +128,17 @@ impl TaskPlanner {
             planner_state.reflection_proposals = Some(kept.clone());
             planner_state.reflection_result.clear();
         })?;
-        info!("reflection: {} proposals", kept.proposals.len());
+        info!("reflection: {} rules to mend", kept.proposals.len());
         Ok(kept)
     }
 
-    /// The reflection is done: the items the proposals rested on leave the box (those the AI
-    /// made no rule of stay, to be seen again), the proposals go, and `result` says what was
-    /// done with them.
+    /// The reflection is done: the items behind the rules the user mended (`mended`, proposal
+    /// ids) leave the box, and the rest stay to be seen again; the proposals go, and `result`
+    /// says what was done with them.
     pub fn finish_reflection(
         &self,
         now: DateTime<Utc>,
+        mended: &[String],
         result: Vec<String>,
     ) -> Result<(), PlannerError> {
         self.state.update(|planner_state| {
@@ -143,6 +146,7 @@ impl TaskPlanner {
                 let used: Vec<String> = answer
                     .proposals
                     .iter()
+                    .filter(|proposal| mended.contains(&proposal.id))
                     .flat_map(|proposal| proposal.evidence.clone())
                     .collect();
                 planner_state

@@ -1,8 +1,8 @@
 //! Responsibility: Draw the reflection (돌아보기; the owner: "사용자가 주기적으로 reflection을
 //! 통해서 규칙을 고치게 하고 싶은데"): the exclamation mark next to each AI decision, which
 //! puts the decision and what should have happened in the reflection box; the 돌아보기 tab,
-//! where the user checks a past period's timetable, sees the box and asks the AI for rule
-//! changes, then applies the ones they pick; and the reminder in the Work tab.
+//! where the user checks a past period's timetable, sees the box, asks the AI which rules
+//! need mending and writes them anew; and the reminder in the Work tab.
 
 use crate::week_grid::{GridAction, GridBlock, GridColumn, WeekGrid, MINUTES_PER_DAY};
 use crate::{FocusApp, GREEN, RED};
@@ -12,7 +12,9 @@ use eframe::egui;
 use serde_json::json;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::Ordering;
-use task_planner::reflection::{ProposalKind, ReflectionItem, ReflectionKind, ReflectionProposals};
+use task_planner::reflection::{
+    ProposalKind, ReflectionItem, ReflectionKind, ReflectionProposals, RuleProposal, WrittenRule,
+};
 use task_planner::{PlannerStatus, TimetableEntry, TimetableKind};
 
 const ORANGE: egui::Color32 = egui::Color32::from_rgb(200, 106, 42);
@@ -43,10 +45,9 @@ pub(crate) struct ReflectionState {
     selected: Option<TimetableEntry>,
     /// What the user writes about the stretch selected.
     memo: String,
-    /// The proposals shown, which of them are picked and their wording.
+    /// The answer shown, and what the user writes for each rule in it (by proposal id).
     proposals_at: Option<DateTime<Utc>>,
-    chosen: HashSet<String>,
-    wording: BTreeMap<String, String>,
+    writing: BTreeMap<String, WrittenRule>,
 }
 
 impl Default for ReflectionState {
@@ -63,8 +64,7 @@ impl Default for ReflectionState {
             selected: None,
             memo: String::new(),
             proposals_at: None,
-            chosen: HashSet::new(),
-            wording: BTreeMap::new(),
+            writing: BTreeMap::new(),
         }
     }
 }
@@ -247,7 +247,7 @@ impl FocusApp {
             ui,
             crate::style::Tone::Information,
             format!(
-                "돌아보기 할 때입니다. 돌아보기 함에 {}개가 담겨 있습니다. 지난 시간표를 보며 고칠 곳에 메모를 적으면 AI가 규칙을 고칠 제안을 만듭니다.",
+                "돌아보기 할 때입니다. 돌아보기 함에 {}개가 담겨 있습니다. 지난 시간표를 보며 메모를 적으면 AI가 고쳐야 할 규칙을 찾아 줍니다.",
                 planner.reflections.len()
             ),
         );
@@ -274,8 +274,8 @@ impl FocusApp {
         crate::style::section(ui, "돌아보기");
         ui.label(
             "AI의 판단 옆에 있는 느낌표 아이콘을 누르거나 지난 시간표에서 다르게 했어야 할 시간의 칸을 눌러 메모를 적으면, 돌아보기 함에 \
-             담깁니다. 담긴 것을 보고 AI가 생활 규칙, 할 일 조건, 프로그램 사용 규칙, AI 지시문을 어떻게 고칠지 \
-             제안하고, 고른 제안만 적용됩니다. 엄격 모드에서는 규칙의 글을 바꾸는 제안이 설정 탭의 변경처럼 예약되어 \
+             담깁니다. 담긴 것을 보고 AI가 생활 규칙, 할 일 조건, 프로그램 사용 규칙, AI 지시문 가운데 고쳐야 할 것을 \
+             찾아 줍니다. 새 규칙의 글은 사용자가 직접 씁니다. 엄격 모드에서는 고쳐 쓴 규칙이 설정 탭의 변경처럼 예약되어 \
              확인 질문을 거칩니다.",
         );
         match planner.reflection_next {
@@ -537,14 +537,16 @@ impl FocusApp {
         }
     }
 
-    /// Step 3, asking the AI, its proposals, applying the picked ones, and what that did.
+    /// Step 3: the AI points at the rules that need mending, and the user writes them (the
+    /// owner: "AI가 규칙 자체를 제안하기 보다는 \"고쳐야할 규칙\"을 제안하고 유저가 작성하도록
+    /// 만들자"); then what applying them did.
     fn reflection_proposals_ui(
         &mut self,
         ui: &mut egui::Ui,
         planner: &PlannerStatus,
         protected: bool,
     ) {
-        crate::style::section(ui, "3. AI가 제안한 규칙");
+        crate::style::section(ui, "3. 고쳐야 할 규칙");
         let idle = !self.pending.load(Ordering::SeqCst);
         let period = (
             self.reflection.from.trim().to_string(),
@@ -553,9 +555,9 @@ impl FocusApp {
         ui.horizontal_wrapped(|ui| {
             let ready = idle && !planner.reflections.is_empty();
             let label = if planner.reflection_proposals.is_some() {
-                "다시 제안받기"
+                "고칠 규칙 다시 찾기"
             } else {
-                "AI에게 규칙 제안 받기"
+                "AI로 고칠 규칙 찾기"
             };
             if ui
                 .add_enabled(ready, crate::style::primary(label, ready))
@@ -569,7 +571,7 @@ impl FocusApp {
             if !idle {
                 ui.spinner();
             }
-            ui.small("AI를 한 번 부릅니다. 바로 바뀌는 것은 없습니다.");
+            ui.small("AI를 한 번 부릅니다. AI는 어떤 규칙을 고쳐야 하는지만 찾고, 바로 바뀌는 것은 없습니다.");
         });
         if !planner.reflection_result.is_empty() && planner.reflection_proposals.is_none() {
             ui.label("지난번에 적용한 것:");
@@ -582,116 +584,60 @@ impl FocusApp {
         };
         self.take_proposals(&answer);
         if answer.proposals.is_empty() {
-            ui.label("AI가 규칙으로 만들 것을 찾지 못했습니다.");
+            ui.label("AI가 고쳐야 할 규칙을 찾지 못했습니다.");
         }
         let evidence_text = |ids: &[String]| -> String {
             ids.iter()
                 .filter_map(|id| planner.reflections.iter().find(|item| &item.id == id))
                 .map(|item| {
                     // A timetable check's text starts with its time already.
-                    if item.kind == ReflectionKind::Timetable {
+                    let decided = if item.kind == ReflectionKind::Timetable {
                         corrected(item)
                     } else {
                         format!("{} {}", local_text(item.decided_at), corrected(item))
+                    };
+                    if item.note.is_empty() {
+                        decided
+                    } else {
+                        format!("{decided} \"{}\"", item.note)
                     }
                 })
                 .collect::<Vec<_>>()
                 .join(" · ")
         };
+        let mut written = Vec::new();
         for proposal in &answer.proposals {
+            let before = as_it_is(planner, proposal);
+            let rule = self
+                .reflection
+                .writing
+                .entry(proposal.id.clone())
+                .or_insert_with(|| before.clone());
             ui.group(|ui| {
                 ui.set_width(ui.available_width());
-                ui.horizontal_wrapped(|ui| {
-                    let mut picked = self.reflection.chosen.contains(&proposal.id);
-                    if ui
-                        .checkbox(&mut picked, egui::RichText::new(&proposal.title).strong())
-                        .changed()
-                    {
-                        if picked {
-                            self.reflection.chosen.insert(proposal.id.clone());
-                        } else {
-                            self.reflection.chosen.remove(&proposal.id);
-                        }
-                    }
-                    let (where_to, how) = match proposal.kind {
-                        ProposalKind::LifeRules => ("생활 규칙에 더하기".to_string(), None),
-                        ProposalKind::AppointmentRules => ("약속 규칙에 더하기".to_string(), None),
-                        ProposalKind::UsageRule => (
-                            format!("프로그램 사용 규칙 더하기 (적용할 때: {})", proposal.when),
-                            None,
-                        ),
-                        ProposalKind::Instruction => (
-                            format!(
-                                "AI 지시문에 더하기: {}",
-                                task_planner::reflection::INSTRUCTION_KEYS
-                                    .iter()
-                                    .find(|(key, _)| *key == proposal.which)
-                                    .map_or(proposal.which.as_str(), |(_, label)| *label)
-                            ),
-                            None,
-                        ),
-                        ProposalKind::TodoEdit => (
-                            format!(
-                                "할 일 고치기: {}",
-                                planner
-                                    .open_todos
-                                    .iter()
-                                    .find(|todo| todo.id == proposal.todo_id)
-                                    .map_or(proposal.todo_id.as_str(), |todo| todo.title.as_str())
-                            ),
-                            Some("할 일 고치기와 같이 심사 범위 설정을 따릅니다"),
-                        ),
-                    };
-                    ui.small(where_to);
-                    let badge = how.unwrap_or(if protected {
-                        "엄격 모드라서 예약됩니다(확인 질문 뒤 적용)"
-                    } else {
-                        "바로 적용됩니다"
-                    });
-                    ui.colored_label(
-                        if protected && how.is_none() {
-                            ORANGE
-                        } else {
-                            GREEN
-                        },
-                        badge,
-                    );
-                });
-                let wording = self
-                    .reflection
-                    .wording
-                    .entry(proposal.id.clone())
-                    .or_insert_with(|| {
-                        if proposal.kind == ProposalKind::TodoEdit {
-                            proposal.constraints.clone()
-                        } else {
-                            proposal.text.clone()
-                        }
-                    });
-                if proposal.kind == ProposalKind::TodoEdit {
-                    ui.label("새 조건(비우면 그대로)");
+                ui.strong(&proposal.title);
+                ui.small(where_to(planner, proposal, &before));
+                if !proposal.why.is_empty() {
+                    ui.label(format!("왜: {}", proposal.why));
                 }
-                ui.add(
-                    egui::TextEdit::multiline(wording)
-                        .desired_rows(2)
-                        .desired_width(f32::INFINITY),
-                );
-                if proposal.kind == ProposalKind::TodoEdit {
-                    let mut more = Vec::new();
-                    if proposal.estimate_minutes > 0 {
-                        more.push(format!("예상 시간 {}분", proposal.estimate_minutes));
-                    }
-                    if proposal.priority > 0 {
-                        more.push(format!("중요도 {}", proposal.priority));
-                    }
-                    if !more.is_empty() {
-                        ui.small(format!("함께 바뀌는 것: {}", more.join(", ")));
-                    }
-                }
-                ui.small(format!("왜: {}", proposal.why));
                 let evidence = evidence_text(&proposal.evidence);
                 if !evidence.is_empty() {
                     ui.weak(format!("근거: {evidence}"));
+                }
+                write_rule_ui(ui, proposal.kind, &before, rule);
+                // Always one line here, so the fields below stay in place while the user types.
+                if is_written(proposal.kind, &before, rule) {
+                    let (color, badge) = match proposal.kind {
+                        ProposalKind::TodoEdit => {
+                            (GREEN, "할 일 고치기와 같이 심사 범위 설정을 따릅니다")
+                        }
+                        _ if protected => (ORANGE, "엄격 모드라서 예약됩니다(확인 질문 뒤 적용)"),
+                        _ => (GREEN, "바로 적용됩니다"),
+                    };
+                    ui.colored_label(color, badge);
+                    written.push(rule.clone());
+                } else {
+                    ui.weak("아직 쓰지 않음");
                 }
             });
         }
@@ -702,44 +648,177 @@ impl FocusApp {
                 .map(|entry| format!("{} ({})", evidence_text(&entry.evidence), entry.why))
                 .collect();
             ui.small(format!(
-                "규칙으로 만들지 않은 것: {}. 함에 남아서 다음 돌아보기에서 다시 봅니다.",
+                "고칠 규칙을 찾지 못한 것: {}. 함에 남아서 다음 돌아보기에서 다시 봅니다.",
                 lines.join(" / ")
             ));
         }
-        let picked: Vec<_> = answer
-            .proposals
-            .iter()
-            .filter(|proposal| self.reflection.chosen.contains(&proposal.id))
-            .map(|proposal| {
-                json!({
-                    "id": proposal.id,
-                    "text": self.reflection.wording.get(&proposal.id).cloned().unwrap_or_default(),
-                })
-            })
-            .collect();
+        if answer.proposals.is_empty() {
+            return;
+        }
         ui.horizontal_wrapped(|ui| {
-            let ready = idle && !picked.is_empty();
+            let ready = idle && !written.is_empty();
             if ui
-                .add_enabled(ready, crate::style::primary(format!("고른 제안 {}개 적용", picked.len()), ready))
+                .add_enabled(
+                    ready,
+                    crate::style::primary(format!("고쳐 쓴 규칙 {}개 적용", written.len()), ready),
+                )
                 .clicked()
             {
-                self.send("reflection_apply", json!({ "chosen": picked }));
+                self.send("reflection_apply", json!({ "written": written }));
             }
-            ui.small("적용하면 제안의 근거가 된 것은 함에서 빠집니다. 적용한 뒤 시뮬레이션 돌려보기로 다시 돌려 볼 수 있습니다.");
+            ui.small(
+                "글을 고친 것만 적용됩니다. 적용한 규칙의 근거는 함에서 빠지고, 고치지 않은 것의 근거는 함에 남아서 \
+                 다음에 다시 찾을 수 있습니다. 적용한 뒤 시뮬레이션 돌려보기로 다시 돌려 볼 수 있습니다.",
+            );
         });
     }
 
-    /// New proposals: every one picked, in the AI's wording.
+    /// A new answer: nothing is written yet.
     fn take_proposals(&mut self, answer: &ReflectionProposals) {
         if self.reflection.proposals_at == Some(answer.at) {
             return;
         }
         self.reflection.proposals_at = Some(answer.at);
-        self.reflection.chosen = answer
-            .proposals
-            .iter()
-            .map(|proposal| proposal.id.clone())
-            .collect();
-        self.reflection.wording.clear();
+        self.reflection.writing.clear();
+    }
+}
+
+/// The rule as it is now, which the user's writing starts from (empty when it is missing).
+fn as_it_is(planner: &PlannerStatus, proposal: &RuleProposal) -> WrittenRule {
+    let mut rule = WrittenRule {
+        id: proposal.id.clone(),
+        ..Default::default()
+    };
+    match proposal.kind {
+        ProposalKind::LifeRules | ProposalKind::AppointmentRules | ProposalKind::Instruction => {
+            rule.text = proposal.current.clone();
+        }
+        ProposalKind::UsageRule => {
+            if let Some(usage_rule) = planner
+                .usage_rules
+                .iter()
+                .find(|usage_rule| usage_rule.id == proposal.which)
+            {
+                rule.text = usage_rule.rule.clone();
+                rule.when = usage_rule.when.clone();
+            }
+        }
+        ProposalKind::TodoEdit => {
+            if let Some(todo) = planner
+                .open_todos
+                .iter()
+                .find(|todo| todo.id == proposal.todo_id)
+            {
+                rule.text = todo.constraints.clone();
+                rule.estimate_minutes = todo.estimate_minutes.unwrap_or(0);
+                rule.priority = todo.priority;
+            }
+        }
+    }
+    rule
+}
+
+/// Has the user written something else than what is there?
+fn is_written(kind: ProposalKind, before: &WrittenRule, rule: &WrittenRule) -> bool {
+    let changed = rule.text.trim() != before.text.trim()
+        || rule.when.trim() != before.when.trim()
+        || rule.estimate_minutes != before.estimate_minutes
+        || rule.priority != before.priority;
+    let complete = match kind {
+        ProposalKind::UsageRule => !rule.text.trim().is_empty() && !rule.when.trim().is_empty(),
+        ProposalKind::TodoEdit => true,
+        _ => !rule.text.trim().is_empty(),
+    };
+    changed && complete
+}
+
+/// Where the rule is, or where it is missing.
+fn where_to(planner: &PlannerStatus, proposal: &RuleProposal, before: &WrittenRule) -> String {
+    let place = match proposal.kind {
+        ProposalKind::LifeRules => "생활 규칙".to_string(),
+        ProposalKind::AppointmentRules => "약속 규칙".to_string(),
+        ProposalKind::UsageRule => "프로그램 사용 규칙".to_string(),
+        ProposalKind::Instruction => format!(
+            "AI 지시문 \"{}\"",
+            task_planner::reflection::INSTRUCTION_KEYS
+                .iter()
+                .find(|(key, _)| *key == proposal.which)
+                .map_or(proposal.which.as_str(), |(_, label)| *label)
+        ),
+        ProposalKind::TodoEdit => {
+            return format!(
+                "고칠 곳: 할 일 \"{}\"의 조건, 예상 시간, 중요도",
+                planner
+                    .open_todos
+                    .iter()
+                    .find(|todo| todo.id == proposal.todo_id)
+                    .map_or(proposal.todo_id.as_str(), |todo| todo.title.as_str())
+            )
+        }
+    };
+    if before.text.is_empty() {
+        format!("{place}에 아직 없는 규칙입니다")
+    } else {
+        format!("고칠 곳: {place}")
+    }
+}
+
+/// The fields the user writes the rule in, with the rule as it is now above them.
+fn write_rule_ui(
+    ui: &mut egui::Ui,
+    kind: ProposalKind,
+    before: &WrittenRule,
+    rule: &mut WrittenRule,
+) {
+    let text_field = |ui: &mut egui::Ui, text: &mut String, hint: &str| {
+        ui.add(
+            egui::TextEdit::multiline(text)
+                .desired_rows(2)
+                .desired_width(f32::INFINITY)
+                .hint_text(hint),
+        );
+    };
+    match kind {
+        ProposalKind::LifeRules | ProposalKind::AppointmentRules | ProposalKind::Instruction => {
+            if before.text.is_empty() {
+                ui.label("더할 규칙");
+                text_field(ui, &mut rule.text, "새 규칙을 직접 적으세요");
+            } else {
+                ui.label(format!("지금: {}", before.text));
+                text_field(ui, &mut rule.text, "이 문장을 바꿀 글을 적으세요");
+            }
+        }
+        ProposalKind::UsageRule => {
+            if !before.text.is_empty() {
+                ui.label(format!("지금: {} → {}", before.when, before.text));
+            }
+            ui.label("적용할 때");
+            ui.add(
+                egui::TextEdit::singleline(&mut rule.when)
+                    .desired_width(f32::INFINITY)
+                    .hint_text("어떤 할 일에 쓰는 규칙인지, 예: 공부일 경우"),
+            );
+            ui.label("규칙");
+            text_field(
+                ui,
+                &mut rule.text,
+                "그런 할 일을 하는 동안 무엇을 허용하거나 막을지",
+            );
+        }
+        ProposalKind::TodoEdit => {
+            ui.label("조건(비우면 그대로)");
+            text_field(
+                ui,
+                &mut rule.text,
+                "언제, 어디서, 무엇이 있어야 할 수 있는지",
+            );
+            ui.horizontal(|ui| {
+                ui.label("예상 시간(분)");
+                ui.add(egui::DragValue::new(&mut rule.estimate_minutes).range(0..=6000));
+                ui.label("중요도");
+                ui.add(egui::DragValue::new(&mut rule.priority).range(0..=5));
+                ui.small("0 = 그대로");
+            });
+        }
     }
 }

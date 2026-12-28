@@ -126,21 +126,24 @@ impl Advisor for FakeAdvisor {
         &self,
         request: &crate::reflection::RulesRequest,
     ) -> Result<crate::reflection::RulesAnswer, JudgeError> {
-        // One proposal from every item, one about a to-do that is not on the list (dropped),
-        // and the last item made no rule of.
+        // One sentence quoted twice, not quite as it stands; a rule that is missing; a to-do and
+        // an instruction that do not exist (dropped); and the last item that points at no rule.
         let ids: Vec<String> = request.items.iter().map(|item| item.id.clone()).collect();
         *self.saw_rules.lock() = crate::reflection::rules_text(request);
         Ok(serde_json::from_value(serde_json::json!({
             "proposals": [
-                { "kind": "life_rules", "title": "오전엔 논문", "text": "오전에는 논문을 먼저 한다.",
-                  "which": "", "todo_id": "", "constraints": "", "estimate_minutes": 0, "priority": 0,
-                  "when": "", "evidence": ids[..ids.len() - 1].to_vec(), "why": "두 번" },
-                { "kind": "todo_edit", "title": "없는 할 일", "text": "", "which": "", "todo_id": "nope",
-                  "constraints": "x", "estimate_minutes": 0, "priority": 0, "when": "",
-                  "evidence": [], "why": "" },
-                { "kind": "instruction", "title": "없는 지시문", "text": "y", "which": "nope",
-                  "todo_id": "", "constraints": "", "estimate_minutes": 0, "priority": 0, "when": "",
-                  "evidence": [], "why": "" }
+                { "kind": "life_rules", "title": "오전에 할 일을 정한 규칙이 모호함",
+                  "current": "오전엔  가벼운 일부터", "which": "", "todo_id": "",
+                  "evidence": ids[..1].to_vec(), "why": "메일을 먼저 줌." },
+                { "kind": "life_rules", "title": "같은 문장", "current": "- 오전엔 가벼운 일부터.",
+                  "which": "", "todo_id": "", "evidence": ids[..ids.len() - 1].to_vec(),
+                  "why": "또 그랬음." },
+                { "kind": "usage_rule", "title": "공부 영상 규칙이 없음", "current": "", "which": "",
+                  "todo_id": "", "evidence": [], "why": "" },
+                { "kind": "todo_edit", "title": "없는 할 일", "current": "", "which": "",
+                  "todo_id": "nope", "evidence": [], "why": "" },
+                { "kind": "instruction", "title": "없는 지시문", "current": "", "which": "nope",
+                  "todo_id": "", "evidence": [], "why": "" }
             ],
             "not_ruled": [{ "evidence": [ids.last().unwrap(), "unknown"], "why": "한 번뿐" }]
         }))
@@ -4926,11 +4929,17 @@ fn the_reflection_reminder_comes_at_the_chosen_interval() {
 }
 
 #[test]
-fn a_reflection_turns_the_box_into_proposals_and_empties_what_they_used() {
+fn a_reflection_finds_the_rules_to_mend_and_empties_what_the_user_mended() {
     // The owner: "각 AI 판단에 대해서 사용자가 생각하는 \"잘못된 판단\"을 그 즉시 기록하고 이후에
-    // 처리할 수 있는 기능 + … 달라졌어야 하는 할 일을 체크 … AI가 그에 맞춰서 규칙을 작성".
+    // 처리할 수 있는 기능 + … 달라졌어야 하는 할 일을 체크", and then: "AI가 규칙 자체를 제안하기
+    // 보다는 \"고쳐야할 규칙\"을 제안하고 유저가 작성하도록 만들자".
     use crate::reflection::{ProposalKind, ReflectionInput, ReflectionKind};
     let fixture = harness(true, &["a"]);
+    fixture
+        .planner
+        .config_store()
+        .update(|config| config.life_rules = "- 23시에 잔다.\n- 오전엔 가벼운 일부터.".into())
+        .unwrap();
     let now = local_at(2026, 12, 27, 21, 30);
     // Nothing to remind of while the box is empty.
     assert!(fixture.planner.reflection_due(now).is_none());
@@ -5005,17 +5014,22 @@ fn a_reflection_turns_the_box_into_proposals_and_empties_what_they_used() {
     );
     // Proposals about a to-do or an instruction that do not exist are dropped; evidence that
     // is not in the box too.
-    assert_eq!(answer.proposals.len(), 1);
+    assert_eq!(answer.proposals.len(), 2, "{answer:?}");
     assert_eq!(answer.proposals[0].kind, ProposalKind::LifeRules);
+    // The sentence as it really stands, pointed at once with all that shows it.
+    assert_eq!(answer.proposals[0].current, "- 오전엔 가벼운 일부터.");
+    assert_eq!(answer.proposals[0].why, "메일을 먼저 줌. 또 그랬음.");
+    assert_eq!(answer.proposals[1].kind, ProposalKind::UsageRule);
+    assert_eq!(answer.proposals[1].which, "");
     assert_eq!(
         answer.proposals[0].evidence,
         vec![first.id.clone(), second.id.clone()]
     );
     assert_eq!(answer.not_ruled[0].evidence, vec![third.id.clone()]);
-    // Done: the items the proposals rested on leave the box; the one made no rule of stays.
+    // Done: the items behind the rule the user mended leave the box; the others stay.
     fixture
         .planner
-        .finish_reflection(now, vec!["오전엔 논문: 적용됨".into()])
+        .finish_reflection(now, &["p1".into()], vec!["오전엔 논문: 적용됨".into()])
         .unwrap();
     let status = fixture.planner.status();
     let left: Vec<String> = status
@@ -5035,7 +5049,15 @@ fn a_reflection_turns_the_box_into_proposals_and_empties_what_they_used() {
 
 #[test]
 fn a_sentence_goes_on_its_own_line_and_the_instruction_in_force_is_extended() {
-    use crate::reflection::{instruction_in_force, with_sentence};
+    use crate::reflection::{instruction_in_force, rewritten, with_sentence};
+    // The user's sentence takes the place of the one pointed at, and only of that one.
+    assert_eq!(
+        rewritten("하나.\n둘.\n셋.", "둘.", " 두 번째. ").unwrap(),
+        "하나.\n두 번째.\n셋."
+    );
+    assert_eq!(rewritten("하나.", "", "둘.").unwrap(), "하나.\n둘.");
+    // It changed since the AI looked: nothing is replaced or added.
+    assert_eq!(rewritten("하나.", "둘.", "두 번째."), None);
     assert_eq!(with_sentence("", " 첫 규칙 "), "첫 규칙");
     assert_eq!(with_sentence("하나.\n", "둘."), "하나.\n둘.");
     let instructions = crate::PlannerInstructions::default();

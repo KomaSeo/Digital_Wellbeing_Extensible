@@ -34,8 +34,8 @@ pub(super) fn purpose_label(purpose: &str) -> (&str, &str) {
         "to-do fill" => ("빈칸 자동 채우기", "할 일 양식의 \"빈칸 자동 채우기\""),
         "usage rules" => ("프로그램 사용 규칙 고르기", "일을 시작할 때마다"),
         "reflection rules" => (
-            "돌아보기 규칙 제안",
-            "돌아보기 탭의 \"AI에게 규칙 제안 받기\"",
+            "돌아보기에서 고칠 규칙 찾기",
+            "돌아보기 탭의 \"AI로 고칠 규칙 찾기\"",
         ),
         "appointment review" => ("약속 심사", "약속 추가"),
         "week plan" => (

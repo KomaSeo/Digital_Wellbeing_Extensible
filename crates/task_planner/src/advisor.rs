@@ -629,7 +629,7 @@ pub trait Advisor: Send + Sync {
         &self,
         request: &AppointmentRequest,
     ) -> Result<AppointmentReview, JudgeError>;
-    /// Rule changes for the reflection box (`돌아보기`). Not every advisor proposes them.
+    /// The rules the reflection box (`돌아보기`) shows need mending. Not every advisor finds them.
     fn propose_rules(
         &self,
         _request: &crate::reflection::RulesRequest,

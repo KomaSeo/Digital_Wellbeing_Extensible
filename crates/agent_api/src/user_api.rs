@@ -506,91 +506,85 @@ pub fn lockdown_now(planner: Option<&TaskPlanner>) -> Option<machine::lockdown::
     )
 }
 
-/// Apply the chosen reflection proposals: the rule texts and usage rules through the settings
-/// like any edit (in strict mode a looser one is a scheduled update), a to-do edit as a to-do
-/// change (reviewed as the owner set it). Returns one line per proposal for the screen.
+/// Apply what the user wrote for the rules the reflection pointed at: rule texts and usage
+/// rules through the settings like any edit (in strict mode a looser one is a scheduled
+/// update), a to-do edit as a to-do change (reviewed as the owner set it). Returns the ids of
+/// the ones that went through, and one line for each on the screen.
 fn apply_reflection(
     planner: &TaskPlanner,
     data_directory: &std::path::Path,
-    chosen: &Value,
-) -> Result<Vec<String>, String> {
+    written: &[task_planner::reflection::WrittenRule],
+) -> Result<(Vec<String>, Vec<String>), String> {
     use machine::setting_edits::Edit;
-    use task_planner::reflection::{instruction_in_force, with_sentence, ProposalKind};
+    use task_planner::reflection::{instruction_in_force, rewritten, ProposalKind};
+    const CHANGED_SINCE: &str = "그 사이에 규칙이 바뀌어 적용하지 못함";
     let proposals = planner
         .status()
         .reflection_proposals
-        .ok_or("돌아보기 제안이 없습니다. 먼저 제안을 받으세요")?
+        .ok_or("돌아보기에서 찾은 규칙이 없습니다. 먼저 고칠 규칙을 찾으세요")?
         .proposals;
-    let chosen: Vec<(String, Option<String>)> = chosen
-        .as_array()
-        .ok_or("params.chosen: a list")?
-        .iter()
-        .filter_map(|entry| {
-            let id = entry["id"].as_str()?.to_string();
-            let text = entry["text"].as_str().map(str::to_string);
-            Some((id, text))
-        })
-        .collect();
     let config = planner.config_store().get();
-    let mut life_rules = config.life_rules.clone();
-    let mut appointment_rules = config.appointment_rules.clone();
+    // The texts as they become; several of the written rules may be in one text.
+    let mut texts: std::collections::BTreeMap<Vec<String>, String> = Default::default();
     let mut edits: Vec<Edit> = Vec::new();
-    // Each proposal's line, and the edit path it waits on (to tell applied from scheduled).
+    let mut mended: Vec<String> = Vec::new();
+    // Each rule's line, and the edit path it waits on (to tell applied from scheduled).
     let mut lines: Vec<(String, Option<Vec<String>>)> = Vec::new();
     let now = Utc::now();
-    for (index, (id, own_text)) in chosen.iter().enumerate() {
-        let Some(proposal) = proposals.iter().find(|proposal| &proposal.id == id) else {
+    let path = |keys: &[&str]| keys.iter().map(|key| key.to_string()).collect::<Vec<_>>();
+    for (index, rule) in written.iter().enumerate() {
+        let Some(proposal) = proposals.iter().find(|proposal| proposal.id == rule.id) else {
             continue;
         };
-        let text = own_text
-            .clone()
-            .filter(|text| !text.trim().is_empty())
-            .unwrap_or_else(|| proposal.text.clone());
-        let path = |keys: &[&str]| keys.iter().map(|key| key.to_string()).collect::<Vec<_>>();
-        match proposal.kind {
-            ProposalKind::LifeRules => {
-                life_rules = with_sentence(&life_rules, &text);
-                lines.push((proposal.title.clone(), Some(path(&["life_rules"]))));
+        let text = rule.text.trim();
+        let when = rule.when.trim();
+        let missing = match proposal.kind {
+            ProposalKind::UsageRule => text.is_empty() || when.is_empty(),
+            ProposalKind::TodoEdit => {
+                text.is_empty() && rule.estimate_minutes == 0 && rule.priority == 0
             }
-            ProposalKind::AppointmentRules => {
-                appointment_rules = with_sentence(&appointment_rules, &text);
-                lines.push((proposal.title.clone(), Some(path(&["appointment_rules"]))));
-            }
+            _ => text.is_empty(),
+        };
+        if missing {
+            return Err(format!("\"{}\"에 적은 글이 없습니다", proposal.title));
+        }
+        let text_path = match proposal.kind {
+            ProposalKind::LifeRules => path(&["life_rules"]),
+            ProposalKind::AppointmentRules => path(&["appointment_rules"]),
+            ProposalKind::Instruction => path(&["instructions", &proposal.which]),
             ProposalKind::UsageRule => {
-                let rule_id = format!("u{}{index}", now.timestamp_millis());
+                let edited = !proposal.which.is_empty();
+                if edited
+                    && !config
+                        .usage_rules
+                        .iter()
+                        .any(|usage_rule| usage_rule.id == proposal.which)
+                {
+                    lines.push((format!("{}: {CHANGED_SINCE}", proposal.title), None));
+                    continue;
+                }
+                let rule_id = if edited {
+                    proposal.which.clone()
+                } else {
+                    format!("u{}{index}", now.timestamp_millis())
+                };
                 edits.push(Edit::PutListItem {
                     path: path(&["usage_rules"]),
                     id: rule_id.clone(),
-                    item: Some(json!({ "id": rule_id, "when": proposal.when, "rule": text })),
+                    item: Some(json!({ "id": rule_id, "when": when, "rule": text })),
                 });
+                mended.push(proposal.id.clone());
                 lines.push((proposal.title.clone(), Some(path(&["usage_rules"]))));
-            }
-            ProposalKind::Instruction => {
-                let Some(in_force) = instruction_in_force(&config.instructions, &proposal.which)
-                else {
-                    continue;
-                };
-                edits.push(Edit::Set {
-                    path: path(&["instructions", &proposal.which]),
-                    value: json!(with_sentence(&in_force, &text)),
-                });
-                lines.push((
-                    proposal.title.clone(),
-                    Some(path(&["instructions", &proposal.which])),
-                ));
+                continue;
             }
             ProposalKind::TodoEdit => {
                 let change = TodoChange::Edit {
                     todo_id: proposal.todo_id.clone(),
                     todo: ProposalInput {
-                        constraints: if text.trim().is_empty() {
-                            proposal.constraints.clone()
-                        } else {
-                            text.clone()
-                        },
-                        estimate_minutes: (proposal.estimate_minutes > 0)
-                            .then_some(proposal.estimate_minutes),
-                        priority: (proposal.priority > 0).then_some(proposal.priority),
+                        constraints: text.to_string(),
+                        estimate_minutes: (rule.estimate_minutes > 0)
+                            .then_some(rule.estimate_minutes),
+                        priority: (rule.priority > 0).then_some(rule.priority),
                         ..Default::default()
                     },
                 };
@@ -601,28 +595,42 @@ fn apply_reflection(
                     &format!("돌아보기: {}", proposal.why),
                     "reflection",
                 ) {
-                    Ok(record) if record.approved => format!("{}: 적용됨", proposal.title),
+                    Ok(record) if record.approved => {
+                        mended.push(proposal.id.clone());
+                        format!("{}: 적용됨", proposal.title)
+                    }
                     Ok(record) => {
                         format!("{}: 받아들여지지 않음 ({})", proposal.title, record.reply)
                     }
                     Err(error) => format!("{}: 적용하지 못함 ({error})", proposal.title),
                 };
                 lines.push((line, None));
+                continue;
             }
+        };
+        let before = match texts.get(&text_path) {
+            Some(changed) => changed.clone(),
+            None => match proposal.kind {
+                ProposalKind::LifeRules => config.life_rules.clone(),
+                ProposalKind::AppointmentRules => config.appointment_rules.clone(),
+                _ => {
+                    instruction_in_force(&config.instructions, &proposal.which).unwrap_or_default()
+                }
+            },
+        };
+        match rewritten(&before, &proposal.current, text) {
+            Some(after) => {
+                texts.insert(text_path.clone(), after);
+                mended.push(proposal.id.clone());
+                lines.push((proposal.title.clone(), Some(text_path)));
+            }
+            None => lines.push((format!("{}: {CHANGED_SINCE}", proposal.title), None)),
         }
     }
-    if life_rules != config.life_rules {
-        edits.push(Edit::Set {
-            path: vec!["life_rules".into()],
-            value: json!(life_rules),
-        });
-    }
-    if appointment_rules != config.appointment_rules {
-        edits.push(Edit::Set {
-            path: vec!["appointment_rules".into()],
-            value: json!(appointment_rules),
-        });
-    }
+    edits.extend(texts.into_iter().map(|(path, text)| Edit::Set {
+        path,
+        value: json!(text),
+    }));
     // The scheduled edits as described ("instructions.pick = …"), by their paths.
     let scheduled: Vec<String> = if edits.is_empty() {
         Vec::new()
@@ -633,7 +641,7 @@ fn apply_reflection(
             task_planner::SETTINGS_FILE.name,
             &edits,
             "reflection",
-            "돌아보기에서 고른 규칙 제안",
+            "돌아보기에서 고쳐 쓴 규칙",
         )?;
         planner
             .config_store()
@@ -645,7 +653,7 @@ fn apply_reflection(
             .flat_map(|update| update.edits)
             .collect()
     };
-    Ok(lines
+    let lines = lines
         .into_iter()
         .map(|(line, waits_on)| match waits_on {
             None => line,
@@ -658,7 +666,8 @@ fn apply_reflection(
             }
             Some(_) => format!("{line}: 적용됨"),
         })
-        .collect())
+        .collect();
+    Ok((mended, lines))
 }
 
 /// A to-do change as the To-do tab sends it, reviewed as the protection says, and put in force
@@ -1508,7 +1517,8 @@ pub fn dispatch(api: &AgentApi, method: &str, params: &Value) -> Result<Value, S
             });
             last_todo_change = Some(record);
         }
-        // The reflection (돌아보기): the box, the AI's proposals, applying the ones chosen.
+        // The reflection (돌아보기): the box, the rules the AI points at, applying
+        // what the user wrote for them.
         "reflection_add" => {
             let planner = api.planner.as_ref().ok_or("no task planner")?;
             let input: task_planner::reflection::ReflectionInput =
@@ -1543,13 +1553,16 @@ pub fn dispatch(api: &AgentApi, method: &str, params: &Value) -> Result<Value, S
                 .propose_rules(Utc::now(), date("from")?, date("to")?)
                 .map_err(|error| error.to_string())?;
         }
-        // `{ "chosen": [{ "id": "p1", "text": "…" }] }`: the proposals to apply, with the
-        // user's own wording when they changed it.
+        // `{ "written": [{ "id": "p1", "text": "…" }] }`: the user's own wording for the rules
+        // the AI pointed at (see `WrittenRule`).
         "reflection_apply" => {
             let planner = api.planner.as_ref().ok_or("no task planner")?;
-            let result = apply_reflection(planner, &data_directory, &params["chosen"])?;
+            let written: Vec<task_planner::reflection::WrittenRule> =
+                serde_json::from_value(params["written"].clone())
+                    .map_err(|error| format!("params.written: {error}"))?;
+            let (mended, result) = apply_reflection(planner, &data_directory, &written)?;
             planner
-                .finish_reflection(Utc::now(), result)
+                .finish_reflection(Utc::now(), &mended, result)
                 .map_err(|error| error.to_string())?;
         }
         "task_notes_put" => {
