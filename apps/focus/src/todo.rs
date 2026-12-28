@@ -2334,26 +2334,43 @@ impl FocusApp {
             self.todo_ui.answer_shown = None;
             self.todo_ui.answer_closed = Some(record.id.clone());
         }
-        // An appointment the AI did not take cannot be scheduled without it.
-        if matches!(
-            record.change,
-            TodoChange::AddAppointment { .. } | TodoChange::EditAppointment { .. }
-        ) {
-            return;
-        }
         match &record.scheduled_update {
             Some(_) => {
                 ui.small("예약됨: 설정 탭이 정해진 간격으로 정해진 횟수만큼 묻습니다.");
             }
             None => {
                 let numbers = self.settings.numbers_in_force();
+                let questions = if record.change.is_about_an_appointment() {
+                    (
+                        numbers.appointment_change_interval_seconds(),
+                        numbers.appointment_change_times(),
+                    )
+                } else {
+                    (
+                        numbers.todo_change_interval_seconds(),
+                        numbers.todo_change_times(),
+                    )
+                };
+                // An appointment that is over before the last question cannot be kept.
+                let too_late = match &record.change {
+                    TodoChange::AddAppointment { appointment }
+                    | TodoChange::EditAppointment { appointment, .. } => {
+                        appointment.over_before_confirmed(Utc::now(), questions)
+                    }
+                    _ => false,
+                };
                 let label = format!(
-                    "AI 없이 하기({} 간격으로 {}번 확인)",
-                    crate::settings::interval_text(numbers.todo_change_interval_seconds()),
-                    numbers.todo_change_times()
+                    "AI 없이 하기({} 확인)",
+                    crate::settings::questions_text(questions.0, questions.1)
                 );
-                if ui.add_enabled(idle, egui::Button::new(label)).clicked() {
+                if ui
+                    .add_enabled(idle && !too_late, egui::Button::new(label))
+                    .clicked()
+                {
                     self.send("todo_change_schedule", json!({ "id": record.id }));
+                }
+                if too_late {
+                    ui.small("확인 질문이 끝나기 전에 약속이 끝나서 AI 없이 할 수 없습니다.");
                 }
             }
         }
@@ -3129,7 +3146,7 @@ fn unlocked_by(open: &[TodoItem], todo_id: &str) -> Vec<String> {
 }
 
 /// "11-05 (수) 14:00–15:00".
-fn appointment_time_text(start: DateTime<Utc>, end: DateTime<Utc>) -> String {
+pub(crate) fn appointment_time_text(start: DateTime<Utc>, end: DateTime<Utc>) -> String {
     let start = start.with_timezone(&Local);
     let end = end.with_timezone(&Local);
     let weekday = ["월", "화", "수", "목", "금", "토", "일"]

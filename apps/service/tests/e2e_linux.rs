@@ -619,6 +619,65 @@ fn end_to_end(real_key: Option<String>) {
         )
         .is_err());
 
+        // 6b. An appointment the AI refused goes on the list the same way, after its one
+        // question (the owner: "약속에도 AI 없이 하기 넣어줘 일단 디폴트는 1시간 1번으로").
+        let ask_for_appointment = |title: &str, start: chrono::DateTime<chrono::Utc>| {
+            let status = call(
+                session,
+                "todo_change",
+                json!({
+                    "change": { "kind": "add_appointment", "appointment": {
+                        "title": title, "start": start,
+                        "end": start + chrono::Duration::minutes(30),
+                    } },
+                    "reason": "",
+                }),
+            )
+            .unwrap();
+            let record = status.last_todo_change.unwrap();
+            assert!(!record.approved, "{record:?}");
+            record.id
+        };
+        // Over before its question could be answered: refused at once.
+        let too_soon = ask_for_appointment("Phone call, please reject", chrono::Utc::now());
+        assert!(call(session, "todo_change_schedule", json!({ "id": too_soon })).is_err());
+        let party = ask_for_appointment(
+            "Birthday party, please reject",
+            chrono::Utc::now() + chrono::Duration::days(1),
+        );
+        let scheduled = call(session, "todo_change_schedule", json!({ "id": party })).unwrap();
+        let update_id = scheduled
+            .last_todo_change
+            .and_then(|record| record.scheduled_update)
+            .expect("the appointment is scheduled");
+        wait_for_question();
+        let outcome = call_value(
+            session,
+            "settings_answer",
+            json!({ "id": update_id, "approve": true }),
+        )
+        .unwrap();
+        assert_eq!(outcome["outcome"], "applied", "{outcome}");
+        let listed = call(session, "status", json!({}))
+            .unwrap()
+            .planner
+            .unwrap()
+            .appointment_list;
+        let [birthday] = listed.as_slice() else {
+            panic!("one appointment expected: {listed:?}")
+        };
+        assert_eq!(birthday.next.title, "Birthday party, please reject");
+        // Off the list again: the later steps expect no other appointment.
+        call(
+            session,
+            "todo_change",
+            json!({
+                "change": { "kind": "remove_appointment", "appointment_id": birthday.next.id },
+                "reason": "",
+            }),
+        )
+        .unwrap();
+
         // 7. Lockdown: the stand-in refuses every key, as the API does for a revoked one. With
         // the settings protected, the agent locks every app; a new key takes effect at once
         // (not scheduled), and the lock ends once the key works again.

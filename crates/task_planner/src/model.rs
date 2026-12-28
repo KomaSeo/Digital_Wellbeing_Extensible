@@ -279,6 +279,16 @@ pub struct AppointmentInput {
     pub repeat_weekdays: Vec<u8>,
 }
 
+impl AppointmentInput {
+    /// Would it be over by the last of `questions` ((seconds apart, how many)), asked from
+    /// `now` on? A repeating one never is.
+    pub fn over_before_confirmed(&self, now: DateTime<Utc>, questions: (i64, usize)) -> bool {
+        let (seconds_apart, times) = questions;
+        let confirmed_at = now + chrono::Duration::seconds(seconds_apart * times as i64);
+        self.repeat_weekdays.is_empty() && self.end <= confirmed_at
+    }
+}
+
 /// Responsibility: Hold the admin's planner settings and to-do list (planner.json).
 ///
 /// Part of the settings (`planner.json`): edited in the Focus app's Settings tab (while the
@@ -671,8 +681,8 @@ pub struct CheatView {
 }
 
 /// Responsibility: Hold how many "yes" answers a scheduled update needs, and the hours
-/// between its questions: one pair for settings updates, one for to-do changes the user
-/// makes without the AI.
+/// between its questions: one pair for settings updates, one for to-do changes and one for
+/// appointment changes the user makes without the AI.
 ///
 /// Kept in planner.json (a protected settings file) so that, like every setting, loosening it
 /// is itself a scheduled update confirmed under the numbers in force.
@@ -687,6 +697,10 @@ pub struct Confirmations {
     pub todo_change_times: u32,
     /// Hours between the questions about such a to-do change.
     pub todo_change_interval_hours: u32,
+    /// "Yes" answers an appointment change the AI did not approve needs.
+    pub appointment_change_times: u32,
+    /// Hours between the questions about such an appointment change.
+    pub appointment_change_interval_hours: u32,
 }
 
 impl Confirmations {
@@ -710,6 +724,17 @@ impl Confirmations {
     pub fn todo_change_interval_seconds(&self) -> i64 {
         i64::from(clamp(self.todo_change_interval_hours, Self::HOURS_RANGE)) * 3600
     }
+
+    pub fn appointment_change_times(&self) -> usize {
+        clamp(self.appointment_change_times, Self::TIMES_RANGE) as usize
+    }
+
+    pub fn appointment_change_interval_seconds(&self) -> i64 {
+        i64::from(clamp(
+            self.appointment_change_interval_hours,
+            Self::HOURS_RANGE,
+        )) * 3600
+    }
 }
 
 impl Default for Confirmations {
@@ -721,6 +746,9 @@ impl Default for Confirmations {
             settings_interval_hours: 2,
             todo_change_times: 3,
             todo_change_interval_hours: 2,
+            // The owner: "약속에도 AI 없이 하기 넣어줘 일단 디폴트는 1시간 1번으로".
+            appointment_change_times: 1,
+            appointment_change_interval_hours: 1,
         }
     }
 }
@@ -1128,7 +1156,7 @@ pub struct TodoChangeRecord {
     #[serde(default)]
     pub after: Option<TodoItem>,
     /// Set when the user scheduled a change the AI did not approve: the settings update
-    /// that applies it after three confirmations, two hours apart.
+    /// that applies it after the confirmations set in the settings.
     #[serde(default)]
     pub scheduled_update: Option<String>,
     /// The appointment added, removed, or as it is after an edit.
@@ -1140,6 +1168,30 @@ pub struct TodoChangeRecord {
     /// The to-dos a split made, one for each part that becomes a new to-do.
     #[serde(default)]
     pub created: Vec<TodoItem>,
+}
+
+/// Responsibility: Say why an appointment the user scheduled without the AI cannot be put in
+/// force when its last question is answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AppointmentHindrance {
+    /// Its time is over.
+    Over,
+    /// The appointment it edits is no longer on the list.
+    Gone,
+    /// It overlaps this appointment, put on the list meanwhile.
+    Overlaps(String),
+}
+
+impl TodoChange {
+    /// Does this add, edit or remove an appointment?
+    pub fn is_about_an_appointment(&self) -> bool {
+        matches!(
+            self,
+            TodoChange::AddAppointment { .. }
+                | TodoChange::EditAppointment { .. }
+                | TodoChange::RemoveAppointment { .. }
+        )
+    }
 }
 
 impl TodoChangeRecord {

@@ -37,14 +37,15 @@ pub use deadline::{parse_clock, parse_deadline, parse_deadline_at, parse_deadlin
 pub use focus_link::{FocusLink, WatchedTask};
 pub use json_store::JsonStore;
 pub use model::{
-    occurrence_day, series_id, weekdays_korean, Appointment, AppointmentInput, Assignment,
-    AssignmentSource, AssignmentSpan, ChangeKind, ChangeRecord, ChargeRules, CheatConfig,
-    CheatMode, CheatSession, CheatSpan, CheatView, CheatWallet, Confirmations, DoneRecord,
-    EstimateMiss, ExtensionOffer, GraphPlace, IdleSpan, ListedAppointment, MissCause,
-    OffStrictHours, PlannerConfig, PlannerInstructions, PlannerState, PlannerStatus, ProposalInput,
-    ProposalRecord, SplitPart, StrictHours, StrictHoursView, TaskNotes, TaskStep, TimetableEntry,
-    TimetableKind, TodoChange, TodoChangeRecord, TodoItem, TodoListWrite, TodoReviewKind,
-    TodoReviews, UsageRule, WaitingItem, WhenTimeIsUp, APPOINTMENT_GRACE_MINUTES,
+    occurrence_day, series_id, weekdays_korean, Appointment, AppointmentHindrance,
+    AppointmentInput, Assignment, AssignmentSource, AssignmentSpan, ChangeKind, ChangeRecord,
+    ChargeRules, CheatConfig, CheatMode, CheatSession, CheatSpan, CheatView, CheatWallet,
+    Confirmations, DoneRecord, EstimateMiss, ExtensionOffer, GraphPlace, IdleSpan,
+    ListedAppointment, MissCause, OffStrictHours, PlannerConfig, PlannerInstructions, PlannerState,
+    PlannerStatus, ProposalInput, ProposalRecord, SplitPart, StrictHours, StrictHoursView,
+    TaskNotes, TaskStep, TimetableEntry, TimetableKind, TodoChange, TodoChangeRecord, TodoItem,
+    TodoListWrite, TodoReviewKind, TodoReviews, UsageRule, WaitingItem, WhenTimeIsUp,
+    APPOINTMENT_GRACE_MINUTES,
 };
 pub use phone_list::phone_list;
 pub use planner::cheat_wallet::{parse_charge, week_outlook, ChargeTable, DayOutlook};

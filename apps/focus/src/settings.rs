@@ -346,6 +346,8 @@ const CONFIRMATIONS: Block = Block {
         &["confirmations", "settings_interval_hours"],
         &["confirmations", "todo_change_times"],
         &["confirmations", "todo_change_interval_hours"],
+        &["confirmations", "appointment_change_times"],
+        &["confirmations", "appointment_change_interval_hours"],
     ],
     has_default: true,
 };
@@ -441,6 +443,9 @@ enum BarAction {
 pub struct SettingsTab {
     session: u32,
     error: String,
+    /// Why the last answer to a scheduled update (or its withdrawal) did nothing; stays until
+    /// the next answer, while `error` goes with the next refresh.
+    answer_error: String,
     confirm_protect: bool,
     /// The computers whose administrator may end an administrator protection being chosen.
     protect_admin_devices: BTreeSet<String>,
@@ -568,6 +573,7 @@ impl SettingsTab {
         Self {
             session,
             error: String::new(),
+            answer_error: String::new(),
             confirm_protect: false,
             protect_admin_devices: BTreeSet::new(),
             protect_admin_device_chosen: false,
@@ -647,6 +653,9 @@ impl SettingsTab {
             // Answered or withdrawn: the drafts are rebased on what is now true.
             self.fetched_at = None;
             self.refresh();
+        }
+        if !self.answer_error.is_empty() {
+            ui.colored_label(RED, &self.answer_error);
         }
         if !self.message.is_empty() {
             ui.label(&self.message);
@@ -2506,14 +2515,35 @@ impl SettingsTab {
                             .suffix("시간"),
                     );
                     ui.end_row();
+                    ui.label("AI 없이 하는 약속 변경");
+                    ui.add(
+                        egui::DragValue::new(&mut numbers.appointment_change_times)
+                            .range(Confirmations::TIMES_RANGE)
+                            .suffix("번"),
+                    );
+                    ui.add(
+                        egui::DragValue::new(&mut numbers.appointment_change_interval_hours)
+                            .range(Confirmations::HOURS_RANGE)
+                            .suffix("시간"),
+                    );
+                    ui.end_row();
                 });
             ui.small(format!(
-                "지금 고른 값: 설정 업데이트는 {} 간격으로 {}번, 할 일 변경은 {} 간격으로 {}번 \
-                 묻습니다. 기본값은 둘 다 2시간 간격으로 3번입니다.",
-                interval_text(numbers.settings_interval_seconds()),
-                numbers.settings_times(),
-                interval_text(numbers.todo_change_interval_seconds()),
-                numbers.todo_change_times()
+                "지금 고른 값: 설정 업데이트는 {}, 할 일 변경은 {}, 약속 변경은 {} 묻습니다. \
+                 기본값은 설정 업데이트와 할 일 변경이 2시간 간격으로 3번, 약속 변경이 1시간 뒤 \
+                 1번입니다.",
+                questions_text(
+                    numbers.settings_interval_seconds(),
+                    numbers.settings_times()
+                ),
+                questions_text(
+                    numbers.todo_change_interval_seconds(),
+                    numbers.todo_change_times()
+                ),
+                questions_text(
+                    numbers.appointment_change_interval_seconds(),
+                    numbers.appointment_change_times()
+                ),
             ));
         }
         self.block_bar(ui, &CONFIRMATIONS, snapshot, protected);
@@ -2988,6 +3018,14 @@ impl SettingsTab {
         }
         for reservation in &snapshot.reservations.scheduled {
             let what = match reservation.origin {
+                ReservationOrigin::TodoChange
+                    if reservation
+                        .edits
+                        .iter()
+                        .any(|edit| edit.path() == ["appointments"]) =>
+                {
+                    "약속 변경"
+                }
                 ReservationOrigin::TodoChange => "할 일 변경",
                 ReservationOrigin::Settings | ReservationOrigin::Separate => {
                     item_title(reservation)
@@ -3020,7 +3058,11 @@ impl SettingsTab {
                             ui.label(if of_cheat_time {
                                 cheat::edit_text(edit)
                             } else {
-                                redact(&edit.describe())
+                                appointment_edit_text(
+                                    edit,
+                                    snapshot.files.get("planner").unwrap_or(&Value::Null),
+                                )
+                                .unwrap_or_else(|| redact(&edit.describe()))
                             });
                         }
                     });
@@ -3039,10 +3081,11 @@ impl SettingsTab {
                         json!({ "id": reservation.id }),
                     ) {
                         Ok(_) => {
+                            self.answer_error.clear();
                             self.message = format!("{what}의 업데이트를 거두었습니다.");
                             changed = true;
                         }
-                        Err(error) => self.error = error,
+                        Err(error) => self.answer_error = error,
                     }
                 }
             });
@@ -3073,6 +3116,9 @@ impl SettingsTab {
         let Some(approve) = answer else {
             return false;
         };
+        // What the last answer did is no longer the news.
+        self.message.clear();
+        self.answer_error.clear();
         let reply = call_value(
             self.session,
             "settings_answer",
@@ -3097,9 +3143,65 @@ impl SettingsTab {
             Ok(AnswerOutcome::Rejected) => {
                 self.message = format!("{what}: 업데이트를 거절했습니다.")
             }
-            Err(error) => self.error = error,
+            Err(error) => self.answer_error = error,
         }
         true
+    }
+}
+
+/// What `edit` does to an appointment, in the user's words and time; `None` for other edits.
+fn appointment_edit_text(edit: &Edit, planner: &Value) -> Option<String> {
+    let Edit::PutListItem { path, id, item } = edit else {
+        return None;
+    };
+    if path != &["appointments"] {
+        return None;
+    }
+    let listed = planner["appointments"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|appointment| appointment["id"] == json!(id))
+        .and_then(|appointment| {
+            serde_json::from_value::<task_planner::Appointment>(appointment.clone()).ok()
+        });
+    let text = |appointment: &task_planner::Appointment| {
+        let mut text = format!(
+            "\"{}\" {}",
+            appointment.title,
+            crate::todo::appointment_time_text(appointment.start, appointment.end)
+        );
+        if appointment.repeats() {
+            text.push_str(&format!(
+                ", {} 반복",
+                weekdays_text(&appointment.repeat_weekdays)
+            ));
+        }
+        if !appointment.notes.is_empty() {
+            text.push_str(&format!(" (메모: {})", appointment.notes));
+        }
+        text
+    };
+    let Some(item) = item else {
+        return Some(match &listed {
+            Some(removed) => format!("약속 지우기: {}", text(removed)),
+            None => "약속 지우기(이미 목록에 없는 약속)".to_string(),
+        });
+    };
+    let changed = serde_json::from_value::<task_planner::Appointment>(item.clone()).ok()?;
+    Some(match &listed {
+        Some(before) => format!("약속 고치기: {} → {}", text(before), text(&changed)),
+        None => format!("약속 추가: {}", text(&changed)),
+    })
+}
+
+/// How often and when the confirmation questions come: "2시간 간격으로 3번", "1시간 뒤 1번".
+pub(crate) fn questions_text(interval_seconds: i64, times: usize) -> String {
+    let interval = interval_text(interval_seconds);
+    if times == 1 {
+        format!("{interval} 뒤 1번")
+    } else {
+        format!("{interval} 간격으로 {times}번")
     }
 }
 
@@ -3612,6 +3714,48 @@ mod nearest_morning_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_scheduled_appointment_is_shown_in_words() {
+        let start = Local::now()
+            .date_naive()
+            .and_hms_opt(12, 0, 0)
+            .and_then(|noon| noon.and_local_timezone(Local).earliest())
+            .unwrap()
+            .with_timezone(&Utc);
+        let appointment = |title: &str, minutes: i64, repeat_weekdays: Vec<u8>| {
+            json!({
+                "id": "a1", "title": title, "start": start,
+                "end": start + chrono::Duration::minutes(minutes),
+                "repeat_weekdays": repeat_weekdays,
+            })
+        };
+        let edit = |item: Option<Value>| Edit::PutListItem {
+            path: vec!["appointments".into()],
+            id: "a1".into(),
+            item,
+        };
+        let text = |edit: &Edit, planner: &Value| appointment_edit_text(edit, planner).unwrap();
+        let added = text(
+            &edit(Some(appointment("수업", 60, vec![0, 2]))),
+            &Value::Null,
+        );
+        assert!(added.starts_with("약속 추가: \"수업\" "), "{added}");
+        assert!(added.ends_with(" 12:00–13:00, 월·수 반복"), "{added}");
+        let planner = json!({ "appointments": [appointment("수업", 60, Vec::new())] });
+        let changed = text(&edit(Some(appointment("수업", 90, Vec::new()))), &planner);
+        assert!(changed.starts_with("약속 고치기: "), "{changed}");
+        assert!(changed.contains("13:00 → "), "{changed}");
+        assert!(changed.ends_with("12:00–13:30"), "{changed}");
+        assert!(text(&edit(None), &planner).starts_with("약속 지우기: \"수업\""));
+        // A to-do is not an appointment.
+        let todo = Edit::PutListItem {
+            path: vec!["todos".into()],
+            id: "t1".into(),
+            item: None,
+        };
+        assert!(appointment_edit_text(&todo, &planner).is_none());
+    }
 
     /// A group has one 적용 button, so its settings must be one item (`SettingsFile::items`):
     /// they take effect together. Only the update list and its switch are apart: the owner

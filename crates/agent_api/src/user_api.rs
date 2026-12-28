@@ -716,7 +716,55 @@ fn run_todo_change(
     Ok(record)
 }
 
-/// The settings edits that write `writes` to `planner.json`.
+/// The appointment the scheduled update `update_id` puts on the list, if it does.
+fn scheduled_appointment(
+    data_directory: &std::path::Path,
+    update_id: &str,
+) -> Option<task_planner::Appointment> {
+    machine::settings::scheduled_update(data_directory, update_id)?
+        .edits
+        .into_iter()
+        .find_map(|edit| match edit {
+            machine::setting_edits::Edit::PutListItem {
+                path,
+                item: Some(item),
+                ..
+            } if path == ["appointments"] => serde_json::from_value(item).ok(),
+            _ => None,
+        })
+}
+
+/// An error when `appointment` cannot be put on the list now that the user says yes to it. One
+/// that can never be is withdrawn; one that overlaps another waits until the user has moved
+/// either.
+fn refuse_a_hindered_appointment(
+    planner: &TaskPlanner,
+    data_directory: &std::path::Path,
+    update_id: &str,
+    appointment: &task_planner::Appointment,
+) -> Result<(), String> {
+    use task_planner::AppointmentHindrance;
+    let title = &appointment.title;
+    let refusal = match planner.appointment_hindrance(Utc::now(), update_id, appointment) {
+        None => return Ok(()),
+        Some(AppointmentHindrance::Overlaps(overlapped)) => {
+            return Err(format!(
+                "\"{title}\" 약속이 \"{overlapped}\" 약속과 시간이 겹쳐서 적용하지 않았습니다. \
+                 겹치는 약속을 고치거나 지운 뒤 다시 답하세요"
+            ))
+        }
+        Some(AppointmentHindrance::Over) => {
+            format!("\"{title}\" 약속의 시간이 이미 지나서 적용하지 않고 예약을 거두었습니다")
+        }
+        Some(AppointmentHindrance::Gone) => format!(
+            "\"{title}\" 약속이 그 사이에 목록에서 지워져서 고치지 않고 예약을 거두었습니다"
+        ),
+    };
+    machine::settings::withdraw(data_directory, Utc::now(), update_id)?;
+    tracing::info!("settings update {update_id} withdrawn: {refusal}");
+    Err(refusal)
+}
+
 /// Put `writes` into `planner.json` at once (they come from the user's own decisions, like a
 /// to-do from the waiting list) and reload it.
 fn apply_list_writes(
@@ -738,6 +786,7 @@ fn apply_list_writes(
         .map_err(|error| error.to_string())
 }
 
+/// The settings edits that write `writes` to `planner.json`.
 fn todo_list_edits(writes: &[TodoListWrite]) -> Vec<machine::setting_edits::Edit> {
     task_planner::list_write_edits(writes)
 }
@@ -812,8 +861,26 @@ pub fn dispatch(api: &AgentApi, method: &str, params: &Value) -> Result<Value, S
             let approve = params["approve"]
                 .as_bool()
                 .ok_or("params.approve (true or false) required")?;
+            let appointment = scheduled_appointment(&data_directory, id);
+            if let (true, Some(planner), Some(appointment)) =
+                (approve, api.planner.as_ref(), &appointment)
+            {
+                refuse_a_hindered_appointment(planner, &data_directory, id, appointment)?;
+            }
             let outcome = machine::settings::answer(&data_directory, Utc::now(), id, approve)?;
             tracing::info!("settings update {id}: answered {approve}: {outcome:?}");
+            if let (machine::settings::AnswerOutcome::Applied, Some(planner), Some(appointment)) =
+                (&outcome, api.planner.as_ref(), &appointment)
+            {
+                planner
+                    .config_store()
+                    .reload()
+                    .map_err(|error| error.to_string())?;
+                // One that runs now starts (again) on its times.
+                planner
+                    .appointment_edited(Utc::now(), &appointment.id)
+                    .map_err(|error| error.to_string())?;
+            }
             return serde_json::to_value(outcome).map_err(|error| error.to_string());
         }
         "settings_withdraw" => {
@@ -1608,15 +1675,32 @@ pub fn dispatch(api: &AgentApi, method: &str, params: &Value) -> Result<Value, S
             if record.approved {
                 return Err("AI가 이미 승인해서 적용된 변경입니다".into());
             }
-            // Whether to take an appointment is the AI's call (the owner's request).
-            if matches!(
-                record.change,
-                TodoChange::AddAppointment { .. } | TodoChange::EditAppointment { .. }
-            ) {
-                return Err("약속은 AI가 받을지 정합니다. AI 없이 예약할 수 없습니다".into());
-            }
             if record.scheduled_update.is_some() {
                 return Err("이미 예약된 변경입니다".into());
+            }
+            // An appointment has its own numbers (the owner: "일단 디폴트는 1시간 1번으로").
+            let numbers = machine::settings::confirmations(&data_directory);
+            let questions = if record.change.is_about_an_appointment() {
+                (
+                    numbers.appointment_change_interval_seconds(),
+                    numbers.appointment_change_times(),
+                )
+            } else {
+                (
+                    numbers.todo_change_interval_seconds(),
+                    numbers.todo_change_times(),
+                )
+            };
+            if let TodoChange::AddAppointment { appointment }
+            | TodoChange::EditAppointment { appointment, .. } = &record.change
+            {
+                if appointment.over_before_confirmed(Utc::now(), questions) {
+                    return Err(
+                        "확인 질문이 끝나기 전에 약속이 끝나서 AI 없이 할 수 없습니다. \
+                                이유나 내용을 보태어 다시 보내 주세요"
+                            .into(),
+                    );
+                }
             }
             let note = format!(
                 "{} — reason: {} — AI: {}",
@@ -1637,6 +1721,7 @@ pub fn dispatch(api: &AgentApi, method: &str, params: &Value) -> Result<Value, S
                 Utc::now(),
                 task_planner::SETTINGS_FILE.name,
                 edits,
+                questions,
                 &record.via,
                 &note,
             )?;

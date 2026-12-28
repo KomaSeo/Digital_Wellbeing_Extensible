@@ -1818,6 +1818,95 @@ fn a_repeating_appointment_takes_place_on_its_weekdays_and_one_day_can_be_skippe
 }
 
 #[test]
+fn an_appointment_scheduled_without_the_ai_is_checked_again_when_it_is_confirmed() {
+    // The owner: "약속에도 AI 없이 하기 넣어줘 일단 디폴트는 1시간 1번으로 해줄래?"
+    let fixture = harness(true, &["a"]);
+    let now = Utc::now();
+    let start = now + chrono::Duration::hours(3);
+    fixture.advisor.approve.store(false, Ordering::SeqCst);
+    let refused = add_appointment(
+        &fixture,
+        now,
+        appointment_change("dentist", start, 60, None),
+    )
+    .unwrap();
+    assert!(!refused.approved);
+    let dentist = refused.appointment.clone().unwrap();
+    fixture
+        .planner
+        .mark_scheduled(&refused.id, "update-1")
+        .unwrap();
+    let hindrance = |at, update_id: &str, appointment: &crate::Appointment| {
+        fixture
+            .planner
+            .appointment_hindrance(at, update_id, appointment)
+    };
+    assert_eq!(hindrance(now, "update-1", &dentist), None);
+    // Its time went by before the user answered.
+    assert_eq!(
+        hindrance(dentist.end, "update-1", &dentist),
+        Some(AppointmentHindrance::Over)
+    );
+    // Another appointment took its time meanwhile.
+    let mut lunch = dentist.clone();
+    lunch.id = "lunch".into();
+    lunch.title = "lunch".into();
+    fixture
+        .planner
+        .config_store()
+        .update(|config| config.appointments.push(lunch.clone()))
+        .unwrap();
+    assert_eq!(
+        hindrance(now, "update-1", &dentist),
+        Some(AppointmentHindrance::Overlaps("lunch".into()))
+    );
+    // An edit does not overlap the appointment it edits, and needs it on the list.
+    let edited = fixture
+        .planner
+        .review_todo_change(
+            // A record's id is its moment.
+            now + chrono::Duration::seconds(1),
+            TodoChange::EditAppointment {
+                appointment_id: "lunch".into(),
+                appointment: match appointment_change("long lunch", start, 90, None) {
+                    TodoChange::AddAppointment { appointment } => appointment,
+                    _ => unreachable!(),
+                },
+            },
+            "it takes longer",
+            "to-do tab",
+        )
+        .unwrap();
+    assert!(!edited.approved);
+    let long_lunch = edited.appointment.clone().unwrap();
+    fixture
+        .planner
+        .mark_scheduled(&edited.id, "update-2")
+        .unwrap();
+    assert_eq!(hindrance(now, "update-2", &long_lunch), None);
+    fixture
+        .planner
+        .config_store()
+        .update(|config| config.appointments.clear())
+        .unwrap();
+    assert_eq!(
+        hindrance(now, "update-2", &long_lunch),
+        Some(AppointmentHindrance::Gone)
+    );
+
+    // The questions must end before the appointment does, unless it comes again.
+    let TodoChange::AddAppointment { mut appointment } =
+        appointment_change("dentist", start, 60, None)
+    else {
+        unreachable!()
+    };
+    assert!(!appointment.over_before_confirmed(now, (3600, 1)));
+    assert!(appointment.over_before_confirmed(now, (2 * 3600, 3)));
+    appointment.repeat_weekdays = vec![0];
+    assert!(!appointment.over_before_confirmed(now, (2 * 3600, 3)));
+}
+
+#[test]
 fn the_owner_chooses_whether_the_ai_reviews_adding_and_removing_appointments() {
     // The owner: "약속 추가, 제거 시에 AI가 판정할지도 설정 … 할 수 있도록".
     let fixture = harness(true, &["a"]);

@@ -1045,10 +1045,8 @@ function renderLastChange() {
     if (kind === "add" || kind === "edit") {
       buttons.append(el("button", { text: "고쳐서 다시 보내기", onclick: () => reopenForm(record) }));
     }
-    if (kind !== "add_appointment" && kind !== "edit_appointment") {
-      if (record.scheduled_update) box.append(el("div", { class: "meta", text: "예약됨: 정해진 간격으로 정해진 횟수만큼 확인한 뒤 적용됩니다(PC의 설정 탭에서 답합니다)." }));
-      else buttons.append(el("button", { text: "AI 없이 하기(예약, 여러 번 확인)", disabled: !idle(), onclick: () => act("todo_change_schedule", { id: record.id }) }));
-    }
+    if (record.scheduled_update) box.append(el("div", { class: "meta", text: "예약됨: 정해진 간격으로 정해진 횟수만큼 확인한 뒤 적용됩니다(PC의 설정 탭에서 답합니다)." }));
+    else buttons.append(el("button", { text: "AI 없이 하기(예약한 뒤 확인)", disabled: !idle(), onclick: () => act("todo_change_schedule", { id: record.id }) }));
     box.append(buttons);
   }
   main.append(box);

@@ -299,7 +299,8 @@ pub enum ReservationOrigin {
     /// replaces it.
     #[default]
     Settings,
-    /// One to-do change the AI rejected (or could not review) and the user scheduled anyway.
+    /// One to-do or appointment change the AI rejected (or could not review) and the user
+    /// scheduled anyway.
     TodoChange,
     /// One permission of its own ([`put_separately`]), such as a program run with its windows
     /// on the screen; saving the settings file again leaves it alone.
@@ -1162,13 +1163,15 @@ pub fn withdraw_unwanted_additions(
     Ok(unwanted.len())
 }
 
-/// Schedule `edits` of `name` as their own update (a to-do change the AI did not approve),
-/// confirmed as the to-do change numbers in force say. Returns the update.
+/// Schedule `edits` of `name` as their own update (a to-do or appointment change the AI did
+/// not approve), confirmed `questions` times, that many seconds apart: `(seconds, times)`.
+/// Returns the update.
 pub fn schedule(
     data_directory: &Path,
     now: DateTime<Utc>,
     name: &str,
     edits: Vec<Edit>,
+    questions: (i64, usize),
     via: &str,
     note: &str,
 ) -> Result<ScheduledUpdate, String> {
@@ -1178,17 +1181,13 @@ pub fn schedule(
     setting_edits::apply(&mut preview, &edits);
     validate(name, &preview)?;
     let mut reservations = read_reservations(data_directory);
-    let numbers = confirmations(data_directory);
     let reservation = new_reservation(
         now,
         name,
         edits,
         via,
         ReservationOrigin::TodoChange,
-        (
-            numbers.todo_change_interval_seconds(),
-            numbers.todo_change_times(),
-        ),
+        questions,
         note,
     );
     let scheduled = add_scheduled(&mut reservations, reservation);
@@ -1233,6 +1232,14 @@ fn new_reservation(
         note: note.trim().chars().take(500).collect(),
         content: None,
     }
+}
+
+/// The scheduled update `id`, as it waits now.
+pub fn scheduled_update(data_directory: &Path, id: &str) -> Option<Reservation> {
+    read_reservations(data_directory)
+        .scheduled
+        .into_iter()
+        .find(|reservation| reservation.id == id)
 }
 
 /// The user's answer to "is this update really right?". Refused before the question is due.
@@ -2604,6 +2611,7 @@ mod tests {
             start,
             "planner",
             edits,
+            (2 * 3600, 3),
             "to-do tab",
             "add: the AI said no",
         )
@@ -2645,6 +2653,12 @@ mod tests {
                 "todo_change_times": 2, "todo_change_interval_hours": 5,
             } })
         };
+        // A file from before appointments had numbers: one question, an hour later.
+        assert_eq!(confirmations(&data_directory).appointment_change_times(), 1);
+        assert_eq!(
+            confirmations(&data_directory).appointment_change_interval_seconds(),
+            3600
+        );
         // Setup: one question a day for settings updates.
         put(&data_directory, start, "planner", &numbers(1, 24), "", &[]).unwrap();
         protect(&data_directory, start, test_protection()).unwrap();
@@ -2706,7 +2720,34 @@ mod tests {
             24 * 3600
         );
 
-        // A to-do change uses its own numbers.
+        // Asking more often about an appointment is stricter although the file does not name
+        // the number yet; less often is scheduled.
+        let mut asked_about = in_force(&data_directory, "planner");
+        asked_about["confirmations"]["appointment_change_times"] = json!(3);
+        let outcome = put(
+            &data_directory,
+            later,
+            "planner",
+            &asked_about,
+            "settings tab",
+            &[],
+        )
+        .unwrap();
+        assert!(outcome.scheduled.is_empty(), "{outcome:?}");
+        assert_eq!(confirmations(&data_directory).appointment_change_times(), 3);
+        asked_about["confirmations"]["appointment_change_times"] = json!(1);
+        let outcome = put(
+            &data_directory,
+            later,
+            "planner",
+            &asked_about,
+            "settings tab",
+            &[],
+        )
+        .unwrap();
+        assert_eq!(outcome.scheduled.len(), 1, "{outcome:?}");
+
+        // A to-do change is asked about as its caller says.
         let scheduled = schedule(
             &data_directory,
             later,
@@ -2716,6 +2757,7 @@ mod tests {
                 id: "t1".into(),
                 item: Some(json!({ "id": "t1", "title": "Read" })),
             }],
+            (5 * 3600, 2),
             "to-do tab",
             "",
         )

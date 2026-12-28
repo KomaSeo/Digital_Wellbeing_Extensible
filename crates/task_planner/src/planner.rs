@@ -21,12 +21,12 @@ use crate::advisor::{
 };
 use crate::focus_link::{FocusLink, WatchedTask};
 use crate::model::{
-    occurrence_day, series_id, Appointment, AppointmentInput, Assignment, AssignmentSource,
-    AssignmentSpan, ChangeKind, ChangeRecord, DoneRecord, EstimateMiss, ExtensionOffer, GraphPlace,
-    IdleSpan, ListedAppointment, MissCause, PlannerConfig, PlannerState, PlannerStatus,
-    ProposalInput, SplitPart, TaskNotes, TaskStep, TimetableEntry, TimetableKind, TodoChange,
-    TodoChangeRecord, TodoItem, TodoListWrite, TodoReviewKind, UsageRule, WaitingItem,
-    WhenTimeIsUp, APPOINTMENT_GRACE_MINUTES,
+    occurrence_day, series_id, Appointment, AppointmentHindrance, AppointmentInput, Assignment,
+    AssignmentSource, AssignmentSpan, ChangeKind, ChangeRecord, DoneRecord, EstimateMiss,
+    ExtensionOffer, GraphPlace, IdleSpan, ListedAppointment, MissCause, PlannerConfig,
+    PlannerState, PlannerStatus, ProposalInput, SplitPart, TaskNotes, TaskStep, TimetableEntry,
+    TimetableKind, TodoChange, TodoChangeRecord, TodoItem, TodoListWrite, TodoReviewKind,
+    UsageRule, WaitingItem, WhenTimeIsUp, APPOINTMENT_GRACE_MINUTES,
 };
 use crate::outline::Outline;
 use ai_client::JudgeError;
@@ -1731,6 +1731,42 @@ impl TaskPlanner {
             self.start_focus(&appointment)?;
         }
         Ok(())
+    }
+
+    /// What keeps `appointment` (an addition or edit scheduled without the AI as `update_id`)
+    /// from being put in force now. Hours have passed since it was checked last.
+    pub fn appointment_hindrance(
+        &self,
+        now: DateTime<Utc>,
+        update_id: &str,
+        appointment: &Appointment,
+    ) -> Option<AppointmentHindrance> {
+        if appointment.end <= now && !appointment.repeats() {
+            return Some(AppointmentHindrance::Over);
+        }
+        let is_an_edit = self.state.get().todo_changes.iter().any(|record| {
+            record.scheduled_update.as_deref() == Some(update_id)
+                && matches!(record.change, TodoChange::EditAppointment { .. })
+        });
+        let listed = self
+            .config
+            .get()
+            .appointments
+            .iter()
+            .any(|existing| existing.id == appointment.id);
+        if is_an_edit && !listed {
+            return Some(AppointmentHindrance::Gone);
+        }
+        let asked = AppointmentInput {
+            title: appointment.title.clone(),
+            notes: appointment.notes.clone(),
+            start: appointment.start,
+            end: appointment.end,
+            away_from_computer: None,
+            repeat_weekdays: appointment.repeat_weekdays.clone(),
+        };
+        self.overlapping(now, &asked, Some(&appointment.id))
+            .map(|overlapped| AppointmentHindrance::Overlaps(overlapped.title))
     }
 
     /// Note that the user scheduled a change the AI did not approve.
