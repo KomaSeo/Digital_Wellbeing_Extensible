@@ -75,6 +75,10 @@
   nav.tabs { display: flex; gap: 6px; position: sticky; top: 0; z-index: 5; background: var(--background); padding: 8px 0; }
   nav.tabs button { flex: 1; padding: 8px 0; }
   nav.tabs button.on { background: var(--accent); color: var(--accent-text); border-color: var(--accent); font-weight: 600; }
+  nav.pages { display: flex; gap: 6px; padding: 4px 0 8px; }
+  nav.pages button { flex: 1; padding: 6px 0; font-size: 14px; }
+  .actions + .hint { margin-top: 10px; }
+  nav.pages button.on { color: var(--accent); border-color: var(--accent); font-weight: 600; }
   .task { padding: 12px; }
   .task .path { color: var(--accent); font-size: 13px; }
   .task .what { font-size: 18px; font-weight: 600; margin: 2px 0 4px; }
@@ -128,6 +132,8 @@ let status = null;
 // The screen: the tab, the opened to-do, the open form, and what the user typed.
 let ui = {
   tab: app.get("tab") || "work",
+  // The page of the To-do tab: "list", "appointments" or "waiting".
+  todoPage: "list",
   open: null,
   closedGroups: new Set(),
   form: null,
@@ -1022,15 +1028,26 @@ function renderBlock() {
 
 // --- the To-do tab (할 일) --------------------------------------------------------------------
 function renderTodoTab() {
-  main.append(el("div", { class: "actions" }, [
-    el("button", { class: "primary", text: "+ 할 일", onclick: () => openTodoForm("add") }),
-    el("button", { text: "+ 묶음", onclick: () => openTodoForm("add", null, true) }),
-    el("button", { text: "+ 약속", onclick: () => openAppointmentForm(null) }),
+  const count = (list) => " (" + ((planner() && planner()[list]) || []).length + ")";
+  const page = (name, text) => el("button", { class: ui.todoPage === name ? "on" : "", text, onclick: () => { ui.todoPage = name; ui.open = null; render(); window.scrollTo(0, 0); } });
+  main.append(el("nav", { class: "pages" }, [
+    page("list", "할 일 목록 (" + todos().filter((todo) => !todo.group).length + ")"),
+    page("appointments", "약속" + count("appointment_list")),
+    page("waiting", "기다리는 일" + count("waiting")),
   ]));
   renderLastChange();
-  renderList();
-  renderAppointments();
-  renderWaiting();
+  if (ui.todoPage === "appointments") {
+    main.append(el("div", { class: "actions" }, el("button", { class: "primary", text: "+ 약속", onclick: () => openAppointmentForm(null) })));
+    renderAppointments();
+  } else if (ui.todoPage === "waiting") {
+    renderWaiting();
+  } else {
+    main.append(el("div", { class: "actions" }, [
+      el("button", { class: "primary", text: "+ 할 일", onclick: () => openTodoForm("add") }),
+      el("button", { text: "+ 묶음", onclick: () => openTodoForm("add", null, true) }),
+    ]));
+    renderList();
+  }
 }
 
 // The answer to the last to-do change; a refused one may be fixed or done without the AI.
@@ -1087,7 +1104,6 @@ function todoMeta(todo) {
 
 function renderList() {
   const all = todos();
-  main.append(el("h2", { text: "할 일 목록 (" + all.filter((todo) => !todo.group).length + ")" }));
   if (all.length === 0) { main.append(el("p", { class: "weak", text: "목록이 비어 있습니다." })); return; }
   main.append(el("p", { class: "hint" }, [el("span", { class: "ready-mark", text: "▶ 지금 할 수 있음 " }), el("span", { class: "waiting-mark", text: "⏸ 먼저 끝낼 일을 기다림" })]));
   const card = el("div", { class: "card" });
@@ -1161,6 +1177,7 @@ function orderButtons(todo) {
 // --- the to-do form ----------------------------------------------------------------------------
 function openTodoForm(kind, todo, group) {
   todo = todo || {};
+  ui.todoPage = "list";
   ui.form = {
     type: "todo", kind, todo, group: kind === "add" ? !!group : !!todo.group,
     title: todo.title || "", notes: todo.notes || "", constraints: todo.constraints || "",
@@ -1394,7 +1411,6 @@ function renderSplit() {
 const WEEKDAY_NAMES = ["월", "화", "수", "목", "금", "토", "일"];
 function renderAppointments() {
   const listed = (planner() && planner().appointment_list) || [];
-  main.append(el("h2", { text: "약속 (" + listed.length + ")" }));
   main.append(el("p", { class: "hint", text: "약속은 시간이 정해진 일(만남, 수업, 병원)입니다. 약속 시간이 되면 하던 일 대신 약속이 저절로 시작되고, 끝나는 시각에 저절로 끝납니다. 약속을 받을지는 AI가 설정의 약속 규칙에 따라 정합니다." }));
   if (!listed.length) return;
   const card = el("div", { class: "card" });
@@ -1469,7 +1485,6 @@ function renderAppointmentForm() {
 // --- waiting for others (기다리는 일) -------------------------------------------------------------
 function renderWaiting() {
   const waiting = (planner() && planner().waiting) || [];
-  main.append(el("h2", { text: "기다리는 일 (" + waiting.length + ")" }));
   main.append(el("p", { class: "hint", text: "남에게서 기다리는 것(답장, 택배, 결제)입니다. AI는 이것을 할 일로 고르지 않습니다. 오면 \"답이 왔다\"를 누르세요. 그 처리가 할 일이 됩니다. 확인할 날이 되면 \"확인하기\" 할 일로 바뀝니다." }));
   const card = el("div", { class: "card" });
   for (const item of waiting) {

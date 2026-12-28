@@ -41,9 +41,21 @@ const YELLOW: egui::Color32 = egui::Color32::from_rgb(200, 150, 40);
 /// Where the thread asking for "빈칸 자동 채우기" leaves the agent's answer.
 type FillAnswer = std::sync::Arc<parking_lot::Mutex<Option<Result<serde_json::Value, String>>>>;
 
+/// Responsibility: Name the pages of the To-do tab (the owner: "할일 탭의 할일 목록, 약속,
+/// 기다리는 일을 서로 다른 탭으로 만들어줘").
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum TodoPage {
+    #[default]
+    List,
+    Appointments,
+    Waiting,
+}
+
 /// Responsibility: Keep what the user types into the To-do tab's forms.
 #[derive(Default)]
 pub struct TodoUiState {
+    /// The page of the To-do tab in view.
+    page: TodoPage,
     /// "빈칸 자동 채우기": the AI's answer while it is coming (the request runs on its own
     /// thread so the window keeps drawing), and the last error.
     fill: Option<FillAnswer>,
@@ -419,7 +431,8 @@ impl FocusApp {
         }
     }
 
-    /// The To-do tab: the to-do list (adding, editing, removing) and the appointments.
+    /// The To-do tab: the to-do list (adding, editing, removing), the appointments and what the
+    /// user waits for, each on a page of its own.
     pub(crate) fn todo_tab(&mut self, ui: &mut egui::Ui, status: &Status) {
         self.planner_header_ui(ui, status);
         let Some(planner) = status.planner.clone() else {
@@ -427,9 +440,29 @@ impl FocusApp {
             return;
         };
         self.split_window_ui(ui.ctx());
-        self.list_ui(ui, &planner);
-        self.appointments_ui(ui, &planner);
-        self.waiting_ui(ui, &planner);
+        ui.horizontal_wrapped(|ui| {
+            let todo_count = planner.open_todos.iter().filter(|todo| !todo.group).count();
+            for (page, label) in [
+                (TodoPage::List, format!("할 일 목록 ({todo_count})")),
+                (
+                    TodoPage::Appointments,
+                    format!("약속 ({})", planner.appointment_list.len()),
+                ),
+                (
+                    TodoPage::Waiting,
+                    format!("기다리는 일 ({})", planner.waiting.len()),
+                ),
+            ] {
+                ui.selectable_value(&mut self.todo_ui.page, page, label);
+            }
+        });
+        ui.add_space(4.0);
+        match self.todo_ui.page {
+            TodoPage::List => self.list_ui(ui, &planner),
+            TodoPage::Appointments => self.appointments_ui(ui, &planner),
+            TodoPage::Waiting => self.waiting_ui(ui, &planner),
+        }
+        self.closed_answer_ui(ui);
         self.answer_window_ui(ui.ctx());
     }
 
@@ -442,6 +475,7 @@ impl FocusApp {
         );
         if ui.link("할 일 탭 열기").clicked() {
             self.tab = Tab::Todo;
+            self.todo_ui.page = TodoPage::List;
         }
         // A task typed in an older version may still be running.
         if status.session_active && !status.task.trim().is_empty() {
@@ -921,7 +955,6 @@ impl FocusApp {
     /// ("답이 왔다"); on its day to check, it becomes a to-do to check on it by itself.
     fn waiting_ui(&mut self, ui: &mut egui::Ui, planner: &PlannerStatus) {
         let idle = !self.pending.load(Ordering::SeqCst);
-        crate::style::section(ui, format!("기다리는 일 ({})", planner.waiting.len()));
         ui.small(
             "남에게서 기다리는 것(답장, 택배, 결재)입니다. AI는 이것을 할 일로 고르지 않습니다. 오면 \
              \"답이 왔다\"를 누르세요. 그 처리가 할 일이 됩니다. 확인할 날이 되면 \"확인하기\" 할 일로 \
@@ -1465,6 +1498,7 @@ impl FocusApp {
         };
         self.todo_ui.editing = Some(todo.id.clone());
         self.todo_ui.form_open = true;
+        self.todo_ui.page = TodoPage::List;
     }
 
     /// Open the form to add a to-do (or, `group`, a group) into the group `parent`.
@@ -1715,20 +1749,17 @@ impl FocusApp {
     /// The to-do list: an outline of groups and to-dos (or a graph of them), each with details
     /// and change buttons, and the form to add one.
     fn list_ui(&mut self, ui: &mut egui::Ui, planner: &PlannerStatus) {
-        let count = planner.open_todos.iter().filter(|todo| !todo.group).count();
-        crate::style::section_with(ui, format!("할 일 목록 ({count})"), |ui| {
-            let (label, hint) = if self.todo_ui.graph_view {
-                ("목록으로 보기", "묶음과 할 일을 줄로 보고, 끌어서 옮깁니다")
-            } else {
-                (
-                    "그래프로 보기",
-                    "묶음은 틀, 순서는 선으로 보고, 상자를 원하는 곳에 놓고 점을 이어 순서를 정합니다",
-                )
-            };
-            if ui.button(label).on_hover_text(hint).clicked() {
-                self.todo_ui.graph_view = !self.todo_ui.graph_view;
-            }
-        });
+        let (label, hint) = if self.todo_ui.graph_view {
+            ("목록으로 보기", "묶음과 할 일을 줄로 보고, 끌어서 옮깁니다")
+        } else {
+            (
+                "그래프로 보기",
+                "묶음은 틀, 순서는 선으로 보고, 상자를 원하는 곳에 놓고 점을 이어 순서를 정합니다",
+            )
+        };
+        if ui.button(label).on_hover_text(hint).clicked() {
+            self.todo_ui.graph_view = !self.todo_ui.graph_view;
+        }
         if self.todo_ui.graph_view {
             self.graph_ui(ui, planner);
         } else {
@@ -1765,7 +1796,6 @@ impl FocusApp {
             self.todo_ui.fill_message = None;
         }
         self.add_buttons_ui(ui);
-        self.closed_answer_ui(ui);
     }
 
     fn todo_details_ui(&mut self, ui: &mut egui::Ui, todo: &TodoItem, planner: &PlannerStatus) {
@@ -1841,6 +1871,11 @@ impl FocusApp {
 
     /// Open the form a rejected change came from, filled with what was sent.
     fn reopen_form(&mut self, record: &TodoChangeRecord) {
+        self.todo_ui.page = if record.change.is_about_an_appointment() {
+            TodoPage::Appointments
+        } else {
+            TodoPage::List
+        };
         let from_draft = |draft: &task_planner::ProposalInput| TodoForm {
             title: draft.title.clone(),
             notes: draft.notes.clone(),
@@ -1920,6 +1955,7 @@ impl FocusApp {
 
     /// Open the form to add a to-do, with `title` filled in (from the block prompt).
     pub(crate) fn open_add_form(&mut self, title: &str) {
+        self.todo_ui.page = TodoPage::List;
         self.todo_ui.form = TodoForm {
             title: title.to_string(),
             ..Default::default()
@@ -2257,15 +2293,23 @@ impl FocusApp {
         }
     }
 
-    /// A "no" whose window was closed, with its buttons, below the list.
+    /// A "no" whose window was closed, with its buttons, at the end of the page it is about.
     fn closed_answer_ui(&mut self, ui: &mut egui::Ui) {
         let closed = self.todo_ui.answer_closed.clone();
+        let page = self.todo_ui.page;
         let refused = self
             .shared
             .lock()
             .todo_change
             .as_ref()
-            .is_some_and(|record| !record.approved && Some(&record.id) == closed.as_ref());
+            .is_some_and(|record| {
+                let its_page = if record.change.is_about_an_appointment() {
+                    TodoPage::Appointments
+                } else {
+                    TodoPage::List
+                };
+                !record.approved && Some(&record.id) == closed.as_ref() && page == its_page
+            });
         if refused {
             self.last_change_ui(ui);
         }
@@ -2386,7 +2430,6 @@ impl FocusApp {
         let listed = &planner.appointment_list;
         let appointments: Vec<&task_planner::Appointment> =
             listed.iter().map(|listed| &listed.next).collect();
-        crate::style::section(ui, format!("약속 ({})", appointments.len()));
         ui.small(if self.todo_ui.appointment_reviewed {
             "약속은 시간이 정해진 일(만남, 수업, 병원)입니다. 약속 시간이 되면 하던 일 대신 약속이 \
              저절로 시작되고, 끝나는 시각에 저절로 끝납니다. 약속을 받을지는 AI가 설정의 약속 규칙에 \
