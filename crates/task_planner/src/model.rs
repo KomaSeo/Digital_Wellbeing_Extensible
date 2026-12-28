@@ -97,7 +97,7 @@ pub struct UsageRule {
 }
 
 impl UsageRule {
-    /// The rules that say something, one per line, for a review that reads them all.
+    /// The rules that say something, one per line, as one text.
     pub fn list_text(rules: &[UsageRule]) -> String {
         crate::advisor::usable(rules)
             .map(|rule| format!("- {}", rule.text()))
@@ -325,11 +325,12 @@ pub struct PlannerConfig {
     /// The owner's program usage rules ([`UsageRule`]); like the life rules they change only
     /// in the settings (scheduled in strict mode).
     pub usage_rules: Vec<UsageRule>,
-    /// The owner's rules for privacy requests (`ai_window_check::privacy`), in the form of the
-    /// program usage rules (the owner: "privacy 요청을 받아들이는 규칙도 프로그램 사용 규칙과
-    /// 동일한 형태로 작성할 수 있도록 해줘"). The review of a request reads all of them and
-    /// decides itself which conditions fit.
-    pub privacy_rules: Vec<UsageRule>,
+    /// The owner's rules for privacy requests (`ai_window_check::privacy`), one text like the
+    /// life rules (the owner: "생활 규칙 처럼 하나의 통문장으로 바꿔줘"). The review of a
+    /// request reads all of it and decides itself what applies. Up to rc.167 a list of
+    /// [`UsageRule`]s, which is read as one line per rule.
+    #[serde(deserialize_with = "text_or_rule_list")]
+    pub privacy_rules: String,
     /// The owner's standing rules for how time is spent ("no leisure before
     /// 18:00 on weekdays", "a 30-minute break after two hours of work"). Every
     /// AI decision of the planner follows them. They change only in the settings
@@ -368,6 +369,20 @@ pub struct StrictHours {
     /// it starts, e.g. `"01234 09:00-18:00"`. An end not later than the start is the next
     /// day's (`"0123456 22:00-07:00"`).
     pub times: Vec<String>,
+}
+
+/// A rules text, also from a file in which it was still a list of [`UsageRule`]s.
+fn text_or_rule_list<'de, D: serde::Deserializer<'de>>(source: D) -> Result<String, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Written {
+        Text(String),
+        List(Vec<UsageRule>),
+    }
+    Ok(match Written::deserialize(source)? {
+        Written::Text(text) => text,
+        Written::List(rules) => UsageRule::list_text(&rules),
+    })
 }
 
 impl PlannerConfig {

@@ -1159,8 +1159,8 @@ fn the_usage_rules_are_chosen_when_the_task_starts(session: u32) {
 }
 
 /// Real AI: a privacy request is approved for the website the to-do needs and refused for
-/// entertainment, and the owner's rules decide over both (the owner: "privacy 요청을 받아들이는
-/// 규칙도 프로그램 사용 규칙과 동일한 형태로 작성할 수 있도록 해줘"). One to-do and no life
+/// entertainment, and the owner's rules, one text, decide over both (the owner: "생활 규칙 처럼
+/// 하나의 통문장으로 바꿔줘"). One to-do and no life
 /// rules, so the answers hold at any hour.
 fn privacy_is_for_what_the_task_needs_and_the_rules_allow(session: u32) {
     call_value(
@@ -1170,10 +1170,8 @@ fn privacy_is_for_what_the_task_needs_and_the_rules_allow(session: u32) {
             "todos": [todo("v-clinic", "심리 상담 예약하기",
                 "마음상담소 웹사이트에서 이번 달 상담을 예약하고 사전 질문지를 낸다.", None, 3)],
             "life_rules": "",
-            "privacy_rules": [
-                { "id": "u-bank", "when": "은행이나 증권 웹사이트일 경우", "rule": "허용하지 않음" },
-                { "id": "u-mail", "when": "상담이나 병원 일일 경우", "rule": "카카오톡을 허용" },
-            ] } }),
+            "privacy_rules": "은행이나 증권 웹사이트는 허용하지 않는다. 상담이나 병원 일을 할 때는 \
+                카카오톡을 허용한다." } }),
     )
     .unwrap();
     wait_for(Duration::from_secs(15), || {
@@ -1228,6 +1226,31 @@ fn privacy_is_for_what_the_task_needs_and_the_rules_allow(session: u32) {
     let id = &status.privacy[0].id;
     let status = call(session, "end_privacy", json!({ "id": id })).unwrap();
     assert_eq!(status.privacy.len(), 1);
+    // The owner's own examples, with no rules: the game that is the to-do is kept private,
+    // a service that holds everything only when free use of it is the to-do.
+    let game = json!({ "kind": "app", "process": "stardew valley.exe" });
+    let everything = json!({ "kind": "site", "keyword": "Instagram" });
+    for (id, title, target, expected) in [
+        ("v-game", "스타듀 밸리 하기", &game, true),
+        ("v-post", "인스타에 가게 홍보 글 올리기", &everything, false),
+        ("v-feed", "인스타 피드 아무거나 구경하기", &everything, true),
+    ] {
+        let _ = call(
+            session,
+            "request_change",
+            json!({ "request": { "kind": "not_finished" }, "reason": "stopping here" }),
+        );
+        assert_eq!(assign(session, &[todo(id, title, "", None, 3)], ""), id);
+        let status = call(
+            session,
+            "request_privacy",
+            json!({ "target": target, "purpose": "내가 하는 모습을 보여 주기 싫어서" }),
+        )
+        .unwrap();
+        let entry = status.last_access.expect("the answer");
+        println!("{title}: {} — {}", entry.is_approved(), entry.message);
+        assert_eq!(entry.is_approved(), expected, "{title}: {}", entry.message);
+    }
 }
 
 /// Real AI: "빈칸 자동 채우기" suggests the empty fields of a to-do being written and saves

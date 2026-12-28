@@ -1522,7 +1522,7 @@ pub fn dispatch(api: &AgentApi, method: &str, params: &Value) -> Result<Value, S
             let target: GrantTarget = serde_json::from_value(params["target"].clone())
                 .map_err(|error| format!("params.target: {error}"))?;
             let rules = api.planner.as_ref().map_or_else(String::new, |planner| {
-                task_planner::UsageRule::list_text(&planner.config_store().get().privacy_rules)
+                planner.config_store().get().privacy_rules.clone()
             });
             let entry = api
                 .monitor

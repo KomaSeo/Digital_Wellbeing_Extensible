@@ -1003,7 +1003,8 @@ async function sendChange(todo, overEstimate, doneAtOnce) {
   }
   const request = choice === "extend" ? { kind: "extend", minutes: Number(ui.extendMinutes) || 30 } : { kind: choice };
   if (choice === "not_finished" && overEstimate && ui.missCause) await sendEstimateMiss(todo, overEstimate);
-  const result = await act("request_change", { request, reason: ui.reason }, "AI가 정하는 중…");
+  const result = await act("request_change", { request, reason: ui.reason },
+    doneAtOnce || choice === "not_finished" ? "기록하는 중…" : "AI가 정하는 중…");
   if (result && result.last_decision) { ui.reason = ""; ui.choice = null; ui.missCause = null; ui.situation = null; render(); }
 }
 

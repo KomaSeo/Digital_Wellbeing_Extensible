@@ -64,6 +64,16 @@ impl Edit {
         }
     }
 
+    /// An edit of a list where `file` now holds a text: the setting was a list when an older
+    /// version made the edit. Applying it would throw the text away.
+    pub fn is_for_a_former_list(&self, file: &Value) -> bool {
+        let place = self
+            .path()
+            .iter()
+            .try_fold(file, |value, key| value.get(key));
+        !matches!(self, Edit::Set { .. }) && place.is_some_and(Value::is_string)
+    }
+
     /// e.g. `always_allow: + steam.exe`, for the Settings tab and the logs.
     pub fn describe(&self) -> String {
         let path = self.path().join(".");

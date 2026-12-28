@@ -54,7 +54,7 @@ impl GrantTarget {
         match self {
             Self::App { process } => normalize_process_name(process_name) == *process,
             Self::Site { keyword } => {
-                config.is_browser(process_name) && contains_ignore_case(title, keyword)
+                config.is_browser(process_name) && page_contains(title, keyword)
             }
         }
     }
@@ -65,7 +65,7 @@ impl GrantTarget {
             Self::App { process } => key == process,
             Self::Site { keyword } => key
                 .split_once('|')
-                .is_some_and(|(_, title)| contains_ignore_case(title, keyword)),
+                .is_some_and(|(_, title)| page_contains(title, keyword)),
         }
     }
 
@@ -77,8 +77,12 @@ impl GrantTarget {
     }
 }
 
-fn contains_ignore_case(haystack: &str, needle: &str) -> bool {
-    haystack.to_lowercase().contains(&needle.to_lowercase())
+/// Is `keyword` in the page's own title? The name the browser adds does not count: "google"
+/// would otherwise mean every page in Google Chrome.
+fn page_contains(title: &str, keyword: &str) -> bool {
+    browser_pages::without_browser_name(title)
+        .to_lowercase()
+        .contains(&keyword.to_lowercase())
 }
 
 /// Responsibility: Say how long the user asks for access.

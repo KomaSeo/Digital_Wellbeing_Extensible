@@ -1356,6 +1356,25 @@ fn write_setting(data_directory: &Path, file: &str, content: &Value) -> Result<(
 
 /// The scheduled updates; edits an older version kept "until the lock ends" join them as
 /// updates scheduled when they were saved.
+fn is_for_a_former_list(data_directory: &Path, reservation: &Reservation) -> bool {
+    // Only list edits need the file read.
+    if !reservation
+        .edits
+        .iter()
+        .any(|edit| !matches!(edit, Edit::Set { .. }))
+    {
+        return false;
+    }
+    file_of(&reservation.name)
+        .and_then(|file| normalize(&reservation.name, &read_json(&data_directory.join(file))))
+        .is_ok_and(|in_force| {
+            reservation
+                .edits
+                .iter()
+                .any(|edit| edit.is_for_a_former_list(&in_force))
+        })
+}
+
 fn read_reservations(data_directory: &Path) -> Reservations {
     let mut reservations: Reservations = fs::read_to_string(data_directory.join(RESERVATIONS_FILE))
         .ok()
@@ -1402,6 +1421,22 @@ fn read_reservations(data_directory: &Path) -> Reservations {
                 converted = true;
             }
         }
+    }
+    // Updates of a setting that was a list when they were scheduled and is one text now
+    // (`privacy_rules` up to rc.167) cannot be applied any more: they end here.
+    let (former, scheduled): (Vec<Reservation>, Vec<Reservation>) =
+        std::mem::take(&mut reservations.scheduled)
+            .into_iter()
+            .partition(|reservation| is_for_a_former_list(data_directory, reservation));
+    reservations.scheduled = scheduled;
+    for reservation in &former {
+        record(
+            &mut reservations,
+            reservation,
+            ReservationOutcome::Withdrawn,
+            Utc::now(),
+        );
+        converted = true;
     }
     if converted {
         let _ = write_reservations(data_directory, &reservations);
@@ -2763,6 +2798,58 @@ mod tests {
         )
         .unwrap();
         assert_eq!(scheduled.first_question_at, later + Duration::hours(5));
+    }
+
+    #[test]
+    fn a_list_that_became_a_text_keeps_its_rules_and_ends_its_waiting_list_edits() {
+        // `privacy_rules` was a list of rules up to rc.167.
+        let data_directory = temp_dir("former_list");
+        let now = Utc::now();
+        fs::write(
+            data_directory.join("planner.json"),
+            json!({ "life_rules": "a", "privacy_rules": [
+                { "id": "u1", "when": "은행일 경우", "rule": "허용하지 않음" },
+                { "id": "u2", "when": "", "rule": "" },
+                { "id": "u3", "when": "병원 일일 경우", "rule": "메신저를 허용" } ] })
+            .to_string(),
+        )
+        .unwrap();
+        let rules_now = || {
+            normalize("planner", &in_force(&data_directory, "planner")).unwrap()["privacy_rules"]
+                .clone()
+        };
+        let kept = "- 은행일 경우 → 허용하지 않음\n- 병원 일일 경우 → 메신저를 허용";
+        assert_eq!(rules_now(), kept);
+        let removal = Edit::PutListItem {
+            path: vec!["privacy_rules".into()],
+            id: "u1".into(),
+            item: None,
+        };
+        let life_rules = Edit::Set {
+            path: vec!["life_rules".into()],
+            value: json!("b"),
+        };
+        let mut reservations = Reservations::default();
+        for edit in [removal, life_rules] {
+            reservations.scheduled.push(new_reservation(
+                now,
+                "planner",
+                vec![edit],
+                "settings tab",
+                ReservationOrigin::Settings,
+                (7200, 3),
+                "",
+            ));
+        }
+        write_reservations(&data_directory, &reservations).unwrap();
+        for _ in 0..2 {
+            let read = read_reservations(&data_directory);
+            assert_eq!(read.scheduled.len(), 1);
+            assert_eq!(read.scheduled[0].describe(), ["life_rules = b"]);
+            assert_eq!(read.history.len(), 1);
+            assert_eq!(read.history[0].outcome, ReservationOutcome::Withdrawn);
+        }
+        assert_eq!(rules_now(), kept);
     }
 
     #[test]

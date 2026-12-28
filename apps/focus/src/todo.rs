@@ -1550,7 +1550,14 @@ impl FocusApp {
                     }
                     if !idle {
                         ui.spinner();
-                        ui.label("AI가 정하는 중…");
+                        // "다 못 했다" is never reviewed.
+                        let without_ai =
+                            done_at_once || self.choice == ChangeChoice::NotFinished;
+                        ui.label(if without_ai {
+                            "기록하는 중…"
+                        } else {
+                            "AI가 정하는 중…"
+                        });
                     }
                 });
                 if idle && !done_at_once && !enough {

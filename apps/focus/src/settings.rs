@@ -1828,19 +1828,22 @@ impl SettingsTab {
         crate::style::section(ui, "프라이버시 요청 규칙");
         ui.label(
             "차단 탭의 프라이버시 요청(이 할 일을 하는 동안 AI가 어떤 앱이나 웹사이트를 보지 않게 \
-             해 달라는 요청)을 AI가 심사할 때 따를 규칙입니다. AI는 요청마다 이 목록을 모두 보고, \
-             적용할 때가 맞는 규칙을 따릅니다. 비어 있으면 AI가 그 앱이나 웹사이트가 지금 할 일에 \
-             필요한지, 보여 주기 싫을 만한 내용인지를 보고 정합니다.",
+             해 달라는 요청)을 AI가 심사할 때 따를 규칙입니다. AI는 요청마다 이 글을 모두 읽고, 그 \
+             요청에 맞는 규칙을 따릅니다. 비어 있으면 AI가 두 가지를 보고 \
+             정합니다. 그 앱이나 웹사이트가 지금 할 일과 분명히 관련 있는지와, 그 안에서 딴짓을 할 수 \
+             있는지입니다. 그래서 할 일이 어떤 게임이면 그 게임은 허용되고, Google이나 Instagram처럼 \
+             무엇이든 할 수 있는 곳은 거의 거절됩니다.",
         );
         if let Some(drafts) = &mut self.drafts {
-            ui.push_id("privacy_rules", |ui| {
-                usage_rules_ui(
-                    ui,
-                    &mut drafts.planner.privacy_rules,
-                    "예: 병원이나 상담 일일 경우",
-                    "예: 예약 웹사이트와 메신저를 허용",
-                );
-            });
+            ui.add(
+                egui::TextEdit::multiline(&mut drafts.planner.privacy_rules)
+                    .desired_rows(4)
+                    .desired_width(f32::INFINITY)
+                    .hint_text(
+                        "예: 병원이나 상담 일을 할 때는 예약 웹사이트와 메신저를 허용한다. 은행 \
+                         웹사이트는 허용하지 않는다.",
+                    ),
+            );
         }
         self.block_bar(ui, &PRIVACY_RULES, snapshot, protected);
 
@@ -2834,7 +2837,7 @@ impl SettingsTab {
                 } else {
                     (GREEN, "적용하면 바로")
                 };
-                let described = if [USAGE_RULES.id, PRIVACY_RULES.id].contains(&block.id) {
+                let described = if block.id == USAGE_RULES.id {
                     usage_rule_edit_text(edit, &current[index], &in_force)
                 } else if block.id == CHEAT.id {
                     cheat::edit_text(edit)
