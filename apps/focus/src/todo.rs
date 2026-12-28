@@ -105,8 +105,8 @@ pub struct TodoUiState {
     /// The settings are not protected yet: editing and removing a to-do take effect at once,
     /// without the AI (set each frame from the status).
     without_review: bool,
-    /// Which kinds of to-do change the AI reviews now: in strict mode the owner's switches,
-    /// in the setup stage none.
+    /// Which kinds of to-do change and of done report the AI reviews now: in strict mode the
+    /// owner's switches, in the setup stage none.
     ai_reviews: task_planner::TodoReviews,
     /// Adding an appointment goes to the AI (the owner's switch; on by default, and in force
     /// outside strict mode too).
@@ -301,6 +301,15 @@ impl TodoForm {
     }
 }
 
+/// Why a done report is taken without the AI: the setup stage, or the owner's switch.
+fn done_at_once_hint(setup_stage: bool) -> &'static str {
+    if setup_stage {
+        "엄격 모드가 아니라서 AI 없이 바로 끝낸 것으로 기록됩니다"
+    } else {
+        "설정의 심사 범위에서 완료 심사를 꺼 두어서 AI 없이 바로 끝낸 것으로 기록됩니다"
+    }
+}
+
 impl FocusApp {
     /// What both tabs show first: a scheduled update waiting for an answer, and the setup
     /// stage's notice.
@@ -308,7 +317,15 @@ impl FocusApp {
         self.todo_ui.without_review = !status.settings_protected;
         self.todo_ui.ai_reviews = match &status.planner {
             Some(planner) if status.settings_protected => planner.todo_reviews,
-            _ => task_planner::TodoReviews::default(),
+            _ => task_planner::TodoReviews {
+                add: false,
+                edit: false,
+                remove: false,
+                appointment_add: false,
+                appointment_remove: false,
+                todo_done: false,
+                appointment_done: false,
+            },
         };
         self.todo_ui.appointment_reviewed = status
             .planner
@@ -774,7 +791,7 @@ impl FocusApp {
             .as_ref()
             .map(|todo| current_time(planner, todo))
             .filter(|time| time.over_by.is_some());
-        self.change_ui(ui, current_todo.as_ref(), over_estimate, assignment.at);
+        self.change_ui(ui, current_todo.as_ref(), over_estimate, assignment);
     }
 
     /// The current to-do went over its estimate: say so, and let the user write a new one
@@ -1395,7 +1412,7 @@ impl FocusApp {
         ui: &mut egui::Ui,
         current_todo: Option<&TodoItem>,
         over_estimate: Option<TodoTime>,
-        started_at: DateTime<Utc>,
+        assignment: &task_planner::Assignment,
     ) {
         let idle = !self.pending.load(Ordering::SeqCst);
         // The answer to the request sent last has come (or the request failed): an answer
@@ -1433,9 +1450,14 @@ impl FocusApp {
                 {
                     self.reason = reason_start(self.choice).to_string();
                 }
-                // Outside strict mode "끝냈다" is taken at once, with no reason needed.
-                let done_at_once =
-                    self.todo_ui.without_review && self.choice == ChangeChoice::Done;
+                // Outside strict mode, or with this review turned off, "끝냈다" is taken at
+                // once, with no reason needed.
+                let done_reviewed = if assignment.appointment_id.is_some() {
+                    self.todo_ui.ai_reviews.appointment_done
+                } else {
+                    self.todo_ui.ai_reviews.todo_done
+                };
+                let done_at_once = !done_reviewed && self.choice == ChangeChoice::Done;
                 match self.choice {
                     ChangeChoice::NotFinished => {
                         ui.small(
@@ -1473,7 +1495,7 @@ impl FocusApp {
                         .desired_rows(2)
                         .desired_width(f32::INFINITY)
                         .hint_text(if done_at_once {
-                            "엄격 모드가 아니라서 AI 없이 바로 끝낸 것으로 기록됩니다"
+                            done_at_once_hint(self.todo_ui.without_review)
                         } else if self.choice == ChangeChoice::Done {
                             "무엇을 끝냈는지 적으세요. 증거는 필요 없고, AI는 이 말을 믿습니다"
                         } else {
@@ -1540,7 +1562,7 @@ impl FocusApp {
                 }
                 // The answer to the last request during this task.
                 let decision = self.shared.lock().decision.clone();
-                if let Some(decision) = decision.filter(|decision| decision.at >= started_at) {
+                if let Some(decision) = decision.filter(|decision| decision.at >= assignment.at) {
                     self.decision_ui(ui, &decision);
                 }
             });

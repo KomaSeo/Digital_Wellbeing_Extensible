@@ -78,7 +78,7 @@ impl TaskPlanner {
         todo_id: Option<&str>,
         request: ChangeKind,
         reason: &str,
-        with_review: bool,
+        protected: bool,
     ) -> Result<ChangeRecord, PlannerError> {
         let _busy = self.busy.try_lock().ok_or(PlannerError::Busy)?;
         let state = self.state.get();
@@ -89,8 +89,10 @@ impl TaskPlanner {
             .standing_choice(&state, now)
             .ok_or(PlannerError::NothingOffered)?;
         let reason = reason.trim();
-        let at_once = request == ChangeKind::AlreadyDone && !with_review;
-        if !at_once && reason.chars().count() < MIN_REASON_CHARS {
+        let unreviewed = (request == ChangeKind::AlreadyDone)
+            .then(|| self.unreviewed_completion(protected, false))
+            .flatten();
+        if unreviewed.is_none() && reason.chars().count() < MIN_REASON_CHARS {
             return Err(PlannerError::ReasonTooShort);
         }
         if request == ChangeKind::Repick {
@@ -109,10 +111,10 @@ impl TaskPlanner {
             .iter()
             .find(|todo| todo.id == candidate.todo_id)
             .ok_or_else(|| PlannerError::UnknownTodo(candidate.todo_id.clone()))?;
-        let review = if at_once {
+        let review = if let Some(reply) = unreviewed {
             Review {
                 approved: true,
-                reply: "엄격 모드가 아니어서 AI 심사 없이 이미 처리한 것으로 기록했습니다.".into(),
+                reply: reply.into(),
                 ..Default::default()
             }
         } else {

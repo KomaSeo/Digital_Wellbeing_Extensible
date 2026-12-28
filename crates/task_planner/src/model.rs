@@ -381,7 +381,7 @@ impl PlannerConfig {
     }
 }
 
-/// Responsibility: Say which kinds of to-do change the AI reviews in strict mode
+/// Responsibility: Say which kinds of to-do change and of done report the AI reviews in strict mode
 /// (planner.json `todo_reviews`).
 ///
 /// The owner: "할 일 추가 고치기 지우기를 심사할지 여부도 유저가 각각 결정하게 해주고 … 디폴트는
@@ -400,6 +400,13 @@ pub struct TodoReviews {
     /// Removing an appointment, or skipping one day of a repeating one, in strict mode. Off
     /// by default, as before this switch.
     pub appointment_remove: bool,
+    /// "끝냈다" and "이미 처리했어요" about a to-do, in strict mode (the owner: "약속 혹은
+    /// 할일의 완료 판정을 할 것인지 역시 심사 범위 설정을 할 수 있도록 만들어줘"). On by
+    /// default, as before this switch.
+    pub todo_done: bool,
+    /// "끝냈다" during an appointment, which ends it early, in strict mode. On by default, as
+    /// before this switch.
+    pub appointment_done: bool,
 }
 
 impl Default for TodoReviews {
@@ -410,6 +417,8 @@ impl Default for TodoReviews {
             remove: false,
             appointment_add: true,
             appointment_remove: false,
+            todo_done: true,
+            appointment_done: true,
         }
     }
 }
@@ -432,6 +441,8 @@ impl TodoReviews {
             remove: true,
             appointment_add: true,
             appointment_remove: true,
+            todo_done: true,
+            appointment_done: true,
         }
     }
 }

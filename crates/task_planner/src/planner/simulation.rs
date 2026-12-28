@@ -688,10 +688,14 @@ impl Sandbox {
         }
         let before = self.current();
         let label = request_label(request);
-        match self
-            .planner
-            .request_change(self.clock, request.clone(), reason)
-        {
+        // The simulation runs as in strict mode.
+        let answer = if *request == ChangeKind::Done {
+            self.planner.report_done(self.clock, reason, true)
+        } else {
+            self.planner
+                .request_change(self.clock, request.clone(), reason)
+        };
+        match answer {
             Ok(record) => {
                 if record.approved {
                     self.apply_writes(&record.list_writes);

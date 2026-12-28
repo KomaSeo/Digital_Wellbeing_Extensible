@@ -211,6 +211,7 @@ impl FocusApp {
     /// The open form, when it is about `todo_id` (`None`: about the offer as a whole).
     fn offer_form_ui(&mut self, ui: &mut egui::Ui, idle: bool, todo_id: Option<&str>) {
         let without_review = self.todo_ui.without_review;
+        let done_reviewed = self.todo_ui.ai_reviews.todo_done;
         let Some(form) = self
             .todo_ui
             .offer_form
@@ -219,8 +220,9 @@ impl FocusApp {
         else {
             return;
         };
-        // Outside strict mode "이미 처리했어요" is taken at once, with no reason needed.
-        let at_once = without_review && form.request == ChangeKind::AlreadyDone;
+        // Outside strict mode, or with this review turned off, "이미 처리했어요" is taken at
+        // once, with no reason needed.
+        let at_once = !done_reviewed && form.request == ChangeKind::AlreadyDone;
         let (explanation, label, hint, send) = match form.request {
             ChangeKind::AlreadyDone => (
                 "이미 끝낸 일로 기록합니다. 다른 후보가 있으면 그대로 남고, 없으면 AI가 다시 고릅니다.",
@@ -230,7 +232,7 @@ impl FocusApp {
                     "언제, 어디서 했는지(4글자 이상)"
                 },
                 if at_once {
-                    "엄격 모드가 아니라서 AI 없이 바로 끝낸 것으로 기록됩니다"
+                    super::done_at_once_hint(without_review)
                 } else {
                     "증거는 필요 없고, AI는 이 말을 믿습니다"
                 },

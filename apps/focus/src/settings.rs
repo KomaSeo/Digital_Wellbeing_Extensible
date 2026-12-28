@@ -213,6 +213,20 @@ const APPOINTMENT_REMOVE_REVIEW: Block = Block {
     paths: &[&["todo_reviews", "appointment_remove"]],
     has_default: false,
 };
+const TODO_DONE_REVIEW: Block = Block {
+    id: "todo_done_review",
+    title: "심사 범위: 할 일 완료",
+    file: "planner",
+    paths: &[&["todo_reviews", "todo_done"]],
+    has_default: false,
+};
+const APPOINTMENT_DONE_REVIEW: Block = Block {
+    id: "appointment_done_review",
+    title: "심사 범위: 약속 완료",
+    file: "planner",
+    paths: &[&["todo_reviews", "appointment_done"]],
+    has_default: false,
+};
 const USAGE_RULES: Block = Block {
     id: "usage_rules",
     title: "프로그램 사용 규칙",
@@ -359,7 +373,7 @@ const TIME_ZONE: Block = Block {
     has_default: false,
 };
 /// Every group; an edit outside them (such as a timestamp) is not the user's.
-const BLOCKS: [&Block; 35] = [
+const BLOCKS: [&Block; 37] = [
     &API_KEY,
     &MODEL,
     &BUDGET,
@@ -370,6 +384,8 @@ const BLOCKS: [&Block; 35] = [
     &TODO_REMOVE_REVIEW,
     &APPOINTMENT_ADD_REVIEW,
     &APPOINTMENT_REMOVE_REVIEW,
+    &TODO_DONE_REVIEW,
+    &APPOINTMENT_DONE_REVIEW,
     &USAGE_RULES,
     &PRIVACY_RULES,
     &APPOINTMENT_INSTRUCTION,
@@ -1683,11 +1699,11 @@ impl SettingsTab {
         // The owner: "할일 추가, 고치기, 지우기 심사 설정 제목을 \"심사 범위 설정\"으로 고쳐줘".
         crate::style::section(ui, "심사 범위 설정");
         ui.label(
-            "엄격 모드에서 할 일을 추가하거나 고치거나 지울 때, 그리고 약속을 추가하거나 지울 때 \
-             AI가 받을지 심사하게 할 수 있습니다. 종류마다 따로 정합니다. 심사하지 않는 종류의 \
-             변경은 엄격 모드에서도 바로 적용됩니다. 할 일의 심사를 켜면 그 종류의 규칙을 적는 칸이 \
+            "엄격 모드에서 할 일을 추가하거나 고치거나 지울 때, 약속을 추가하거나 지울 때, 그리고 \
+             할 일이나 약속을 끝냈다고 할 때 AI가 받을지 심사하게 할 수 있습니다. 종류마다 따로 \
+             정합니다. 심사하지 않는 종류의 변경과 완료 보고는 엄격 모드에서도 바로 적용됩니다. 할 일의 심사를 켜면 그 종류의 규칙을 적는 칸이 \
              나옵니다. 규칙은 그 종류의 심사에서만 쓰이고, 생활 규칙과 함께 AI가 반드시 따릅니다. \
-             약속의 심사는 위의 약속 규칙을 따릅니다. 엄격 모드에서 심사를 켜는 것은 바로 적용되고, \
+             약속 추가와 지우기의 심사는 위의 약속 규칙을 따릅니다. 엄격 모드에서 심사를 켜는 것은 바로 적용되고, \
              끄는 것은 예약됩니다.",
         );
         let kinds: [(TodoReviewKind, &str, &Block, &str); 3] = [
@@ -1743,10 +1759,13 @@ impl SettingsTab {
             }
             self.block_bar(ui, block, snapshot, protected);
         }
-        // Appointments: the owner: "약속 추가, 제거 시에 AI가 판정할지도 … 설정할 수 있도록".
-        for (block, title, on_text, off_text) in [
+        // Appointments (the owner: "약속 추가, 제거 시에 AI가 판정할지도 … 설정할 수 있도록")
+        // and what is reported done ("약속 혹은 할일의 완료 판정을 할 것인지 역시 …").
+        type Switch = fn(&mut task_planner::TodoReviews) -> &mut bool;
+        let switches: [(&Block, Switch, &str, &str, &str); 4] = [
             (
                 &APPOINTMENT_ADD_REVIEW,
+                |reviews| &mut reviews.appointment_add,
                 "약속 추가와 고치기를 AI가 심사하기",
                 "켜져 있습니다: 약속을 추가하면 AI가 약속 규칙에 따라 받을지 정합니다(엄격 모드가 \
                  아니어도). 고치기는 엄격 모드에서 심사합니다.",
@@ -1754,20 +1773,34 @@ impl SettingsTab {
             ),
             (
                 &APPOINTMENT_REMOVE_REVIEW,
+                |reviews| &mut reviews.appointment_remove,
                 "약속 지우기를 AI가 심사하기",
                 "켜져 있습니다: 엄격 모드에서 약속을 지우거나 반복하는 약속을 이번만 빼면 AI가 약속 \
                  규칙에 따라 받을지 정합니다.",
                 "꺼져 있습니다: 엄격 모드에서도 AI 심사 없이 바로 지워집니다.",
             ),
-        ] {
+            (
+                &TODO_DONE_REVIEW,
+                |reviews| &mut reviews.todo_done,
+                "할 일을 끝냈다는 보고를 AI가 심사하기",
+                "켜져 있습니다: 엄격 모드에서 \"끝냈다\"나 \"이미 처리했어요\"를 보내면 AI가 적은 글을 \
+                 보고 받을지 정합니다. 글에 이어서 할 일이 있으면 AI가 할 일 목록에 넣습니다.",
+                "꺼져 있습니다: 엄격 모드에서도 AI 심사 없이 바로 끝낸 것으로 기록됩니다. 적은 글을 보고 \
+                 AI가 할 일 목록을 고치는 일도 없습니다.",
+            ),
+            (
+                &APPOINTMENT_DONE_REVIEW,
+                |reviews| &mut reviews.appointment_done,
+                "약속을 끝냈다는 보고를 AI가 심사하기",
+                "켜져 있습니다: 엄격 모드에서 약속을 하는 동안 \"끝냈다\"를 보내면 AI가 적은 글을 보고 \
+                 받을지 정합니다.",
+                "꺼져 있습니다: 엄격 모드에서도 AI 심사 없이 약속이 바로 끝납니다.",
+            ),
+        ];
+        for (block, switch_of, title, on_text, off_text) in switches {
             ui.add_space(6.0);
             if let Some(drafts) = &mut self.drafts {
-                let reviews = &mut drafts.planner.todo_reviews;
-                let switch = if block.id == APPOINTMENT_ADD_REVIEW.id {
-                    &mut reviews.appointment_add
-                } else {
-                    &mut reviews.appointment_remove
-                };
+                let switch = switch_of(&mut drafts.planner.todo_reviews);
                 ui.checkbox(switch, title);
                 ui.small(if *switch { on_text } else { off_text });
             }

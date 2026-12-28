@@ -328,8 +328,13 @@ function usageRulesText(ids) {
   }).filter(Boolean).join(", ") || "없음";
 }
 function protectedNow() { return !!(status && status.settings_protected); }
-// Whether the AI reviews this kind of to-do change now: in strict mode, where the owner turned
-// it on (settings tab of a PC).
+// Why a done report is taken without the AI: the setup stage, or the owner's switch.
+function doneAtOnceHint() {
+  return protectedNow() ? "설정의 심사 범위에서 완료 심사를 꺼 두어서 AI 없이 바로 끝낸 것으로 기록됩니다"
+    : "엄격 모드가 아니라서 AI 없이 바로 끝낸 것으로 기록됩니다";
+}
+// Whether the AI reviews this kind of to-do change or done report now: in strict mode, where the
+// owner turned it on (settings tab of a PC).
 function reviewed(kind) {
   const reviews = (planner() && planner().todo_reviews) || {};
   return protectedNow() && !!reviews[kind];
@@ -724,12 +729,12 @@ function offerForm(todo_id) {
   const form = ui.offer;
   if (!form || form.todo_id !== todo_id) return null;
   const words = OFFER_WORDS[form.kind];
-  const atOnce = form.kind === "already_done" && !protectedNow();
+  const atOnce = form.kind === "already_done" && !reviewed("todo_done");
   const decision = freshDecision();
   return el("div", { class: "offer-form" }, [
     el("p", { class: "hint", text: words.explain }),
     el("label", { text: words.label + (atOnce ? "(선택)" : "(4글자 이상)") }),
-    bound("textarea", form, "reason", { rows: "2", placeholder: atOnce ? "엄격 모드가 아니라서 AI 없이 바로 끝낸 것으로 기록됩니다" : words.hint }),
+    bound("textarea", form, "reason", { rows: "2", placeholder: atOnce ? doneAtOnceHint() : words.hint }),
     el("div", { class: "actions" }, [
       el("button", { text: "그만두기", disabled: !idle(), onclick: () => { ui.offer = null; render(); } }),
       el("button", { class: "primary", text: words.send, disabled: !idle(), onclick: async () => {
@@ -935,7 +940,7 @@ function renderChange(todo) {
   box.append(choices);
   const choice = ui.choice;
   if (choice) {
-    const doneAtOnce = !protectedNow() && choice === "done";
+    const doneAtOnce = choice === "done" && !reviewed(planner().assignment.appointment_id ? "appointment_done" : "todo_done");
     const explain = {
       not_finished: "할 일은 목록에 남습니다. 어디까지 했는지 적으세요. 보고한 뒤에는 \"할 일 받기\"로 다음 할 일을 받습니다.",
       extend: "이 할 일의 시간을 늘립니다. 늘릴지와 얼마나 늘릴지는 AI가 정합니다.",
@@ -951,7 +956,7 @@ function renderChange(todo) {
     }[choice] || "이유(4글자 이상)";
     box.append(el("label", { text: label }));
     box.append(bound("textarea", ui, "reason", { rows: "3", placeholder: doneAtOnce
-      ? "엄격 모드가 아니라서 AI 없이 바로 끝낸 것으로 기록됩니다"
+      ? doneAtOnceHint()
       : choice === "done" ? "무엇을 끝냈는지 적으세요. 증거는 필요 없고, AI는 이 말을 믿습니다" : "충분한 이유인지 AI가 정합니다" }));
     const send = el("button", { class: "primary", text: doneAtOnce ? "끝냈다고 기록하기" : "요청 보내기", disabled: !idle() });
     send.addEventListener("click", () => sendChange(todo, overEstimate, doneAtOnce));

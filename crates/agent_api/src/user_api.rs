@@ -1473,11 +1473,10 @@ pub fn dispatch(api: &AgentApi, method: &str, params: &Value) -> Result<Value, S
                     reason,
                     protected,
                 )
-            } else if request == ChangeKind::Done && !protected {
-                // Outside strict mode a done report needs no AI (the owner's request), so no
-                // reason either. No report takes proof (the owner: "증거 시스템이 없어도 될 거
-                // 같아. 사용자가 거짓말을 할 동기가 딱히 없다").
-                planner.report_done_without_review(Utc::now(), reason)
+            } else if request == ChangeKind::Done {
+                // No report takes proof (the owner: "증거 시스템이 없어도 될 거 같아. 사용자가
+                // 거짓말을 할 동기가 딱히 없다").
+                planner.report_done(Utc::now(), reason, protected)
             } else {
                 planner.request_change(Utc::now(), request, reason)
             }

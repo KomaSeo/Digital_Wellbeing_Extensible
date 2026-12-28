@@ -962,7 +962,7 @@ fn outside_strict_mode_a_done_report_needs_neither_the_ai_nor_a_reason() {
     let reviews_before = fixture.advisor.reviews.load(Ordering::SeqCst);
     let record = fixture
         .planner
-        .report_done_without_review(start + chrono::Duration::minutes(5), "")
+        .report_done(start + chrono::Duration::minutes(5), "", false)
         .unwrap();
     assert!(record.approved);
     assert_eq!(
@@ -972,7 +972,7 @@ fn outside_strict_mode_a_done_report_needs_neither_the_ai_nor_a_reason() {
     assert!(fixture.planner.status().assignment.is_none());
     // Nothing assigned: nothing to report.
     assert!(matches!(
-        fixture.planner.report_done_without_review(Utc::now(), ""),
+        fixture.planner.report_done(Utc::now(), "", false),
         Err(PlannerError::NothingAssigned)
     ));
 }
@@ -4812,6 +4812,109 @@ fn turning_a_to_do_change_review_on_is_stricter_and_off_is_scheduled() {
     };
     assert_eq!(set("add", true), Direction::Stricter);
     assert_eq!(set("remove", false), Direction::Looser);
+    for kind in ["todo_done", "appointment_done"] {
+        assert_eq!(set(kind, true), Direction::Stricter);
+        assert_eq!(set(kind, false), Direction::Looser);
+    }
+}
+
+#[test]
+fn the_owner_chooses_whether_the_ai_reviews_what_is_reported_done() {
+    // The owner: "약속 혹은 할일의 완료 판정을 할 것인지 역시 심사 범위 설정을 할 수 있도록
+    // 만들어줘". On until they turn it off, also in a file from before the switches.
+    let older: crate::TodoReviews = serde_json::from_str(r#"{ "add": true }"#).unwrap();
+    assert!(older.todo_done && older.appointment_done);
+    let fixture = harness(true, &["a", "b", "c"]);
+    fixture.advisor.approve.store(false, Ordering::SeqCst);
+    let reviews = || fixture.advisor.reviews.load(Ordering::SeqCst);
+    let turn = |todo_done: bool, appointment_done: bool| {
+        fixture
+            .planner
+            .config_store()
+            .update(|config| {
+                config.todo_reviews.todo_done = todo_done;
+                config.todo_reviews.appointment_done = appointment_done;
+            })
+            .unwrap();
+    };
+    let now = Utc::now();
+    fixture.planner.assign(now).unwrap();
+    let refused = fixture.planner.report_done(now, "all done", true).unwrap();
+    assert!(!refused.approved);
+    assert_eq!(reviews(), 1);
+    // The appointment's switch is not the to-do's.
+    turn(true, false);
+    let refused = fixture.planner.report_done(now, "all done", true).unwrap();
+    assert!(!refused.approved);
+    assert_eq!(reviews(), 2);
+    // Turned off: taken at once in strict mode, with no reason.
+    turn(false, true);
+    let taken = fixture.planner.report_done(now, "", true).unwrap();
+    assert!(taken.approved);
+    assert!(taken.reply.contains("심사하지 않게"), "{}", taken.reply);
+    // "이미 처리했어요" about an offered to-do follows the same switch.
+    let later = now + chrono::Duration::minutes(1);
+    fixture.planner.offer(later).unwrap();
+    let offered = fixture.planner.standing_choice_for_tests(later).unwrap();
+    let todo_id = offered.candidates[0].todo_id.as_str();
+    let already = |reason: &str| {
+        fixture.planner.request_about_offer(
+            later,
+            Some(todo_id),
+            ChangeKind::AlreadyDone,
+            reason,
+            true,
+        )
+    };
+    turn(true, true);
+    assert!(!already("this morning").unwrap().approved);
+    assert_eq!(reviews(), 3);
+    turn(false, true);
+    assert!(already("").unwrap().approved);
+    assert_eq!(reviews(), 3);
+}
+
+#[test]
+fn an_appointment_is_finished_early_without_the_ai_once_its_review_is_off() {
+    let fixture = harness(true, &["a"]);
+    let start = Utc::now() + chrono::Duration::minutes(10);
+    add_appointment(
+        &fixture,
+        Utc::now(),
+        appointment_change("dentist", start, 60, None),
+    )
+    .unwrap();
+    let during = start + chrono::Duration::minutes(5);
+    fixture.planner.resume(during).unwrap();
+    let running = fixture.planner.status().assignment.unwrap();
+    assert!(running.appointment_id.is_some());
+    fixture.advisor.approve.store(false, Ordering::SeqCst);
+    let reviews = fixture.advisor.reviews.load(Ordering::SeqCst);
+    // The to-do's switch is not the appointment's.
+    fixture
+        .planner
+        .config_store()
+        .update(|config| config.todo_reviews.todo_done = false)
+        .unwrap();
+    let refused = fixture
+        .planner
+        .report_done(during, "it ended early", true)
+        .unwrap();
+    assert!(!refused.approved);
+    fixture
+        .planner
+        .config_store()
+        .update(|config| config.todo_reviews.appointment_done = false)
+        .unwrap();
+    assert!(
+        fixture
+            .planner
+            .report_done(during, "", true)
+            .unwrap()
+            .approved
+    );
+    assert_eq!(fixture.advisor.reviews.load(Ordering::SeqCst), reviews + 1);
+    assert!(fixture.planner.status().assignment.is_none());
 }
 
 #[test]

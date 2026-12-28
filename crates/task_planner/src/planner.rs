@@ -2125,14 +2125,22 @@ impl TaskPlanner {
         Ok(review)
     }
 
-    /// "끝냈다" without the AI's review, approved at once and logged like a reviewed report:
-    /// outside strict mode (the settings are not protected), where the owner wants no AI
-    /// judging. No reason is needed.
-    pub fn report_done_without_review(
+    /// "끝냈다". Where nobody reviews it ([`Self::unreviewed_completion`]) it is approved at
+    /// once, needs no reason, and is logged like a reviewed report.
+    pub fn report_done(
         &self,
         now: DateTime<Utc>,
         reason: &str,
+        protected: bool,
     ) -> Result<ChangeRecord, PlannerError> {
+        let for_appointment = self
+            .state
+            .get()
+            .assignment
+            .is_some_and(|assignment| assignment.appointment_id.is_some());
+        let Some(reply) = self.unreviewed_completion(protected, for_appointment) else {
+            return self.request_change(now, ChangeKind::Done, reason);
+        };
         let _busy = self.busy.try_lock().ok_or(PlannerError::Busy)?;
         if self.state.get().assignment.is_none() {
             return Err(PlannerError::NothingAssigned);
@@ -2143,11 +2151,34 @@ impl TaskPlanner {
             reason.trim(),
             Review {
                 approved: true,
-                reply: "엄격 모드가 아니어서 AI 심사 없이 끝낸 것으로 기록했습니다.".into(),
+                reply: reply.into(),
                 ..Default::default()
             },
             &self.open_todos(),
         )
+    }
+
+    /// The reply to a report that something is done which the AI does not review: outside
+    /// strict mode (`protected` is false), where the owner wants no AI judging, and in strict
+    /// mode when they turned this review off ([`crate::TodoReviews`]). `None`: it is reviewed.
+    pub(super) fn unreviewed_completion(
+        &self,
+        protected: bool,
+        for_appointment: bool,
+    ) -> Option<&'static str> {
+        let reviews = self.config.get().todo_reviews;
+        let reviewed = if for_appointment {
+            reviews.appointment_done
+        } else {
+            reviews.todo_done
+        };
+        if !protected {
+            Some("엄격 모드가 아니어서 AI 심사 없이 끝낸 것으로 기록했습니다.")
+        } else if !reviewed {
+            Some("설정에서 완료 보고는 AI가 심사하지 않게 해 두어서 바로 끝낸 것으로 기록했습니다.")
+        } else {
+            None
+        }
     }
 
     /// Refuse a change request that cannot be sent to the AI: the planner is off, the reason
