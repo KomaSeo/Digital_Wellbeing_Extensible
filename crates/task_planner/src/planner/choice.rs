@@ -2,6 +2,7 @@
 //! pick. The AI alone decides which to-dos are offered; no time runs until one is picked.
 
 use super::*;
+use crate::advisor::Pick;
 use crate::choice::{Candidate, Choice, MAX_CANDIDATES};
 
 impl TaskPlanner {
@@ -112,14 +113,15 @@ impl TaskPlanner {
             time: &time,
         };
         // Now and then no to-do it names can be started (an empty id): it is asked once more.
+        // Offering none and saying why is an answer (every to-do needs another place or day).
         let mut answer = advisor.pick(&request)?;
-        let mut candidates = match usable_candidates(&open, answer.candidates) {
-            Ok(candidates) => candidates,
-            Err(problem) => {
+        let mut candidates = match usable_candidates(&open, &answer) {
+            Err(problem) if !matches!(problem, PlannerError::NothingFits(_)) => {
                 warn!("asking for a pick again: {problem}");
                 answer = advisor.pick(&request)?;
-                usable_candidates(&open, answer.candidates)?
+                usable_candidates(&open, &answer)?
             }
+            first => first?,
         };
         candidates.truncate(MAX_CANDIDATES);
         info!(
@@ -195,14 +197,15 @@ impl TaskPlanner {
 }
 
 /// The candidates that can be started: one that is not on the list, or waits for another, is
-/// left out. When that leaves nothing, the first one's problem.
-fn usable_candidates(
-    open: &[TodoItem],
-    offered: Vec<Candidate>,
-) -> Result<Vec<Candidate>, PlannerError> {
+/// left out. When that leaves nothing, the first one's problem; when none was offered, the
+/// AI's reason.
+fn usable_candidates(open: &[TodoItem], answer: &Pick) -> Result<Vec<Candidate>, PlannerError> {
+    if answer.candidates.is_empty() && !answer.why.trim().is_empty() {
+        return Err(PlannerError::NothingFits(answer.why.trim().to_string()));
+    }
     let mut candidates: Vec<Candidate> = Vec::new();
     let mut problem = PlannerError::BadPick(String::new());
-    for candidate in offered.into_iter().rev() {
+    for candidate in answer.candidates.iter().rev().cloned() {
         if !open.iter().any(|todo| todo.id == candidate.todo_id) {
             problem = PlannerError::BadPick(candidate.todo_id);
         } else if let Err(error) = check_ready(open, &candidate.todo_id) {

@@ -54,6 +54,9 @@ pub struct GraphView {
     origin: egui::Pos2,
     zoom: f32,
     placed: bool,
+    /// The group whose frame the last right click on the canvas fell in: the open menu adds
+    /// into it.
+    menu_group: Option<String>,
 }
 
 impl Default for GraphView {
@@ -62,6 +65,7 @@ impl Default for GraphView {
             origin: egui::Pos2::ZERO,
             zoom: 1.0,
             placed: false,
+            menu_group: None,
         }
     }
 }
@@ -205,15 +209,38 @@ impl FocusApp {
             egui::vec2(ui.available_width(), height),
             egui::Sense::click_and_drag(),
         );
+        // The group a right click falls in, kept while its menu is open (the owner: "묶음 안에다가
+        // 커서대고 오른쪽 클릭 할일/묶음 추가 하면 위치를 자동으로 채워줘").
+        if canvas_response.secondary_clicked() || canvas_response.long_touched() {
+            let view = Transform {
+                screen: canvas,
+                origin: self.todo_ui.graph.origin,
+                zoom: self.todo_ui.graph.zoom,
+            };
+            self.todo_ui.graph.menu_group = canvas_response
+                .interact_pointer_pos()
+                .and_then(|point| base.frame_at(view.to_canvas(point)))
+                .map(|(group_id, _, _)| group_id.clone());
+        }
         // Right click on an empty place (the owner: "다른 편집 프로그램 보면 오른쪽 클릭 누르면
         // 막 선택할 수 있는 옵션이 뜨던데"): add, and the toolbar's view choices.
         canvas_response.context_menu(|ui| {
+            let group = self
+                .todo_ui
+                .graph
+                .menu_group
+                .as_deref()
+                .and_then(|group_id| outline.get(group_id));
+            let parent = group.map(|group| group.id.clone());
+            if let Some(group) = group {
+                ui.small(format!("묶음: {}", group.title));
+            }
             if ui.button("+ 할 일 추가").clicked() {
-                self.open_add_form_in(None, false);
+                self.open_add_form_in(parent.clone(), false);
                 ui.close_menu();
             }
             if ui.button("+ 묶음 추가").clicked() {
-                self.open_add_form_in(None, true);
+                self.open_add_form_in(parent, true);
                 ui.close_menu();
             }
             ui.separator();

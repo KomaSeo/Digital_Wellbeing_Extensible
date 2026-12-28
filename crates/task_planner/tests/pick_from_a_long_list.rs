@@ -325,6 +325,8 @@ fn picking_from_a_long_list() {
             trap: ("세탁소에서 정장 찾기", "주말(토·일)에만 할 수 있음"),
         },
     ];
+    // As in the app: the temporary states join every question and answer.
+    ai_client::states::install(JsonStore::in_memory(Default::default()));
     let mut report = Vec::new();
     for size in [150, 30] {
         for scenario in &scenarios {

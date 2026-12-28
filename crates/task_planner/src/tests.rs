@@ -52,6 +52,8 @@ struct FakeAdvisor {
     saw_question: parking_lot::Mutex<String>,
     /// This many picks name no to-do, like a broken answer of the AI.
     empty_picks: AtomicUsize,
+    /// Every pick offers no to-do at all and says why.
+    offers_nothing: AtomicBool,
     /// The time and the life rules of every pick, in order.
     saw_picks: parking_lot::Mutex<Vec<(chrono::DateTime<Utc>, String)>>,
 }
@@ -70,6 +72,12 @@ impl Advisor for FakeAdvisor {
             .iter()
             .map(|appointment| appointment.title.clone())
             .collect();
+        if self.offers_nothing.load(Ordering::SeqCst) {
+            return Ok(Pick {
+                why: "모두 회사에서만 할 수 있습니다.".into(),
+                candidates: Vec::new(),
+            });
+        }
         let empty = self
             .empty_picks
             .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
@@ -319,6 +327,7 @@ fn harness_with_state(enabled: bool, ids: &[&str], state: JsonStore<PlannerState
         rule_choices: AtomicUsize::new(0),
         saw_question: parking_lot::Mutex::new(String::new()),
         empty_picks: AtomicUsize::new(0),
+        offers_nothing: AtomicBool::new(false),
         saw_rules_task: parking_lot::Mutex::new(String::new()),
         rules_fail: AtomicBool::new(false),
         also_offers: parking_lot::Mutex::new(Vec::new()),
@@ -450,6 +459,28 @@ fn a_pick_that_names_no_to_do_is_asked_for_once_more() {
     let assignment = fixture.planner.assign(Utc::now()).unwrap();
     assert_eq!(assignment.todo_id.as_deref(), Some("a"));
     assert_eq!(fixture.advisor.picks.load(Ordering::SeqCst), 2);
+}
+
+/// The owner: "AI가 목록에 없는 할일을 골랐다는 오류가 많이 뜨는데", "할일 추천할 때 뜬다": the
+/// AI had offered nothing, as no to-do could be done then, and its reason was thrown away.
+#[test]
+fn offering_nothing_tells_the_ais_reason_and_is_not_asked_again() {
+    let fixture = harness(true, &["a"]);
+    fixture.advisor.offers_nothing.store(true, Ordering::SeqCst);
+    let error = fixture.planner.offer(Utc::now()).unwrap_err();
+    assert!(matches!(error, PlannerError::NothingFits(_)), "{error}");
+    let text = error.to_string();
+    assert!(text.starts_with(crate::NOTHING_FITS), "{text}");
+    assert!(text.contains("모두 회사에서만 할 수 있습니다."), "{text}");
+    assert_eq!(fixture.advisor.picks.load(Ordering::SeqCst), 1);
+    assert!(fixture.planner.status().choice.is_none());
+    // Later something fits.
+    fixture
+        .advisor
+        .offers_nothing
+        .store(false, Ordering::SeqCst);
+    fixture.planner.offer(Utc::now()).unwrap();
+    assert!(fixture.planner.status().choice.is_some());
 }
 
 /// The lines of the earlier requests in the last question, without their times.

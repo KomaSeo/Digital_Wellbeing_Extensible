@@ -77,6 +77,10 @@ const OCCURRENCE_DAYS_AHEAD: i64 = 7;
 const LISTED_DAYS_AHEAD: i64 = 366;
 
 /// Responsibility: Report why an assignment or a change request was refused.
+/// How [`PlannerError::NothingFits`] starts: an answer of the AI, not a failure, so the apps
+/// show it as one.
+pub const NOTHING_FITS: &str = "지금 할 수 있는 할 일이 없습니다.";
+
 #[derive(Debug, Error)]
 pub enum PlannerError {
     #[error("할 일 목록이 비어 있습니다. 먼저 할 일을 추가하세요")]
@@ -91,6 +95,9 @@ pub enum PlannerError {
     EmptyTask,
     #[error("AI가 목록에 없는 할 일을 골랐습니다('{0}')")]
     BadPick(String),
+    /// The AI offers nothing because no to-do can be done now; holds its reason.
+    #[error("{NOTHING_FITS} AI의 말: {0}\n있는 곳이나 형편이 달라졌으면 \"지금 상황\"을 고치고, 다른 할 일이 있으면 할 일 탭에서 추가한 뒤 다시 받으세요.")]
+    NothingFits(String),
     #[error("할 일에 제목을 적어 주세요(제목은 {MAX_TITLE_CHARS}글자, 메모는 {MAX_NOTES_CHARS}글자, 제약은 {MAX_CONSTRAINTS_CHARS}글자까지)")]
     BadProposal,
     #[error("\"{0}\"은(는) 이미 목록에 있습니다")]

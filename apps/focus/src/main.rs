@@ -972,7 +972,12 @@ impl eframe::App for FocusApp {
                     .prompt_ui(ui, &status.login, status.sync.as_ref());
                 // A refused or failed request from either tab.
                 if !message.is_empty() && self.tab != Tab::Settings {
-                    ui.colored_label(RED, &message);
+                    if message.starts_with(task_planner::NOTHING_FITS) {
+                        // The AI's answer to "할 일 받기", not a failure.
+                        style::notice(ui, style::Tone::Warning, &message);
+                    } else {
+                        ui.colored_label(RED, &message);
+                    }
                 }
                 match self.tab {
                     Tab::Work => self.work_tab(ui, &status),

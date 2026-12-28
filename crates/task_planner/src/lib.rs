@@ -53,7 +53,7 @@ pub use planner::simulation::{
     SimulationSetup, SimulationView, Variability, MAX_AUTO_DAYS, MAX_AUTO_STEPS,
 };
 pub use planner::strict_hours::parse_strict_span;
-pub use planner::{needs_no_review, parse_time_of_day, PlannerError, TaskPlanner};
+pub use planner::{needs_no_review, parse_time_of_day, PlannerError, TaskPlanner, NOTHING_FITS};
 
 #[cfg(test)]
 mod outline_tests;

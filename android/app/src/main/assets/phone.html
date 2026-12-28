@@ -211,7 +211,9 @@ async function act(method, params, words) {
     if (result && result.planner !== undefined) status = result;
     return result;
   } catch (error) {
-    message = { tone: "error", text: error.message };
+    // Nothing fits now: the AI's answer to "할 일 받기", not a failure (`NOTHING_FITS`).
+    const nothingFits = error.message.startsWith("지금 할 수 있는 할 일이 없습니다.");
+    message = { tone: nothingFits ? "warning" : "error", text: error.message };
     return null;
   } finally {
     pending = null;
