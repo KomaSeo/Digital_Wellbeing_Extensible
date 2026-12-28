@@ -244,7 +244,7 @@ pub fn request_update(
 ) -> Result<UpdateRequest, String> {
     let program = listed(config, program).ok_or_else(|| {
         format!(
-            "'{program}'은 업데이트할 프로그램 목록에 없습니다. 설정 탭의 '프로그램 업데이트'에서 \
+            "'{program}'은 업데이트할 프로그램 목록에 없습니다. 설정 탭의 '다른 프로그램 업데이트'에서 \
              먼저 넣으세요"
         )
     })?;

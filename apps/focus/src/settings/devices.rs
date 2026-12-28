@@ -126,7 +126,7 @@ pub(super) fn sync_ui(ui: &mut egui::Ui, sync: Option<&agent_api::user_api::Sync
         ui.colored_label(
             YELLOW,
             "이 PC는 새 버전을 저절로 받아 설치하고, 설치가 끝나면 다시 동기화합니다. 몇 분 뒤에도 \
-             그대로이면 설정 탭 → 시스템 → 이 프로그램 업데이트에서 직접 업데이트하세요.",
+             그대로이면 설정 탭 → 시스템 → 프로그램 업데이트에서 직접 업데이트하세요.",
         );
     }
     for device in &sync.outdated_devices {

@@ -325,14 +325,14 @@ const BROWSERS: Block = Block {
 };
 const PROGRAM_UPDATES: Block = Block {
     id: "program_updates",
-    title: "프로그램 업데이트",
+    title: "다른 프로그램 업데이트",
     file: "ai_focus",
     paths: &[&["updatable_programs"], &["auto_update_programs"]],
     has_default: true,
 };
 const UPDATE_WAIT: Block = Block {
     id: "update_wait",
-    title: "이 프로그램 업데이트",
+    title: "프로그램 업데이트",
     file: "ai_focus",
     paths: &[&["update_wait_hours"]],
     has_default: true,
@@ -2327,7 +2327,7 @@ impl SettingsTab {
     /// or not.
     fn self_update_ui(&mut self, ui: &mut egui::Ui, snapshot: &SettingsSnapshot, protected: bool) {
         use system_care::self_update::RequestKind;
-        crate::style::section(ui, "이 프로그램 업데이트");
+        crate::style::section(ui, "프로그램 업데이트");
         let status = match &self.self_update {
             Some(Ok(status)) => status.clone(),
             Some(Err(error)) => {
@@ -2609,7 +2609,7 @@ impl SettingsTab {
         }
         self.self_update_ui(ui, snapshot, protected);
 
-        crate::style::section(ui, "프로그램 업데이트");
+        crate::style::section(ui, "다른 프로그램 업데이트");
         ui.small(
             "카카오톡처럼 업데이트에 관리자 권한이 필요한 프로그램을 여기에 넣습니다. 사용자에게 \
              관리자 권한을 주지 않고, 이 PC의 서비스(SYSTEM)가 화면 없이 winget으로 그 프로그램만 \

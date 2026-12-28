@@ -134,7 +134,7 @@ jobs:
           $files = (Get-ChildItem dist-sync).FullName
           gh release create sync-windows-latest @files --prerelease --latest=false --target "${{ github.sha }}" `
             --title "Sync PC build (latest)" `
-            --notes "동기화 브랜치의 최신 PC 빌드입니다. 설정 탭의 '이 프로그램 업데이트'가 여기서 받습니다. 설치 파일을 직접 받아 실행해도 됩니다."
+            --notes "동기화 브랜치의 최신 PC 빌드입니다. 설정 탭의 '프로그램 업데이트'가 여기서 받습니다. 설치 파일을 직접 받아 실행해도 됩니다."
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - uses: actions/upload-artifact@v4
