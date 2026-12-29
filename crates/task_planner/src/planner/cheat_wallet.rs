@@ -254,6 +254,24 @@ pub(crate) fn minutes_left(
     Some(seconds_left(&wallet, state, now) / 60)
 }
 
+/// When the minutes of the running cheat time (`started`) run out, counted anew at `now`: what
+/// another device used comes in by sync only after this one started. Counted from the start in
+/// whole seconds, so every device and every moment gives the same answer. `None` unless cheat
+/// time comes by charges.
+pub(super) fn runs_out_at(
+    config: &CheatConfig,
+    state: &PlannerState,
+    started: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> Option<DateTime<Utc>> {
+    if config.mode != CheatMode::Charge {
+        return None;
+    }
+    let wallet = current_wallet(config, state, now)?;
+    let elapsed = (now - started).num_seconds().max(0);
+    Some(started + Duration::seconds(elapsed + seconds_left(&wallet, state, now)))
+}
+
 /// The next charge after `now` and its minutes.
 pub(super) fn next_charge(
     config: &CheatConfig,

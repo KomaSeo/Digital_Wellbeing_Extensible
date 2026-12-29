@@ -3888,6 +3888,64 @@ fn a_daily_cheat_pauses_the_task_rests_the_check_and_ends_with_its_budget() {
 }
 
 #[test]
+fn cheat_time_ends_sooner_when_a_sync_brings_in_its_use_on_another_device() {
+    // The owner: "만약 한 컴퓨터에서 비상사용을 다 쓰고 다른 컴퓨터에서 동기화가 되기 전에 비상
+    // 사용을 시작하면 어떻게 되지?"
+    let noon = local_noon();
+    let minutes = |count: i64| noon + chrono::Duration::minutes(count);
+    // Minutes used on the other device before noon, and when this device's use then ends.
+    for (used_there, ends) in [(30, 1), (20, 10), (0, 30)] {
+        let fixture = harness(true, &["a"]);
+        give_cheat(
+            &fixture,
+            crate::CheatConfig {
+                mode: crate::CheatMode::Charge,
+                charges: vec!["0123456 05:00 30".into()],
+                ..Default::default()
+            },
+        );
+        fixture.planner.assign(minutes(-60)).unwrap();
+        // The other device's use is not known here yet.
+        let session = fixture.planner.start_cheat(noon).unwrap();
+        assert_eq!(session.until, minutes(30));
+        if used_there > 0 {
+            fixture
+                .planner
+                .state_store_for_tests()
+                .update(|state| {
+                    state.cheat_log.push_back(crate::CheatSpan {
+                        start: minutes(-50),
+                        end: minutes(used_there - 50),
+                    });
+                })
+                .unwrap();
+        }
+        fixture.planner.resume(minutes(1)).unwrap();
+        assert_eq!(fixture.planner.cheating(), ends > 1, "{used_there}");
+        if ends > 1 {
+            // The new end is the one shown, and it stays.
+            for count in [1, 5, ends - 1] {
+                fixture.planner.resume(minutes(count)).unwrap();
+                let running = fixture.planner.status().cheat.running.unwrap();
+                assert_eq!(running.until, minutes(ends), "{used_there}");
+            }
+            fixture.planner.resume(minutes(ends)).unwrap();
+        }
+        assert!(!fixture.planner.cheating());
+        assert!(!fixture.focus.resting());
+        let assignment = fixture.planner.status().assignment.unwrap();
+        assert!(assignment.paused_since.is_none(), "the task goes on");
+        // Nothing is owed: the next charge comes whole.
+        let state = fixture.planner.state_store_for_tests().get();
+        let config = fixture.planner.config_store().get().cheat;
+        assert_eq!(
+            crate::planner::cheat_wallet::minutes_left(&config, &state, minutes(24 * 60)),
+            Some(30)
+        );
+    }
+}
+
+#[test]
 fn cheat_time_without_a_task_ends_when_the_user_asks_for_work() {
     let fixture = harness(true, &["a"]);
     give_cheat(

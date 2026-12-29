@@ -11,7 +11,7 @@
 //! 써야하는 상황이 있을 수도 있으므로 비상사용을 막지 말도록 해."). It is not paused either: it goes
 //! on to its fixed end while the check rests.
 
-use super::cheat_wallet::{current_wallet, minutes_left, next_charge};
+use super::cheat_wallet::{current_wallet, minutes_left, next_charge, runs_out_at};
 use super::{PlannerError, TaskPlanner};
 use crate::model::{
     CheatConfig, CheatMode, CheatSession, CheatSpan, CheatView, PlannerState, StrictHours,
@@ -191,6 +191,7 @@ impl TaskPlanner {
     pub(super) fn keep_cheat(&self, now: DateTime<Utc>) -> Result<(), PlannerError> {
         let config = self.config.get().cheat;
         self.settle_wallet(&config, now)?;
+        self.shorten_cheat(&config, now)?;
         let state = self.state.get();
         match &state.cheat {
             Some(session) => {
@@ -217,6 +218,29 @@ impl TaskPlanner {
         if self.focus.resting() != resting {
             self.focus.rest(resting).map_err(super::focus_error)?;
         }
+        Ok(())
+    }
+
+    /// Bring the end of the running cheat time forward when less is left than it was started
+    /// with: another device used the same minutes and the sync brought that in only now. It is
+    /// never made longer, and what was used beyond the minutes is not taken from the next charge
+    /// (the owner: "디지털 웰빙은 지난 행동에 대한 처벌이 목적이 아니야").
+    fn shorten_cheat(&self, config: &CheatConfig, now: DateTime<Utc>) -> Result<(), PlannerError> {
+        let state = self.state.get();
+        let Some(session) = state.cheat.as_ref().filter(|session| !session.by_times) else {
+            return Ok(());
+        };
+        let Some(runs_out) = runs_out_at(config, &state, session.started, now)
+            .filter(|runs_out| *runs_out < session.until)
+        else {
+            return Ok(());
+        };
+        info!("cheat time now ends at {runs_out}: its minutes were used elsewhere too");
+        self.state.update(|planner_state| {
+            if let Some(session) = planner_state.cheat.as_mut() {
+                session.until = runs_out;
+            }
+        })?;
         Ok(())
     }
 
