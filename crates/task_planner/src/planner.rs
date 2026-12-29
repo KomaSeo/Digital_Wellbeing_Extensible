@@ -2058,7 +2058,7 @@ impl TaskPlanner {
             );
         }
         let open = self.open_todos();
-        let review = self.ask_for_review(now, &request, reason, &open, None)?;
+        let review = self.ask_for_review(now, &request, reason, &open, None, None)?;
         self.record_and_apply(now, request, reason, review, &open)
     }
 
@@ -2071,6 +2071,7 @@ impl TaskPlanner {
         reason: &str,
         open: &[TodoItem],
         offered: Option<&crate::choice::Candidate>,
+        instead_of: Option<&crate::choice::Choice>,
     ) -> Result<Review, PlannerError> {
         let target_title = target_title(request, open);
         let state = self.state.get();
@@ -2096,6 +2097,7 @@ impl TaskPlanner {
             life_rules: &config.life_rules,
             current: state.assignment.as_ref(),
             offered,
+            instead_of,
             request,
             target_title: target_title.as_deref(),
             reason,
@@ -2591,16 +2593,7 @@ impl TaskPlanner {
                     .iter()
                     .find(|todo| &todo.id == todo_id)
                     .ok_or_else(|| PlannerError::UnknownTodo(todo_id.clone()))?;
-                let task = if todo.notes.trim().is_empty() {
-                    todo.title.clone()
-                } else {
-                    format!("{} — {}", todo.title, todo.notes.trim())
-                };
-                let minutes = if review.minutes > 0 {
-                    review.minutes
-                } else {
-                    todo.estimate_minutes.unwrap_or(DEFAULT_ASSIGNMENT_MINUTES)
-                };
+                let (task, minutes) = approved_session(todo, review);
                 self.apply(Assignment {
                     todo_id: Some(todo.id.clone()),
                     task,
@@ -3501,6 +3494,21 @@ fn local_midnight_for(day: NaiveDate) -> DateTime<Utc> {
             || day.and_time(chrono::NaiveTime::MIN).and_utc(),
             |midnight| midnight.with_timezone(&Utc),
         )
+}
+
+/// What to do and for how many minutes, when the AI let the user work on `todo`.
+fn approved_session(todo: &TodoItem, review: &Review) -> (String, u32) {
+    let task = if todo.notes.trim().is_empty() {
+        todo.title.clone()
+    } else {
+        format!("{} — {}", todo.title, todo.notes.trim())
+    };
+    let minutes = if review.minutes > 0 {
+        review.minutes
+    } else {
+        todo.estimate_minutes.unwrap_or(DEFAULT_ASSIGNMENT_MINUTES)
+    };
+    (task, minutes)
 }
 
 /// The title of the to-do `request` switches to.

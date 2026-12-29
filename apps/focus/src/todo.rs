@@ -2655,7 +2655,7 @@ pub(crate) fn log_ui(ui: &mut egui::Ui, planner: &PlannerStatus) {
                         request.approved,
                         format!(
                             "{} — \"{}\" → {}",
-                            task_planner_label(&request.request),
+                            task_planner_label(request),
                             request.reason,
                             request.reply
                         ),
@@ -2706,12 +2706,15 @@ fn todo_change_line(record: &TodoChangeRecord) -> String {
     )
 }
 
-fn task_planner_label(request: &ChangeKind) -> String {
-    match request {
+fn task_planner_label(record: &task_planner::ChangeRecord) -> String {
+    match &record.request {
         ChangeKind::Done => "끝냈다".into(),
         ChangeKind::AlreadyDone => "이미 처리했어요".into(),
         ChangeKind::Changed => "일이 변경되었어요".into(),
-        ChangeKind::SwitchTodo { todo_id } => format!("{todo_id}(으)로 바꾸기"),
+        ChangeKind::SwitchTodo { todo_id } => format!(
+            "이 일을 하고 싶어요: {}",
+            record.target_title.as_deref().unwrap_or(todo_id)
+        ),
         ChangeKind::SwitchFree { task } => format!("\"{task}\"(으)로 바꾸기"),
         ChangeKind::Repick => "다른 일 받기".into(),
         ChangeKind::End => "AI 검사 멈추기".into(),

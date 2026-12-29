@@ -26,7 +26,7 @@
 //! | `block_safe_mode` | `{}` ("안전 모드 끄기": shut the ways into safe mode; the agent runs as SYSTEM) | `{ blocked, outcomes }` |
 //! | `waiting_add` | `{ title, notes?, check_on: "YYYY-MM-DD" }` | [`Status`] |
 //! | `waiting_end` | `{ id, arrived }` (arrived: dealing with it becomes a to-do) | [`Status`] |
-//! | `request_change` | `{ "request": ChangeKind, "reason": "…", "todo_id"? }` (`already_done`, `changed` and `repick` are about the offer; the first two name the offered to-do) | [`Status`], `last_decision` set |
+//! | `request_change` | `{ "request": ChangeKind, "reason": "…", "todo_id"? }` (`already_done`, `changed` and `repick` are about the offer; the first two name the offered to-do; `switch_todo` during an offer asks for another to-do) | [`Status`], `last_decision` set |
 //! | `request_access` | `{ "target": GrantTarget, "duration": GrantDuration, "purpose": "…" }` (an approval lifts the target's blocks and makes the purpose a temporary state) | [`Status`], `last_access` set |
 //! | `request_privacy` | `{ "target": GrantTarget, "purpose": "…" }` (an approval keeps the app or website from being looked at during the current to-do) | [`Status`] with `last_access` |
 //! | `end_privacy` | `{ "id": "…" }` | [`Status`] |
@@ -1461,10 +1461,11 @@ pub fn dispatch(api: &AgentApi, method: &str, params: &Value) -> Result<Value, S
             let reason = params["reason"].as_str().unwrap_or_default();
             let protected = machine::settings::is_protected(&data_directory);
             // Said on the offer, before a task starts.
-            let about_offer = matches!(
-                request,
-                ChangeKind::AlreadyDone | ChangeKind::Changed | ChangeKind::Repick
-            );
+            let about_offer = match request {
+                ChangeKind::AlreadyDone | ChangeKind::Changed | ChangeKind::Repick => true,
+                ChangeKind::SwitchTodo { .. } => planner.status().choice.is_some(),
+                _ => false,
+            };
             let mut record = if about_offer {
                 planner.request_about_offer(
                     Utc::now(),

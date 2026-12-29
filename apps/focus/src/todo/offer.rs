@@ -21,7 +21,8 @@ const ANSWER_MINUTES: i64 = 10;
 /// Responsibility: Hold what the user writes about the offer, until it is taken.
 pub(super) struct OfferForm {
     /// [`ChangeKind::AlreadyDone`], [`ChangeKind::Changed`] (about `todo_id`) or
-    /// [`ChangeKind::Repick`].
+    /// [`ChangeKind::Repick`], or [`ChangeKind::SwitchTodo`] ("이 일을 하고 싶어요"), whose
+    /// to-do is picked in the form (empty until then).
     request: ChangeKind,
     todo_id: Option<String>,
     reason: String,
@@ -40,7 +41,9 @@ impl OfferForm {
     }
 
     fn is_about(&self, request: &ChangeKind, todo_id: Option<&str>) -> bool {
-        &self.request == request && self.todo_id.as_deref() == todo_id
+        // The kind alone: the to-do of a wish changes in the form.
+        std::mem::discriminant(&self.request) == std::mem::discriminant(request)
+            && self.todo_id.as_deref() == todo_id
     }
 }
 
@@ -48,8 +51,37 @@ impl OfferForm {
 fn about_offer(request: &ChangeKind) -> bool {
     matches!(
         request,
-        ChangeKind::AlreadyDone | ChangeKind::Changed | ChangeKind::Repick
+        ChangeKind::AlreadyDone
+            | ChangeKind::Changed
+            | ChangeKind::Repick
+            | ChangeKind::SwitchTodo { .. }
     )
+}
+
+/// The to-dos the user can ask for instead of the offered ones: the others that can start now.
+fn wishable<'a>(planner: &'a PlannerStatus, choice: &Choice) -> Vec<(&'a str, String)> {
+    let outline = Outline::new(&planner.open_todos);
+    outline
+        .rows()
+        .iter()
+        .map(|row| row.todo)
+        .filter(|todo| !todo.group && outline.is_ready(&todo.id))
+        .filter(|todo| {
+            choice
+                .candidates
+                .iter()
+                .all(|candidate| candidate.todo_id != todo.id)
+        })
+        .map(|todo| {
+            let path = outline.path_text(&todo.id);
+            let name = if path.is_empty() {
+                todo.title.clone()
+            } else {
+                format!("{path} › {}", todo.title)
+            };
+            (todo.id.as_str(), name)
+        })
+        .collect()
 }
 
 impl FocusApp {
@@ -157,11 +189,18 @@ impl FocusApp {
                         );
                     }
                 });
-                self.offer_form_ui(ui, idle, Some(&candidate.todo_id));
+                self.offer_form_ui(ui, idle, Some(&candidate.todo_id), &[]);
             });
         }
-        ui.horizontal(|ui| {
+        let others = wishable(planner, choice);
+        ui.horizontal_wrapped(|ui| {
             self.offer_button(ui, idle, "다른 일 받기", ChangeKind::Repick, None);
+            if !others.is_empty() {
+                let wish = ChangeKind::SwitchTodo {
+                    todo_id: String::new(),
+                };
+                self.offer_button(ui, idle, "이 일을 하고 싶어요", wish, None);
+            }
             if choice.candidates.len() > 1
                 && ui
                     .add_enabled(idle, egui::Button::new("AI가 하나 골라 주기"))
@@ -175,7 +214,7 @@ impl FocusApp {
                 ui.label("시작하는 중…");
             }
         });
-        self.offer_form_ui(ui, idle, None);
+        self.offer_form_ui(ui, idle, None, &others);
         let covered = status.lockdown.is_some();
         ui.small(if covered {
             "고를 때까지 시간은 흐르지 않고, 이 앱이 화면을 덮습니다."
@@ -209,7 +248,14 @@ impl FocusApp {
     }
 
     /// The open form, when it is about `todo_id` (`None`: about the offer as a whole).
-    fn offer_form_ui(&mut self, ui: &mut egui::Ui, idle: bool, todo_id: Option<&str>) {
+    /// `others`: the to-dos the user can ask for ([`wishable`]).
+    fn offer_form_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        idle: bool,
+        todo_id: Option<&str>,
+        others: &[(&str, String)],
+    ) {
         let without_review = self.todo_ui.without_review;
         let done_reviewed = self.todo_ui.ai_reviews.todo_done;
         let Some(form) = self
@@ -245,6 +291,14 @@ impl FocusApp {
                 "예: 마감이 다음 주 금요일로 미뤄짐",
                 "변경 내용 보내기",
             ),
+            ChangeKind::SwitchTodo { .. } => (
+                "할 일 목록에서 지금 하고 싶은 일을 고르고 이유를 적으세요. AI가 생활 규칙, 마감, 추천한 \
+                 일을 보고 해도 되는지 정합니다. 통과하면 그 일이 바로 시작하고, 거절되면 추천이 그대로 \
+                 남습니다.",
+                "이유(4글자 이상)",
+                "예: 운동하고 와서 먼저 씻어야 함",
+                "AI에게 물어보기",
+            ),
             _ => (
                 "왜 다른 일이 필요한지 적으세요. AI가 그 이유를 보고 다시 고릅니다. 이유가 약하면 같은 \
                  일이 다시 나올 수 있습니다.",
@@ -254,6 +308,20 @@ impl FocusApp {
             ),
         };
         ui.small(explanation);
+        let mut chosen = true;
+        if let ChangeKind::SwitchTodo { todo_id: wished } = &mut form.request {
+            let current = others.iter().find(|(id, _)| id == wished);
+            chosen = current.is_some();
+            egui::ComboBox::from_id_salt("offer_wished_todo")
+                .selected_text(current.map_or("할 일 고르기", |(_, name)| name.as_str()))
+                .width(ui.available_width().min(420.0))
+                .truncate()
+                .show_ui(ui, |ui| {
+                    for (id, name) in others {
+                        ui.selectable_value(wished, id.to_string(), name);
+                    }
+                });
+        }
         ui.label(label);
         ui.add(
             egui::TextEdit::multiline(&mut form.reason)
@@ -265,7 +333,10 @@ impl FocusApp {
         let (mut sent, mut closed) = (None, false);
         ui.horizontal(|ui| {
             if ui
-                .add_enabled(idle && enough, crate::style::primary(send, idle && enough))
+                .add_enabled(
+                    idle && enough && chosen,
+                    crate::style::primary(send, idle && enough && chosen),
+                )
                 .clicked()
             {
                 form.sent_at = Some(Utc::now());
@@ -287,7 +358,9 @@ impl FocusApp {
                 });
             }
         });
-        if idle && !enough {
+        if idle && !chosen {
+            ui.small("하고 싶은 일을 먼저 골라야 보낼 수 있습니다.");
+        } else if idle && !enough {
             ui.small("4글자 이상 적어야 보낼 수 있습니다.");
         }
         // Why the AI said no, next to what it said no to.
@@ -355,7 +428,7 @@ impl FocusApp {
                 decision.at,
                 format!(
                     "{label}: {} ({})",
-                    task_planner_label(&decision.request),
+                    task_planner_label(decision),
                     decision.from_task
                 ),
                 format!("이유: {} / AI 답: {}", decision.reason, decision.reply),

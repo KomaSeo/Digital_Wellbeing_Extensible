@@ -407,6 +407,9 @@ pub struct ReviewRequest<'a> {
     /// The offered to-do, not started, a report is about ("이미 처리했어요", "일이
     /// 변경되었어요").
     pub offered: Option<&'a crate::choice::Candidate>,
+    /// What the app offers now, when the user asks for another to-do than those ("이 일을 하고
+    /// 싶어요").
+    pub instead_of: Option<&'a crate::choice::Choice>,
     pub request: &'a ChangeKind,
     /// Title of the to-do a `SwitchTodo` points at.
     pub target_title: Option<&'a str>,
@@ -1434,6 +1437,43 @@ fn describe(request: &ChangeKind, target_title: Option<&str>) -> String {
     }
 }
 
+/// How to weigh a to-do the user names on the offer. In the question, not the instruction, so
+/// it holds for an owner's own version of the instruction too.
+const WISH_GUIDE: &str = "\
+No task runs yet. The app chooses the work; the user may propose another to-do from the \
+list, and you decide. Approve when the life rules say this to-do is always fine; when it \
+is a small need of the day whose time it is (washing, medicine, a meal, going to bed at \
+night); or when doing it now is about as sensible as what is offered, by the deadlines, \
+the importance, the time of day and the user's reason. Between two such to-dos the \
+user's preference is reason enough. Reject when it puts off offered work that has to be \
+done now, when it is only the easier or more pleasant way around that work, when its own \
+constraints do not hold now, or when the life rules forbid it. When approving, set \
+`minutes`: how long to work on it now (10 to 720). When rejecting, say which offered \
+to-do comes first and why; there is no current task to suggest a step on.";
+
+/// The to-dos offered now, and [`WISH_GUIDE`].
+fn wish_text(offer: &crate::choice::Choice, open: &[TodoItem]) -> String {
+    let offered: Vec<String> = offer
+        .candidates
+        .iter()
+        .map(|candidate| {
+            let title = open
+                .iter()
+                .find(|todo| todo.id == candidate.todo_id)
+                .map_or(candidate.task.as_str(), |todo| todo.title.as_str());
+            format!(
+                "- \"{title}\" (id {}), {} min: {}",
+                candidate.todo_id, candidate.minutes, candidate.why
+            )
+        })
+        .collect();
+    format!(
+        "The app offers now (\"{}\"):\n{}\n{WISH_GUIDE}\n",
+        offer.why,
+        offered.join("\n")
+    )
+}
+
 /// An earlier request as it was asked: a switch names its to-do by the title kept with it, or
 /// (older records) by the one on the list.
 fn describe_past(change: &crate::model::ChangeRecord, open: &[TodoItem]) -> String {
@@ -1536,9 +1576,13 @@ pub(crate) fn review_text(request: &ReviewRequest) -> String {
         }
         _ => String::new(),
     };
+    let wish = request
+        .instead_of
+        .map(|offer| wish_text(offer, request.open))
+        .unwrap_or_default();
     format!(
         "Now: {now}\n\nCurrent assignment: {current}\n{current_todo}{timing}{notes}\n\
-         The user asks to: {ask}\nTheir reason: \"{reason}\"\n{target_todo}\n\
+         The user asks to: {ask}\nTheir reason: \"{reason}\"\n{target_todo}{wish}\n\
          Earlier change requests (newest first):\n{past}\n\n\
          Recent foreground activity (oldest first):\n{history}",
         now = request.now_local,
@@ -1554,6 +1598,9 @@ pub(crate) fn review_text(request: &ReviewRequest) -> String {
                 candidate.todo_id
             ),
             (None, Some(assignment)) => assignment_text(assignment, request.now),
+            (None, None) if request.instead_of.is_some() => {
+                "(none: the app offers to-dos and the user has not started one)".into()
+            }
             (None, None) => "(none)".into(),
         },
         timing = match request.planned_minutes {

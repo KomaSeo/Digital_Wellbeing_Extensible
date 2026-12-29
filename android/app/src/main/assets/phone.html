@@ -698,7 +698,7 @@ function decisionLines(decision) {
 }
 
 // What the user can say about the offer before starting: about one to-do ("이미 처리했어요",
-// "일이 변경되었어요"), or about all of it ("다른 일 받기").
+// "일이 변경되었어요"), or about all of it ("다른 일 받기", "이 일을 하고 싶어요").
 const OFFER_WORDS = {
   already_done: {
     explain: "이미 끝낸 일로 기록합니다. 다른 후보가 있으면 그대로 남고, 없으면 AI가 다시 고릅니다.",
@@ -712,6 +712,10 @@ const OFFER_WORDS = {
     explain: "왜 다른 일이 필요한지 적으세요. AI가 그 이유를 보고 다시 고릅니다. 이유가 약하면 같은 일이 다시 나올 수 있습니다.",
     label: "이유", hint: "예: 밖이라 노트북이 없음, 자료를 기다리는 중", send: "이유 보내기",
   },
+  switch_todo: {
+    explain: "할 일 목록에서 지금 하고 싶은 일을 고르고 이유를 적으세요. AI가 생활 규칙, 마감, 추천한 일을 보고 해도 되는지 정합니다. 통과하면 그 일이 바로 시작하고, 거절되면 추천이 그대로 남습니다.",
+    label: "이유", hint: "예: 운동하고 와서 먼저 씻어야 함", send: "AI에게 물어보기",
+  },
 };
 
 function offerButton(kind, label, todo) {
@@ -720,32 +724,48 @@ function offerButton(kind, label, todo) {
     // Outside strict mode a changed to-do is simply edited in the form.
     if (kind === "changed" && !protectedNow()) { setTab("todo"); ui.todoPage = "list"; openTodoForm("edit", todo); return; }
     const open = ui.offer && ui.offer.kind === kind && ui.offer.todo_id === todo_id;
-    ui.offer = open ? null : { kind, todo_id, reason: "" };
+    ui.offer = open ? null : { kind, todo_id, reason: "", wished: "" };
     render();
   } });
 }
 
-function offerForm(todo_id) {
+// The to-dos the user can ask for instead of the offered ones: the others that can start now.
+function wishable(choice) {
+  return todos().filter((todo) => !todo.group && isReady(todo.id)
+    && !choice.candidates.some((candidate) => candidate.todo_id === todo.id));
+}
+
+function offerForm(todo_id, others) {
   const form = ui.offer;
   if (!form || form.todo_id !== todo_id) return null;
   const words = OFFER_WORDS[form.kind];
   const atOnce = form.kind === "already_done" && !reviewed("todo_done");
   const decision = freshDecision();
+  const wish = form.kind === "switch_todo";
+  const picker = wish ? bound("select", form, "wished", { "aria-label": "하고 싶은 할 일" }) : null;
+  if (picker) {
+    picker.append(el("option", { value: "", text: "할 일 고르기" }),
+      ...others.map((todo) => el("option", { value: todo.id, text: (pathOf(todo.id) ? pathOf(todo.id) + " › " : "") + todo.title })));
+    picker.value = others.some((todo) => todo.id === form.wished) ? form.wished : "";
+  }
   return el("div", { class: "offer-form" }, [
     el("p", { class: "hint", text: words.explain }),
+    picker,
     el("label", { text: words.label + (atOnce ? "(선택)" : "(4글자 이상)") }),
     bound("textarea", form, "reason", { rows: "2", placeholder: atOnce ? doneAtOnceHint() : words.hint }),
     el("div", { class: "actions" }, [
       el("button", { text: "그만두기", disabled: !idle(), onclick: () => { ui.offer = null; render(); } }),
       el("button", { class: "primary", text: words.send, disabled: !idle(), onclick: async () => {
+        if (wish && !picker.value) { message = { tone: "error", text: "하고 싶은 일을 먼저 골라야 보낼 수 있습니다." }; render(); return; }
         if (!atOnce && form.reason.trim().length < 4) { message = { tone: "error", text: "4글자 이상 적어야 보낼 수 있습니다." }; render(); return; }
-        const result = await act("request_change", { request: { kind: form.kind }, todo_id, reason: form.reason }, atOnce ? "기록하는 중…" : "AI가 보는 중…");
+        const result = await act("request_change", { request: wish ? { kind: form.kind, todo_id: picker.value } : { kind: form.kind }, todo_id, reason: form.reason }, atOnce ? "기록하는 중…" : "AI가 보는 중…");
         // After a refusal or an error the form stays, with its text.
         if (result && result.last_decision && result.last_decision.approved) { ui.offer = null; render(); }
       } }),
     ]),
     // Why the AI said no, next to what it said no to.
-    decision && !decision.approved && decision.request.kind === form.kind ? el("div", { class: "reply" }, decisionLines(decision)) : null,
+    decision && !decision.approved && decision.request.kind === form.kind
+      && (!wish || decision.request.todo_id === form.wished) ? el("div", { class: "reply" }, decisionLines(decision)) : null,
   ]);
 }
 
@@ -781,11 +801,13 @@ function renderChoice(choice) {
       offerForm(candidate.todo_id),
     ]));
   }
+  const others = wishable(choice);
   main.append(el("div", { class: "buttons" }, [
     offerButton("repick", "다른 일 받기", null),
+    others.length ? offerButton("switch_todo", "이 일을 하고 싶어요", null) : null,
     several ? el("button", { text: "AI가 하나 골라 주기", disabled: !idle(), onclick: () => { ui.offer = null; act("choose", {}, "시작하는 중…"); } }) : null,
   ]));
-  const whole = offerForm(null);
+  const whole = offerForm(null, others);
   if (whole) main.append(el("div", { class: "card task" }, whole));
   main.append(el("p", { class: "hint", text: "고를 때까지 시간은 흐르지 않습니다." }));
 }

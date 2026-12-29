@@ -69,6 +69,8 @@ impl TaskPlanner {
     /// * [`ChangeKind::Changed`] about the candidate `todo_id`: the AI edits or removes the
     ///   to-do (the caller applies the record's `list_writes`), and the offer ends.
     /// * [`ChangeKind::Repick`]: the AI sees the reason and offers anew; nobody reviews it.
+    /// * [`ChangeKind::SwitchTodo`] ("이 일을 하고 싶어요"): the user names another open to-do.
+    ///   The AI decides; approved, it starts at once, rejected, the offer stands.
     ///
     /// After an approved report the caller calls [`Self::offer`], which picks anew when no
     /// offer stands.
@@ -98,6 +100,9 @@ impl TaskPlanner {
         if request == ChangeKind::Repick {
             return self.offer_others(now, &choice, reason);
         }
+        if let ChangeKind::SwitchTodo { todo_id } = &request {
+            return self.start_wished(now, choice, todo_id, reason);
+        }
         if !matches!(request, ChangeKind::AlreadyDone | ChangeKind::Changed) {
             return Err(PlannerError::NothingAssigned);
         }
@@ -118,7 +123,7 @@ impl TaskPlanner {
                 ..Default::default()
             }
         } else {
-            self.ask_for_review(now, &request, reason, &open, Some(candidate))?
+            self.ask_for_review(now, &request, reason, &open, Some(candidate), None)?
         };
         let record = self.record_decision(
             now,
@@ -144,6 +149,45 @@ impl TaskPlanner {
         } else {
             self.state
                 .update(|planner_state| planner_state.choice = None)?;
+        }
+        Ok(record)
+    }
+
+    /// "이 일을 하고 싶어요": ask the AI whether the user may do `todo_id` instead of what is
+    /// offered (the owner: "사용자가 할 일을 선택하고 AI가 통과시킬지 검사하는 것도 가능할 거
+    /// 같긴 하고"), and start it when it agrees. It joins the offer, so "다시 고르기" works.
+    fn start_wished(
+        &self,
+        now: DateTime<Utc>,
+        mut choice: Choice,
+        todo_id: &str,
+        reason: &str,
+    ) -> Result<ChangeRecord, PlannerError> {
+        let open = self.open_todos();
+        check_ready(&open, todo_id)?;
+        let todo = open
+            .iter()
+            .find(|todo| todo.id == todo_id)
+            .ok_or_else(|| PlannerError::UnknownTodo(todo_id.to_string()))?;
+        let request = ChangeKind::SwitchTodo {
+            todo_id: todo_id.to_string(),
+        };
+        let review = self.ask_for_review(now, &request, reason, &open, None, Some(&choice))?;
+        let record =
+            self.record_decision(now, request, None, reason, &review, &open, Some(todo))?;
+        if review.approved {
+            let (task, minutes) = approved_session(todo, &review);
+            choice
+                .candidates
+                .retain(|candidate| candidate.todo_id != todo_id);
+            choice.candidates.push(Candidate {
+                todo_id: todo_id.to_string(),
+                task,
+                why: review.reply.clone(),
+                minutes,
+                open: Vec::new(),
+            });
+            self.start_candidate(now, choice, Some(todo_id))?;
         }
         Ok(record)
     }

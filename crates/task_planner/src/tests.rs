@@ -1429,6 +1429,7 @@ fn notes_are_saved_for_open_todos_and_reach_the_done_review() {
         life_rules: "",
         current: state.assignment.as_ref(),
         offered: None,
+        instead_of: None,
         request: &ChangeKind::Done,
         target_title: None,
         reason: "finished",
@@ -1534,6 +1535,74 @@ fn turning_down_an_offer_picks_anew_with_the_reason_and_without_a_review() {
         turn_down(later, "bored of it already"),
         Err(PlannerError::OnlyOnTheOffer)
     ));
+}
+
+#[test]
+fn a_to_do_the_user_wants_instead_of_the_offer_starts_only_when_the_ai_agrees() {
+    let fixture = harness(true, &["a", "b", "c"]);
+    fixture
+        .planner
+        .config_store()
+        .update(|config| config.todos[2].after = vec!["b".into()])
+        .unwrap();
+    let now = Utc::now();
+    let ask = |todo_id: &str, reason: &str| {
+        let request = ChangeKind::SwitchTodo {
+            todo_id: todo_id.into(),
+        };
+        fixture
+            .planner
+            .request_about_offer(now, None, request, reason, true)
+    };
+    assert!(matches!(
+        ask("b", "after my run"),
+        Err(PlannerError::NothingOffered)
+    ));
+    fixture.planner.offer(now).unwrap();
+    // Refused without asking the AI: no reason, not on the list, waiting for another.
+    assert!(matches!(ask("b", ""), Err(PlannerError::ReasonTooShort)));
+    assert!(matches!(
+        ask("nope", "after my run"),
+        Err(PlannerError::UnknownTodo(_))
+    ));
+    assert!(matches!(
+        ask("c", "after my run"),
+        Err(PlannerError::Waiting(..))
+    ));
+    assert_eq!(fixture.advisor.reviews.load(Ordering::SeqCst), 0);
+    // Rejected: the offer stands and nothing runs.
+    fixture.advisor.approve.store(false, Ordering::SeqCst);
+    let record = ask("b", "after my run").unwrap();
+    assert!(!record.approved);
+    assert!(record.target_title.is_some());
+    assert!(fixture.planner.status().assignment.is_none());
+    let offered = fixture.planner.standing_choice_for_tests(now).unwrap();
+    assert_eq!(offered.candidates.len(), 1);
+    // The AI knows what it offered itself, and how to weigh the wish.
+    let question = fixture.advisor.saw_question.lock().clone();
+    for part in [
+        "the user has not started one",
+        "The app offers now (\"why these\")",
+        "(id a), 45 min: deadline",
+        "life rules say this to-do is always fine",
+        "after my run",
+    ] {
+        assert!(question.contains(part), "{part}: {question}");
+    }
+    // Approved: it starts at once for the AI's minutes, and "다시 고르기" brings the offer back.
+    fixture.advisor.approve.store(true, Ordering::SeqCst);
+    assert!(ask("b", "after my run").unwrap().approved);
+    let running = fixture.planner.status().assignment.unwrap();
+    assert_eq!(running.todo_id.as_deref(), Some("b"));
+    assert_eq!(running.until, Some(now + chrono::Duration::minutes(30)));
+    fixture.planner.choose_again(now).unwrap();
+    let offered = fixture.planner.standing_choice_for_tests(now).unwrap();
+    let ids: Vec<&str> = offered
+        .candidates
+        .iter()
+        .map(|candidate| candidate.todo_id.as_str())
+        .collect();
+    assert_eq!(ids, ["a", "b"]);
 }
 
 #[test]
@@ -2937,6 +3006,7 @@ fn a_question_about_one_to_do_shows_its_notes_the_list_does_not() {
         life_rules: "",
         current: Some(&assignment),
         offered: None,
+        instead_of: None,
         request: &request,
         target_title: Some("title b"),
         reason: "the clinic called",

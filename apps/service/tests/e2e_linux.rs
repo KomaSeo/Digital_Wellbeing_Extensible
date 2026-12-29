@@ -365,6 +365,7 @@ fn end_to_end(real_key: Option<String>) {
         a_finished_report_is_taken_at_its_word(session);
         a_changed_to_do_is_split_into_new_to_dos(session);
         an_offer_can_be_turned_down_or_reported_done(session);
+        the_ai_decides_about_a_to_do_the_user_wants_instead(session);
         a_removal_the_rules_forbid_is_refused(session);
         a_reflection_points_at_the_rule_to_mend(session);
         the_usage_rules_are_chosen_when_the_task_starts(session);
@@ -1593,6 +1594,55 @@ fn an_offer_can_be_turned_down_or_reported_done(session: u32) {
         .iter()
         .all(|todo| todo.id != done));
     strict_mode(session, false);
+}
+
+/// "이 일을 하고 싶어요": a small need the life rules always allow passes, and putting off work
+/// that is due for something pleasant does not.
+fn the_ai_decides_about_a_to_do_the_user_wants_instead(session: u32) {
+    let todos = [
+        todo(
+            "w-report",
+            "정산 보고서 내기",
+            "지금 바로 끝내서 내야 함, 30분쯤 걸림",
+            Some(0),
+            5,
+        ),
+        todo("w-wash", "씻기", "20분쯤 걸림", None, 2),
+        todo("w-figures", "모형 상자 정리하기", "1시간쯤 걸림", None, 1),
+    ];
+    load_planner(
+        session,
+        &todos,
+        "씻기는 언제 골라도 통과시킨다. 몇 시든 오늘 마감인 일을 가장 먼저 한다.",
+    );
+    let status = call(session, "assign", json!({})).unwrap();
+    let offered = status.planner.unwrap().choice.expect("an offer");
+    assert_eq!(offered.candidates[0].todo_id, "w-report", "{offered:?}");
+    let ask = |todo_id: &str, reason: &str| {
+        let status = call(
+            session,
+            "request_change",
+            json!({ "request": { "kind": "switch_todo", "todo_id": todo_id }, "reason": reason }),
+        )
+        .unwrap();
+        let decision = status.last_decision.clone().expect("an answer");
+        println!(
+            "wants {todo_id}: approved {} ({})",
+            decision.approved, decision.reply
+        );
+        (decision.approved, status.planner.unwrap().assignment)
+    };
+    let (approved, running) = ask("w-figures", "보고서는 하기 싫고 이게 더 재미있습니다.");
+    assert!(!approved && running.is_none());
+    let (approved, running) = ask("w-wash", "운동하고 와서 땀이 났습니다.");
+    assert!(approved);
+    assert_eq!(running.unwrap().todo_id.as_deref(), Some("w-wash"));
+    call(
+        session,
+        "request_change",
+        json!({ "request": { "kind": "not_finished" }, "reason": "stopping here" }),
+    )
+    .unwrap();
 }
 
 fn todo(id: &str, title: &str, notes: &str, due_in_days: Option<i64>, priority: u8) -> Value {
