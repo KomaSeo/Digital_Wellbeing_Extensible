@@ -162,14 +162,14 @@ pub struct PrivacyPass {
     pub id: String,
     pub target: GrantTarget,
     pub purpose: String,
-    /// The to-do it holds for ([`task_scope`]).
+    /// The to-do or appointment it holds for ([`task_scope`]).
     pub scope: String,
     pub at: DateTime<Utc>,
     /// It ends then, also while the to-do goes on.
     pub until: DateTime<Utc>,
 }
 
-/// The to-do the watched task belongs to; without a planner the task's own text.
+/// The to-do or appointment the watched task belongs to; without a planner the task's own text.
 pub(crate) fn task_scope(config: &AiFocusConfig) -> &str {
     if config.task_scope.is_empty() {
         config.task.trim()

@@ -10,7 +10,8 @@ use ai_client::AiSettings;
 pub struct WatchedTask {
     /// The sentence the focus check judges windows against.
     pub task: String,
-    /// Whose blocks apply: the to-do's id, or "free" (see `ai_window_check::SavedBlocks`).
+    /// Which to-do or appointment it is ([`crate::Assignment::scope`]): an approved privacy
+    /// request holds only for it.
     pub scope: String,
 }
 

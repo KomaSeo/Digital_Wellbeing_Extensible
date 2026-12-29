@@ -1761,6 +1761,11 @@ fn an_appointment_is_fixed_at_its_time_and_ends_by_itself() {
     // It locks nothing; the window checks judge what has to do with it.
     assert!(!current.away_from_computer);
     let checked_task = fixture.focus.state().task;
+    assert_eq!(
+        Some(fixture.focus.state().task_scope),
+        current.appointment_id,
+        "an appointment has a name of its own, as a to-do has"
+    );
     assert!(
         checked_task.starts_with("meeting") && checked_task.contains("약속과 관계된 일"),
         "{checked_task}"
@@ -1790,6 +1795,39 @@ fn an_appointment_is_fixed_at_its_time_and_ends_by_itself() {
     assert!(fixture.planner.waiting_for_task());
     let offer = fixture.planner.extension_offer(after_grace).unwrap();
     assert_eq!(offer.appointment.title, "meeting");
+}
+
+#[test]
+fn what_holds_until_a_task_ends_is_kept_under_a_name_no_other_task_has() {
+    let fixture = harness(true, &["a"]);
+    let to_do = fixture.planner.assign(Utc::now()).unwrap();
+    assert_eq!(to_do.scope(), "a");
+    let appointment = |appointment_id: &str| crate::Assignment {
+        todo_id: None,
+        appointment_id: Some(appointment_id.into()),
+        ..to_do.clone()
+    };
+    let off_the_list = |minutes: i64| crate::Assignment {
+        todo_id: None,
+        at: to_do.at + chrono::Duration::minutes(minutes),
+        ..to_do.clone()
+    };
+    let scopes = [
+        to_do.scope(),
+        appointment("clinic").scope(),
+        appointment("class@2026-12-28").scope(),
+        appointment("class@2026-12-29").scope(),
+        off_the_list(0).scope(),
+        off_the_list(5).scope(),
+    ];
+    let different: std::collections::HashSet<&String> = scopes.iter().collect();
+    assert_eq!(different.len(), scopes.len(), "{scopes:?}");
+    // A pause does not end the task: its name stays.
+    let paused = crate::Assignment {
+        paused_since: Some(Utc::now()),
+        ..off_the_list(0)
+    };
+    assert_eq!(paused.scope(), off_the_list(0).scope());
 }
 
 #[test]

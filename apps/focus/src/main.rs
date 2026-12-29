@@ -458,10 +458,21 @@ impl FocusApp {
             ui.label("AI 검사가 멈춰 있으므로 따로 요청할 것이 없습니다.");
             return;
         }
-        ui.small(
-            "허용되면 이 할 일을 하는 동안 AI가 그 앱이나 웹사이트를 보지 않습니다. 할 일과 분명히 관련 \
+        // An appointment is the current task too, and is called by its own name.
+        let in_appointment = status
+            .planner
+            .as_ref()
+            .and_then(|planner| planner.assignment.as_ref())
+            .is_some_and(|assignment| assignment.appointment_id.is_some());
+        let (during, subject) = if in_appointment {
+            ("이 약속 동안", "약속과")
+        } else {
+            ("이 할 일을 하는 동안", "할 일과")
+        };
+        ui.small(format!(
+            "허용되면 {during} AI가 그 앱이나 웹사이트를 보지 않습니다. {subject} 분명히 관련 \
              있고 그 안에서 딴짓을 하기 어려운 곳만 허용됩니다.",
-        );
+        ));
         self.privacy.fields_ui(
             ui,
             "마음상담소",
@@ -498,9 +509,10 @@ impl FocusApp {
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(GREEN, "AI가 보지 않음");
                 ui.label(format!(
-                    "{} — {}까지, 또는 이 할 일이 끝날 때까지",
+                    "{} — {}까지, 또는 이 {}이 끝날 때까지",
                     target_name(&pass.target),
                     pass.until.with_timezone(&Local).format("%m-%d %H:%M"),
+                    if in_appointment { "약속" } else { "할 일" },
                 ));
                 if ui.small_button("끝내기").clicked() {
                     self.send("end_privacy", json!({ "id": pass.id }));

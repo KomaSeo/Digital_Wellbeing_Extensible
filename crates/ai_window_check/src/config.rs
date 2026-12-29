@@ -37,8 +37,8 @@ pub struct AiFocusConfig {
     pub session_active: bool,
     /// What the user says they are working on right now.
     pub task: String,
-    /// Which to-do the task belongs to (its id; "free" for a task off the list; empty without
-    /// a planner). Blocks belong to it: when it changes, the blocks of the new one apply.
+    /// Which to-do or appointment the task belongs to (the planner's `Assignment::scope`;
+    /// empty without a planner). An approved privacy request holds only for it.
     /// Runtime only, like `task` in the agent: never saved.
     #[serde(skip)]
     pub task_scope: String,

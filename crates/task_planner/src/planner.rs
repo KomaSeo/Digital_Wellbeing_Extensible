@@ -2786,11 +2786,10 @@ impl TaskPlanner {
                 rules.join("; ")
             ));
         }
-        let scope = assignment
-            .todo_id
-            .clone()
-            .unwrap_or_else(|| "free".to_string());
-        WatchedTask { task, scope }
+        WatchedTask {
+            task,
+            scope: assignment.scope(),
+        }
     }
 
     /// The texts of the rules chosen for `assignment` that are still on the owner's list, in

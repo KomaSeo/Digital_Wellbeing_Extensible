@@ -947,6 +947,17 @@ pub struct Assignment {
 }
 
 impl Assignment {
+    /// The name that tells what the user does now from everything else they do: the to-do's
+    /// id, else the appointment's (one day of a repeating one has its own), else, for a task
+    /// off the list, "free" with the time it was given. What holds "until this task ends" is
+    /// kept under it, for to-dos and appointments alike.
+    pub fn scope(&self) -> String {
+        self.todo_id
+            .clone()
+            .or_else(|| self.appointment_id.clone())
+            .unwrap_or_else(|| format!("free@{}", self.at.timestamp_millis()))
+    }
+
     /// The time the AI gave is up: the user reports whether the to-do is finished before
     /// anything else happens. Never while the time stands still.
     pub fn time_is_up(&self, now: DateTime<Utc>) -> bool {
