@@ -47,9 +47,14 @@ pub struct AiFocusConfig {
     /// only: the planner sets it again after a restart.
     #[serde(skip)]
     pub cheat_active: bool,
+    /// Seconds a new window (an app or page without a verdict) has to stay open before it is
+    /// judged; `0` judges it at the sample that first sees it. The owner: "일정 시간 이상
+    /// 웹사이트가 켜져 있으면 그것만 검사하고 싶긴해". At most
+    /// [`MAX_SECONDS_BEFORE_FIRST_CHECK`].
+    pub seconds_before_first_check: u64,
     /// Seconds after which a window judged unsure (or an app judged off_task that is
     /// still collecting strikes) is judged again; also the pause after a failed call.
-    /// New windows are judged at once, whatever this says.
+    /// New windows wait for `seconds_before_first_check` instead.
     pub check_interval_secs: u64,
     pub model: String,
     /// A cheaper model for checking again a window already judged under the current task.
@@ -118,6 +123,9 @@ pub struct AiFocusConfig {
     pub visible_runs: BTreeSet<String>,
 }
 
+/// The longest a new window may go unjudged ([`AiFocusConfig::seconds_before_first_check`]).
+pub const MAX_SECONDS_BEFORE_FIRST_CHECK: u64 = 600;
+
 impl Default for AiFocusConfig {
     fn default() -> Self {
         let set = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
@@ -126,6 +134,7 @@ impl Default for AiFocusConfig {
             task: String::new(),
             task_scope: String::new(),
             cheat_active: false,
+            seconds_before_first_check: 10,
             check_interval_secs: 60,
             model: DEFAULT_MODEL.to_string(),
             recheck_model: DEFAULT_RECHECK_MODEL.to_string(),

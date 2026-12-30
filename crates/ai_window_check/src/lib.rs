@@ -27,7 +27,7 @@ pub(crate) use json_store as store;
 
 pub use config::{
     AiFocusConfig, AiFocusStore, ConfigError, BUILT_IN_ALWAYS_ALLOW, DEFAULT_MODEL,
-    DEFAULT_RECHECK_MODEL, EFFORT_LEVELS,
+    DEFAULT_RECHECK_MODEL, EFFORT_LEVELS, MAX_SECONDS_BEFORE_FIRST_CHECK,
 };
 pub use judge::{ClaudeJudge, Judge, JudgeError, JudgeRequest, Judgement, Verdict};
 pub use monitor::{

@@ -309,6 +309,7 @@ const CHECKS: Block = Block {
     title: "검사 간격과 판정",
     file: "ai_focus",
     paths: &[
+        &["seconds_before_first_check"],
         &["recheck_minutes"],
         &["check_interval_secs"],
         &["strikes_to_block"],
@@ -2295,6 +2296,14 @@ impl SettingsTab {
         if let Some(drafts) = &mut self.drafts {
             let config = &mut drafts.ai_focus;
             egui::Grid::new("checks").num_columns(2).show(ui, |ui| {
+                ui.label(
+                    "새 앱이나 웹사이트를 처음 검사하기까지 켜져 있어야 하는 시간(초, 0 = 바로)",
+                );
+                ui.add(
+                    egui::DragValue::new(&mut config.seconds_before_first_check)
+                        .range(0..=ai_window_check::MAX_SECONDS_BEFORE_FIRST_CHECK),
+                );
+                ui.end_row();
                 ui.label("할 일에 맞는 창을 다시 판정하기까지(분, 0 = 애매한 창과 같은 간격)");
                 ui.add(egui::DragValue::new(&mut config.recheck_minutes).range(0..=240));
                 ui.end_row();
@@ -2308,6 +2317,11 @@ impl SettingsTab {
                 ui.checkbox(&mut config.send_screenshot, "");
                 ui.end_row();
             });
+            ui.small(
+                "새 앱이나 웹사이트가 이 시간보다 먼저 닫히면 검사하지 않습니다. 새 페이지를 계속 \
+                 옮겨 다니면 이 시간의 세 배가 지났을 때 검사합니다. 이미 차단한 앱과 웹사이트는 \
+                 기다리지 않고 닫습니다.",
+            );
         }
         self.block_bar(ui, &CHECKS, snapshot, protected);
 

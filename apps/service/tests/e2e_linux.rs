@@ -97,6 +97,8 @@ fn end_to_end(real_key: Option<String>) {
         data.join("ai_focus.json"),
         json!({
             "api_key": api_key,
+            // New windows are judged at first sight, so the test need not wait.
+            "seconds_before_first_check": 0,
             "send_screenshot": false,
             "browsers": [browser],
         })

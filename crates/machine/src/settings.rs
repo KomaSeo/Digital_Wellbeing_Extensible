@@ -2906,7 +2906,7 @@ mod direction_tests {
         let ai_focus = json!({
             "always_allow": ["a.exe"], "private_apps": ["p.exe"], "strikes_to_block": 2,
             "max_grant_minutes": 120, "max_state_minutes": 1440, "check_interval_secs": 60, "recheck_minutes": 15,
-            "send_screenshot": false, "daily_budget_usd": 1.0,
+            "seconds_before_first_check": 10, "send_screenshot": false, "daily_budget_usd": 1.0,
             "updatable_programs": ["Kakao.KakaoTalk"],
             "ended_states": ["s1"], "unblocked": ["b1"],
             "model": "m", "api_key": "k", "browsers": ["chrome.exe"], "updated_at": "t",
@@ -2933,6 +2933,8 @@ mod direction_tests {
             ("ai_focus", "max_grant_minutes", json!(180), Looser),
             ("ai_focus", "max_state_minutes", json!(600), Stricter),
             ("ai_focus", "max_state_minutes", json!(2880), Looser),
+            ("ai_focus", "seconds_before_first_check", json!(5), Stricter),
+            ("ai_focus", "seconds_before_first_check", json!(30), Looser),
             ("ai_focus", "check_interval_secs", json!(30), Stricter),
             ("ai_focus", "check_interval_secs", json!(120), Looser),
             ("ai_focus", "recheck_minutes", json!(10), Stricter),

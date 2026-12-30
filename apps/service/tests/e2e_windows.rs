@@ -79,6 +79,8 @@ fn installed_agent_end_to_end() {
     let ai_focus = json!({
         "api_key": "test-key",
         "model": "claude-opus-5-5",
+        // New windows are judged at first sight, so the test need not wait.
+        "seconds_before_first_check": 0,
         "send_screenshot": false,
         "browsers": [browser],
         "updatable_programs": ["Kakao.KakaoTalk"],

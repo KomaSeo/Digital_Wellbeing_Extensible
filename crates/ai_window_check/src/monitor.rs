@@ -4,7 +4,7 @@
 use crate::access_review::{
     claude_reviewer_provider, granted_length, purpose_state, AccessRequest, ReviewerProvider,
 };
-use crate::config::{AiFocusConfig, AiFocusStore};
+use crate::config::{AiFocusConfig, AiFocusStore, MAX_SECONDS_BEFORE_FIRST_CHECK};
 use crate::grants::{GrantDuration, GrantEvent, GrantLogEntry, GrantState, GrantTarget};
 use crate::judge::{
     ClaudeJudge, Judge, JudgeError, JudgeRequest, Judgement, OtherVerdict, OtherWindow, Verdict,
@@ -27,9 +27,14 @@ use std::time::Duration;
 use thiserror::Error;
 use tracing::{info, warn};
 
-/// How often the open windows are sampled. A window without a verdict is judged at the
-/// sample that first sees it, so this is also how long a new app or site can go unjudged.
+/// How often the open windows are sampled. A window without a verdict is judged at the first
+/// sample that finds it open for [`AiFocusConfig::seconds_before_first_check`].
 pub const SAMPLE_INTERVAL: Duration = Duration::from_secs(3);
+/// Going from one new page to the next, each shorter than the wait for a first check, is
+/// judged after this many waits (so a feed of short videos does not go unseen).
+const HOPPING_WAITS: i32 = 3;
+/// Without samples for this long (sleep, a pause, cheat time), windows count as opened anew.
+const SAMPLES_TOO_FAR_APART: ChronoDuration = ChronoDuration::minutes(1);
 const HISTORY_CAPACITY: usize = 30;
 const VERDICT_LOG_CAPACITY: usize = 100;
 const MAX_TITLE_CHARS: usize = 120;
@@ -241,6 +246,12 @@ pub struct MonitorState {
     /// verdict. A window is judged as soon as it has no verdict for the current task,
     /// and again once its verdict is due ([`Self::needs_judging`]).
     last_verdicts: HashMap<String, (DateTime<Utc>, Verdict)>,
+    /// Verdict key -> since when a window of it has been open without a break.
+    open_since: HashMap<String, DateTime<Utc>>,
+    /// Since when the front has shown only windows without a verdict (one after another), or
+    /// ones found off task; `None` while it shows a judged one.
+    front_unjudged_since: Option<DateTime<Utc>>,
+    last_sample: Option<DateTime<Utc>>,
     /// When the judge was last asked.
     pub last_check: Option<DateTime<Utc>>,
     /// After a failed call (no key, no network, budget spent): no call before this,
@@ -270,6 +281,9 @@ impl MonitorState {
             history: std::mem::take(&mut self.history),
             verdicts: std::mem::take(&mut self.verdicts),
             channels: std::mem::take(&mut self.channels),
+            // A window open for long is judged for the new task at once.
+            open_since: std::mem::take(&mut self.open_since),
+            last_sample: self.last_sample,
             block_scope: std::mem::take(&mut self.block_scope),
             other_scopes: std::mem::take(&mut self.other_scopes),
             blocked_processes: std::mem::take(&mut self.blocked_processes),
@@ -501,6 +515,72 @@ impl MonitorState {
         }
     }
 
+    /// Note which windows are open now, for [`Self::open_long_enough`].
+    fn note_open_windows(
+        &mut self,
+        now: DateTime<Utc>,
+        config: &AiFocusConfig,
+        front: &Foreground,
+        front_is_exempt: bool,
+        open: &[OpenWindow],
+    ) {
+        if self
+            .last_sample
+            .is_none_or(|last| now - last > SAMPLES_TOO_FAR_APART)
+        {
+            self.open_since.clear();
+            self.front_unjudged_since = None;
+        }
+        self.last_sample = Some(now);
+        let front_key = self.verdict_key(config, front);
+        let open_since = open
+            .iter()
+            .map(|window| self.verdict_key(config, &window.as_foreground()))
+            .chain([front_key.clone()])
+            .map(|key| {
+                let since = self.open_since.get(&key).copied().unwrap_or(now);
+                (key, since)
+            })
+            .collect();
+        self.open_since = open_since;
+        let judged = self.last_verdicts.get(&front_key);
+        if front_is_exempt || judged.is_some_and(|(_, verdict)| *verdict != Verdict::OffTask) {
+            self.front_unjudged_since = None;
+        } else {
+            self.front_unjudged_since.get_or_insert(now);
+        }
+    }
+
+    /// May this window be judged now? One judged before may; a new one only after it stayed
+    /// open for `seconds_before_first_check` (the owner: a pop-up that passes by must not be
+    /// judged), or, in front, after [`HOPPING_WAITS`] times that among new windows only.
+    fn open_long_enough(
+        &self,
+        now: DateTime<Utc>,
+        config: &AiFocusConfig,
+        window: &Foreground,
+        in_front: bool,
+    ) -> bool {
+        let key = self.verdict_key(config, window);
+        if self.last_verdicts.contains_key(&key) {
+            return true;
+        }
+        let wait = ChronoDuration::seconds(
+            config
+                .seconds_before_first_check
+                .min(MAX_SECONDS_BEFORE_FIRST_CHECK) as i64,
+        );
+        let open_for = self
+            .open_since
+            .get(&key)
+            .map_or(ChronoDuration::zero(), |since| now - *since);
+        let hopping = in_front
+            && self
+                .front_unjudged_since
+                .is_some_and(|since| now - since >= wait * HOPPING_WAITS);
+        open_for >= wait || hopping
+    }
+
     fn remember_verdict(
         &mut self,
         now: DateTime<Utc>,
@@ -634,6 +714,9 @@ impl MonitorState {
         }
         let target = self.target_key(config, foreground);
         self.remember_verdict(now, config, foreground, judgement.verdict);
+        if judgement.verdict != Verdict::OffTask {
+            self.front_unjudged_since = None;
+        }
 
         let mut action = Action::None;
         let mut action_label = String::new();
@@ -1098,8 +1181,11 @@ impl FocusMonitor {
                 .filter(|open_window| state.tab_blocked(&config, &open_window.as_foreground()))
                 .map(|open_window| open_window.window)
                 .collect();
+            state.note_open_windows(now, &config, &foreground, exempt, &open);
             let others = self.others_to_judge(now, &config, &state, &foreground, &open);
-            let judge_front = !exempt && state.needs_judging(now, &config, &foreground);
+            let judge_front = !exempt
+                && state.needs_judging(now, &config, &foreground)
+                && state.open_long_enough(now, &config, &foreground, true);
             let due = (judge_front || !others.is_empty()) && state.call_allowed(now);
             drop(state);
             // A blocked tab shown in a background window (say, a video on a second
@@ -1283,6 +1369,7 @@ impl FocusMonitor {
                 !self.exempt(config, &window_as_foreground)
                     && !blocked
                     && state.needs_judging(now, config, &window_as_foreground)
+                    && state.open_long_enough(now, config, &window_as_foreground, false)
                     && seen.insert(state.verdict_key(config, &window_as_foreground))
             })
             .take(MAX_OTHER_WINDOWS)
@@ -1907,9 +1994,91 @@ mod tests {
         AiFocusConfig {
             session_active: true,
             task: task.into(),
+            // Judged at first sight; the wait has its own tests.
+            seconds_before_first_check: 0,
             check_interval_secs: 60,
             strikes_to_block: 2,
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_window_that_passes_by_is_not_judged_until_it_stays_open() {
+        let start_time = Utc::now();
+        let page = |title: &str| foreground("chrome.exe", &format!("{title} - Google Chrome"));
+        let mut config = session("write the report");
+        config.seconds_before_first_check = 10;
+        let fixture = harness(Verdict::OnTask, page("Report"), config);
+        let step = |title: &str, second: i64| {
+            *fixture.current.lock() = Some(page(title));
+            fixture
+                .monitor
+                .step(start_time + ChronoDuration::seconds(second));
+            fixture.calls.load(Ordering::SeqCst)
+        };
+        // Judged once it has been open for ten seconds.
+        assert_eq!(step("Report", 0), 0);
+        assert_eq!(step("Report", 9), 0);
+        assert_eq!(step("Report", 12), 1);
+        // A pop-up closed in time is never judged, and starts over when it comes back.
+        assert_eq!(step("Site is down", 15), 1);
+        assert_eq!(step("Site is down", 21), 1);
+        assert_eq!(step("Report", 24), 1);
+        assert_eq!(step("Site is down", 27), 1);
+        assert_eq!(step("Site is down", 33), 1);
+        assert_eq!(step("Report", 36), 1);
+        // From one new page to the next: judged after three times the wait.
+        for (index, title) in ["A", "B", "C", "D", "E"].iter().enumerate() {
+            assert_eq!(step(title, 39 + 7 * index as i64), 1, "{title}");
+        }
+        assert_eq!(step("F", 74), 2);
+        // A gap without samples starts the wait over.
+        assert_eq!(step("Late", 77), 2);
+        assert_eq!(step("Late", 200), 2);
+        assert_eq!(step("Late", 211), 3);
+    }
+
+    #[test]
+    fn a_window_open_for_long_is_judged_for_a_new_task_at_once() {
+        let start_time = Utc::now();
+        let mut config = session("write the report");
+        config.seconds_before_first_check = 10;
+        let fixture = harness(
+            Verdict::OnTask,
+            foreground("chrome.exe", "Report - Google Chrome"),
+            config.clone(),
+        );
+        for (second, task, calls) in [
+            (0, "write the report", 0),
+            (12, "write the report", 1),
+            (15, "read a paper", 2),
+        ] {
+            config.task = task.into();
+            fixture
+                .monitor
+                .store
+                .update(|stored| *stored = config.clone())
+                .unwrap();
+            fixture
+                .monitor
+                .step(start_time + ChronoDuration::seconds(second));
+            assert_eq!(fixture.calls.load(Ordering::SeqCst), calls, "{second}");
+        }
+    }
+
+    #[test]
+    fn a_background_window_waits_for_its_first_check_too() {
+        let start_time = Utc::now();
+        let mut config = session("write the report");
+        config.seconds_before_first_check = 10;
+        config.always_allow.insert("word.exe".into());
+        let fixture = harness(Verdict::OnTask, foreground("word.exe", "Report"), config);
+        *fixture.open.lock() = vec![open_window(2, "game.exe", "Game", false)];
+        for (second, calls) in [(0, 0), (6, 0), (12, 1)] {
+            fixture
+                .monitor
+                .step(start_time + ChronoDuration::seconds(second));
+            assert_eq!(fixture.calls.load(Ordering::SeqCst), calls, "{second}");
         }
     }
 

@@ -22,6 +22,7 @@ pub const SETTINGS_FILE: SettingsFile = SettingsFile {
             &["decision_effort"],
         ],
         &[
+            &["seconds_before_first_check"],
             &["recheck_minutes"],
             &["check_interval_secs"],
             &["strikes_to_block"],
@@ -37,6 +38,7 @@ fn direction(path: &[&str], edit: &Edit, in_force: &Value) -> Direction {
         ["strikes_to_block"]
         | ["max_grant_minutes"]
         | ["max_state_minutes"]
+        | ["seconds_before_first_check"]
         | ["check_interval_secs"] => smaller_is_stricter(edit, in_force),
         ["recheck_minutes"] => {
             // 0 means "as often as unsure windows" (seconds): the strictest choice.
