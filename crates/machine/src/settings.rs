@@ -1236,10 +1236,14 @@ fn new_reservation(
 
 /// The scheduled update `id`, as it waits now.
 pub fn scheduled_update(data_directory: &Path, id: &str) -> Option<Reservation> {
-    read_reservations(data_directory)
-        .scheduled
+    scheduled_updates(data_directory)
         .into_iter()
         .find(|reservation| reservation.id == id)
+}
+
+/// Every scheduled update that waits now.
+pub fn scheduled_updates(data_directory: &Path) -> Vec<Reservation> {
+    read_reservations(data_directory).scheduled
 }
 
 /// The user's answer to "is this update really right?". Refused before the question is due.

@@ -1153,6 +1153,11 @@ function renderLastChange() {
   if (!record || Date.now() - new Date(record.at).getTime() > 10 * 60 * 1000) return;
   const label = record.approved ? ["tone-green", "승인"] : record.ai_failed ? ["tone-yellow", "심사 못 함"] : ["tone-red", "거절"];
   const box = el("div", { class: "notice" }, [el("strong", { class: label[0], text: label[1] + " " }), changeSummary(record) + ": " + record.reply]);
+  if ((record.overlaps_scheduled || []).length) {
+    box.append(el("div", { class: "tone-yellow", text: "AI 없이 하기로 예약해 둔 약속과 시간이 겹칩니다: "
+      + record.overlaps_scheduled.map((title) => "\"" + title + "\"").join(", ")
+      + ". 겹치는 동안에는 확인 질문에 \"예\"라고 답해도 예약한 약속이 들어가지 않습니다. 이 약속을 옮기거나 지우거나, 예약한 약속의 질문에 \"아니요\"라고 답하세요." }));
+  }
   if (!record.approved) {
     const kind = record.change.kind;
     const buttons = el("div", { class: "buttons" });

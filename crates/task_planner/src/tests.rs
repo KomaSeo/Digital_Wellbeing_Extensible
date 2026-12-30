@@ -2013,6 +2013,37 @@ fn a_repeating_appointment_takes_place_on_its_weekdays_and_one_day_can_be_skippe
 }
 
 #[test]
+fn appointments_overlap_on_any_day_they_both_take_place() {
+    use chrono::TimeZone;
+    let monday = chrono::Local
+        .with_ymd_and_hms(2026, 11, 2, 15, 0, 0)
+        .unwrap()
+        .with_timezone(&Utc);
+    let at = |days: i64, minutes: i64, repeat_weekdays: &[u8]| crate::Appointment {
+        id: String::new(),
+        title: String::new(),
+        notes: String::new(),
+        start: monday + chrono::Duration::days(days) + chrono::Duration::minutes(minutes),
+        end: monday + chrono::Duration::days(days) + chrono::Duration::minutes(minutes + 60),
+        away_from_computer: false,
+        repeat_weekdays: repeat_weekdays.to_vec(),
+    };
+    let once = at(0, 0, &[]);
+    assert!(once.overlaps(&at(0, 30, &[])));
+    // One right after the other, and the same time on another day.
+    assert!(!once.overlaps(&at(0, 60, &[])));
+    assert!(!once.overlaps(&at(1, 0, &[])));
+    // A single one weeks after a repeating one began, on its weekday or not; either way round.
+    let weekly = at(0, 0, &[0]);
+    assert!(weekly.overlaps(&at(28, 30, &[])) && at(28, 30, &[]).overlaps(&weekly));
+    assert!(!weekly.overlaps(&at(29, 30, &[])));
+    assert!(!weekly.overlaps(&at(-7, 0, &[])));
+    // Two repeating ones share a weekday or not.
+    assert!(weekly.overlaps(&at(2, 0, &[0, 2])));
+    assert!(!weekly.overlaps(&at(2, 0, &[2])));
+}
+
+#[test]
 fn an_appointment_scheduled_without_the_ai_is_checked_again_when_it_is_confirmed() {
     // The owner: "약속에도 AI 없이 하기 넣어줘 일단 디폴트는 1시간 1번으로 해줄래?"
     let fixture = harness(true, &["a"]);

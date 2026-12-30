@@ -652,7 +652,44 @@ fn end_to_end(real_key: Option<String>) {
             .last_todo_change
             .and_then(|record| record.scheduled_update)
             .expect("the appointment is scheduled");
+        // Another appointment at its time is taken, and the overlap is told; until it is off
+        // again, "yes" does not put the scheduled one on the list.
+        let party_time = chrono::Utc::now() + chrono::Duration::days(1);
+        let dinner = call(
+            session,
+            "todo_change",
+            json!({
+                "change": { "kind": "add_appointment", "appointment": {
+                    "title": "Dinner with a friend", "start": party_time,
+                    "end": party_time + chrono::Duration::minutes(30),
+                } },
+                "reason": "",
+            }),
+        )
+        .unwrap()
+        .last_todo_change
+        .unwrap();
+        assert!(dinner.approved, "{dinner:?}");
+        assert_eq!(dinner.overlaps_scheduled, ["Birthday party, please reject"]);
         wait_for_question();
+        let still_overlaps = call_value(
+            session,
+            "settings_answer",
+            json!({ "id": update_id, "approve": true }),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(still_overlaps.contains("겹쳐서"), "{still_overlaps}");
+        call(
+            session,
+            "todo_change",
+            json!({
+                "change": { "kind": "remove_appointment",
+                            "appointment_id": dinner.appointment.unwrap().id },
+                "reason": "",
+            }),
+        )
+        .unwrap();
         let outcome = call_value(
             session,
             "settings_answer",

@@ -681,7 +681,7 @@ fn run_todo_change(
 ) -> Result<task_planner::TodoChangeRecord, String> {
     // In the setup stage anyone may change anything at once, so editing and removing
     // a to-do needs no AI there (the owner's request).
-    let record = if machine::settings::is_protected(data_directory) {
+    let mut record = if machine::settings::is_protected(data_directory) {
         planner.review_todo_change(Utc::now(), change, reason, via)
     } else {
         planner.todo_change_without_review(Utc::now(), change, reason, via)
@@ -712,6 +712,7 @@ fn run_todo_change(
         planner
             .split_applied(Utc::now(), &record)
             .map_err(|error| error.to_string())?;
+        record.overlaps_scheduled = overlapped_scheduled_appointments(data_directory, &record);
     }
     Ok(record)
 }
@@ -721,17 +722,46 @@ fn scheduled_appointment(
     data_directory: &std::path::Path,
     update_id: &str,
 ) -> Option<task_planner::Appointment> {
-    machine::settings::scheduled_update(data_directory, update_id)?
-        .edits
+    appointment_put_by(machine::settings::scheduled_update(
+        data_directory,
+        update_id,
+    )?)
+}
+
+/// The titles of the scheduled appointments, not on the list yet, at whose time `record` adds
+/// or moves one. It is no reason to refuse it: the scheduled one is not settled.
+fn overlapped_scheduled_appointments(
+    data_directory: &std::path::Path,
+    record: &task_planner::TodoChangeRecord,
+) -> Vec<String> {
+    let (TodoChange::AddAppointment { .. } | TodoChange::EditAppointment { .. }, Some(appointment)) =
+        (&record.change, &record.appointment)
+    else {
+        return Vec::new();
+    };
+    machine::settings::scheduled_updates(data_directory)
         .into_iter()
-        .find_map(|edit| match edit {
-            machine::setting_edits::Edit::PutListItem {
-                path,
-                item: Some(item),
-                ..
-            } if path == ["appointments"] => serde_json::from_value(item).ok(),
-            _ => None,
+        .filter_map(appointment_put_by)
+        .filter(|scheduled| {
+            // Its own scheduled edit is the same appointment; one that is over never comes.
+            scheduled.id != appointment.id
+                && (scheduled.repeats() || scheduled.end > Utc::now())
+                && scheduled.overlaps(appointment)
         })
+        .map(|scheduled| scheduled.title)
+        .collect()
+}
+
+/// The appointment `update` puts on the list, if it does.
+fn appointment_put_by(update: machine::settings::Reservation) -> Option<task_planner::Appointment> {
+    update.edits.into_iter().find_map(|edit| match edit {
+        machine::setting_edits::Edit::PutListItem {
+            path,
+            item: Some(item),
+            ..
+        } if path == ["appointments"] => serde_json::from_value(item).ok(),
+        _ => None,
+    })
 }
 
 /// An error when `appointment` cannot be put on the list now that the user says yes to it. One
@@ -1738,7 +1768,11 @@ pub fn dispatch(api: &AgentApi, method: &str, params: &Value) -> Result<Value, S
                 .mark_scheduled(id, &scheduled.id)
                 .map_err(|error| error.to_string())?;
             tracing::info!("to-do change {id} scheduled as update {}", scheduled.id);
-            last_todo_change = planner.todo_change(id);
+            last_todo_change = planner.todo_change(id).map(|mut record| {
+                record.overlaps_scheduled =
+                    overlapped_scheduled_appointments(&data_directory, &record);
+                record
+            });
         }
         other => return Err(format!("unknown method '{other}'")),
     }

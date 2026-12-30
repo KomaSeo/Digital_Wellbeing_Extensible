@@ -1110,6 +1110,7 @@ impl TaskPlanner {
                 appointment: None,
                 appointment_before: None,
                 created: split.map(|(_, created)| created).unwrap_or_default(),
+                overlaps_scheduled: Vec::new(),
             };
             self.log_todo_change(&record)?;
             return Ok(record);
@@ -1169,6 +1170,7 @@ impl TaskPlanner {
             appointment: None,
             appointment_before: None,
             created: Vec::new(),
+            overlaps_scheduled: Vec::new(),
         };
         self.log_todo_change(&record)?;
         Ok(record)
@@ -1322,6 +1324,7 @@ impl TaskPlanner {
             appointment,
             appointment_before,
             created: Vec::new(),
+            overlaps_scheduled: Vec::new(),
         };
         self.log_todo_change(&record)?;
         Ok(record)

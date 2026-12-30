@@ -201,6 +201,20 @@ impl Appointment {
         !self.repeat_weekdays.is_empty()
     }
 
+    /// Do the two ever take place at the same time? A repeating one is compared over the week
+    /// after both have begun, which stands for the weeks that follow.
+    pub fn overlaps(&self, other: &Appointment) -> bool {
+        let begun = self.start.max(other.start).with_timezone(&Local);
+        let first = begun.date_naive() - chrono::Duration::days(1);
+        let last = begun.date_naive() + chrono::Duration::days(8);
+        let others = other.occurrences(first, last);
+        self.occurrences(first, last).iter().any(|mine| {
+            others
+                .iter()
+                .any(|theirs| mine.start < theirs.end && theirs.start < mine.end)
+        })
+    }
+
     /// The appointment as it takes place on the local days `first` to `last`: itself when it
     /// does not repeat; otherwise one appointment per day it repeats on, with the id
     /// `<id>@<date>`.
@@ -1206,6 +1220,10 @@ pub struct TodoChangeRecord {
     /// The to-dos a split made, one for each part that becomes a new to-do.
     #[serde(default)]
     pub created: Vec<TodoItem>,
+    /// The titles of the appointments scheduled without the AI, not on the list yet, whose
+    /// time this appointment takes. Only told with the answer, not kept in the log.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overlaps_scheduled: Vec<String>,
 }
 
 /// Responsibility: Say why an appointment the user scheduled without the AI cannot be put in

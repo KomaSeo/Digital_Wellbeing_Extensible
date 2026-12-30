@@ -2110,7 +2110,8 @@ impl FocusApp {
         // Not while it is being read or a correction is being written in it.
         let in_use = self.reflection.is_flagging(&format!("c{}", record.id))
             || shown.is_some_and(|window| window.response.contains_pointer());
-        if record.approved && !in_use {
+        // An overlap has to be seen: such a "yes" stays too.
+        if record.approved && record.overlaps_scheduled.is_empty() && !in_use {
             match APPROVAL_SHOWN.checked_sub(since.elapsed()) {
                 Some(left) => context.request_repaint_after(left),
                 None => open = false,
@@ -2183,6 +2184,13 @@ impl FocusApp {
             }
         });
         self.flag_form_ui(ui, &format!("c{}", record.id));
+        if !record.overlaps_scheduled.is_empty() {
+            crate::style::notice(
+                ui,
+                crate::style::Tone::Warning,
+                overlap_text(&record.overlaps_scheduled),
+            );
+        }
         if record.approved {
             return;
         }
@@ -2638,6 +2646,16 @@ pub(crate) fn done_ui(ui: &mut egui::Ui, planner: &PlannerStatus) {
                 ));
             }
         });
+}
+
+/// The appointment overlaps scheduled ones: what happens to them.
+fn overlap_text(titles: &[String]) -> String {
+    let named: Vec<String> = titles.iter().map(|title| format!("\"{title}\"")).collect();
+    format!(
+        "AI 없이 하기로 예약해 둔 약속과 시간이 겹칩니다: {}. 겹치는 동안에는 확인 질문에 \"예\"라고 \
+         답해도 예약한 약속이 들어가지 않습니다. 이 약속을 옮기거나 지우거나, 예약한 약속의 질문에 \"아니요\"라고 답하세요.",
+        named.join(", ")
+    )
 }
 
 /// Every change request and to-do change, newest first, with the AI's answers.

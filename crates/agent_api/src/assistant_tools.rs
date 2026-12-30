@@ -189,6 +189,7 @@ fn appointment_answer(status: &Status) -> Result<String, String> {
         "reply": record.reply,
         "ai_could_not_review": record.ai_failed,
         "appointment": record.appointment,
+        "overlaps_appointments_waiting_for_confirmation": record.overlaps_scheduled,
     })))
 }
 
