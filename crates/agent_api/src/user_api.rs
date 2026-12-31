@@ -85,6 +85,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 use std::time::Instant;
+pub use sync::rule_key::RuleRight;
 use task_planner::{
     ChangeKind, ChangeRecord, PlannerStatus, ProposalInput, ProposalRecord, TaskNotes, TaskPlanner,
     TodoChange, TodoChangeRecord, TodoListWrite,
@@ -229,6 +230,10 @@ pub struct SyncStatus {
     /// Devices the last sync asked to take off the list that the server kept: (id, why).
     #[serde(default)]
     pub not_forgotten: Vec<(String, String)>,
+    /// Which devices may change what the others keep in strict mode ([`sync::rule_key`]); empty
+    /// while the server knows no rule key.
+    #[serde(default)]
+    pub rule_rights: std::collections::BTreeMap<String, RuleRight>,
     /// The phones connected to the server ([`sync::phone`]), as this PC last got them.
     #[serde(default)]
     pub phones: Vec<sync::phone::Phone>,
@@ -295,6 +300,7 @@ pub fn sync_status(data_directory: &std::path::Path) -> Option<SyncStatus> {
             .into_iter()
             .filter(|phone| !removed.contains(&phone.id))
             .collect(),
+        rule_rights: sync::rule_key::rights(data_directory),
         device_details: serde_json::from_value(state["device_details"].clone()).unwrap_or_default(),
         not_forgotten: serde_json::from_value(state["not_forgotten"].clone()).unwrap_or_default(),
         devices: serde_json::from_value(state["devices"].clone()).unwrap_or_default(),

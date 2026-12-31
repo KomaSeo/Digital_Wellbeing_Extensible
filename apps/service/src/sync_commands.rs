@@ -220,6 +220,7 @@ pub fn join(data_directory: &Path, arguments: &[String]) -> anyhow::Result<()> {
     sync::envelope::seal(&code.device_id, &code.key, b"check").map_err(anyhow::Error::msg)?;
     let server_url = clean_server_url(server_url);
     forget_sync_state(data_directory)?;
+    sync::rule_key::forget(data_directory)?;
     ClientConfig {
         server_url: server_url.clone(),
         device_id: code.device_id.clone(),
@@ -329,6 +330,7 @@ pub fn leave(data_directory: &Path) -> anyhow::Result<()> {
     }
     std::fs::remove_file(config)?;
     forget_sync_state(data_directory)?;
+    sync::rule_key::forget(data_directory)?;
     println!("this device no longer syncs (its files stay as they are)");
     Ok(())
 }

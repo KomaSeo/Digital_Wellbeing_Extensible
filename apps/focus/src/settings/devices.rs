@@ -2,6 +2,8 @@
 //! server, and pairing a phone (its code and QR code).
 
 use super::*;
+use agent_api::user_api::RuleRight;
+use chrono::{DateTime, Utc};
 
 impl SettingsTab {
     /// The phone app: since rc.128 a phone logs in to the account and is a device of its own
@@ -159,6 +161,26 @@ pub(super) fn devices_ui(ui: &mut egui::Ui, sync: &agent_api::user_api::SyncStat
     if sync.device_details.is_empty() {
         return;
     }
+    let time_text = |time: DateTime<Utc>| {
+        time.with_timezone(&chrono::Local)
+            .format("%m월 %d일 %H:%M")
+            .to_string()
+    };
+    if let Some(RuleRight::Waits { until }) = sync.rule_rights.get(&sync.device_id) {
+        let when = match until {
+            Some(until) => format!("{} 뒤에 이미 쓰던 기기가 켜져 있으면", time_text(*until)),
+            None => "이미 쓰던 기기가 켜져서 이 PC를 본 뒤 정해진 시간이 지나면".to_string(),
+        };
+        crate::style::notice(
+            ui,
+            crate::style::Tone::Warning,
+            format!(
+                "이 PC는 새 기기라서 아직 다른 기기의 내용을 바꿀 수 없습니다. {when} 권한을 받습니다. \
+                 그때까지 이 PC에서 바꾼 할 일과 설정은 이 PC에만 적용되고, 권한을 받으면 다른 \
+                 기기에도 전해집니다. 엄격 모드가 꺼져 있으면 기다리지 않습니다."
+            ),
+        );
+    }
     egui::CollapsingHeader::new(format!("서버에 붙은 기기({}대)", sync.device_details.len()))
         .id_salt("sync_devices")
         .show(ui, |ui| {
@@ -169,11 +191,17 @@ pub(super) fn devices_ui(ui: &mut egui::Ui, sync: &agent_api::user_api::SyncStat
                  켜서 쓰면 저절로 다시 붙습니다.",
                 agent_api::user_api::DEVICE_PRUNE_DAYS
             ));
+            ui.small(
+                "\"내용 바꾸기\"가 가능한 기기는 자기가 바꾼 것에 서명해서 보냅니다. 엄격 모드에서는 \
+                 서명이 없는 변경을 다른 기기들이 받지 않습니다. 새로 로그인한 기기는 이미 쓰던 \
+                 기기가 그 기기를 처음 본 때부터 설정 예약의 확인이 모두 끝나는 데 걸리는 시간(처음 \
+                 값은 6시간)이 지나야 가능해집니다.",
+            );
             egui::Grid::new("sync_device_list")
                 .striped(true)
-                .num_columns(4)
+                .num_columns(5)
                 .show(ui, |ui| {
-                    for heading in ["기기", "이름", "버전", "마지막 동기화"] {
+                    for heading in ["기기", "이름", "버전", "마지막 동기화", "내용 바꾸기"] {
                         ui.strong(heading);
                     }
                     ui.end_row();
@@ -191,10 +219,16 @@ pub(super) fn devices_ui(ui: &mut egui::Ui, sync: &agent_api::user_api::SyncStat
                             device.version.as_str()
                         });
                         ui.label(device.last_seen.map_or("없음".to_string(), |seen| {
-                            seen.with_timezone(&chrono::Local)
-                                .format("%m월 %d일 %H:%M")
-                                .to_string()
+                            time_text(seen)
                         }));
+                        ui.label(match sync.rule_rights.get(&device.id) {
+                            Some(RuleRight::Has) => "가능".to_string(),
+                            Some(RuleRight::Waits { until: Some(until) }) => {
+                                format!("{}까지 기다림", time_text(*until))
+                            }
+                            Some(RuleRight::Waits { until: None }) => "기다림".to_string(),
+                            None => "-".to_string(),
+                        });
                         ui.end_row();
                     }
                 });

@@ -248,6 +248,9 @@ fn protection_cannot_be_turned_off_through_sync() {
         read(desktop_folder, "settings_protection.json").unwrap(),
         protected
     );
+    // The desktop asked for the rule key; the laptop gives it at once (there from the start).
+    sync(&setup.server, laptop);
+    sync(&setup.server, desktop);
 
     write(
         desktop_folder,
@@ -370,7 +373,10 @@ fn a_sync_round_works_over_http() {
     let report = client
         .sync_once(&mut sync::client::http_transport(&config.server_url))
         .unwrap();
-    assert_eq!(report.pushed, vec!["planner.json".to_string()]);
+    assert_eq!(
+        report.pushed,
+        vec!["rule_key.json".to_string(), "planner.json".to_string()]
+    );
 
     // A request line with no end is cut off, not read forever.
     {
@@ -683,6 +689,10 @@ fn an_administrator_protection_tied_to_one_computer_ends_only_from_there() {
             ("desktop".to_string(), "Desktop".to_string())
         ]
     );
+
+    // Both were there from the start: the desktop gets the rule key at once.
+    sync(&setup.server, laptop);
+    sync(&setup.server, desktop);
 
     // From the laptop: refused, and the laptop is protected again.
     write(laptop_folder, "settings_protection.json", &off);

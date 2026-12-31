@@ -442,6 +442,15 @@ function renderHeader() {
   } else if (phone.last_sync && phone.last_sync.error) {
     main.append(notice("동기화하지 못했습니다: " + phone.last_sync.error, "warning"));
   }
+  // New to the account in strict mode: its changes stay on it until another device let it in.
+  if (phone.rule_right && phone.rule_right.kind === "waits") {
+    const until = phone.rule_right.until && new Date(phone.rule_right.until);
+    const when = until
+      ? until.toLocaleString("ko-KR", { month: "long", day: "numeric", hour: "2-digit", minute: "2-digit" }) + " 뒤에 이미 쓰던 기기가 켜져 있으면"
+      : "이미 쓰던 기기가 켜져서 이 휴대폰을 본 뒤 정해진 시간이 지나면";
+    main.append(notice("이 휴대폰은 새 기기라서 아직 다른 기기의 내용을 바꿀 수 없습니다. " + when +
+      " 권한을 받습니다. 그때까지 여기서 바꾼 할 일과 설정은 이 휴대폰에만 적용되고, 권한을 받으면 다른 기기에도 전해집니다.", "warning"));
+  }
 }
 
 // The phone's protection as the app reports it (device owner, locked to the app, updating).

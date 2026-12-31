@@ -30,7 +30,8 @@ authors = ["Digital Wellbeing"]
 [workspace.dependencies]
 regex = "1"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# float_roundtrip: a number read back is the one written, so a signature still fits.
+serde_json = { version = "1", features = ["float_roundtrip"] }
 thiserror = "2"
 anyhow = "1"
 parking_lot = "0.12"

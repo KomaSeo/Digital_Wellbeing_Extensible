@@ -48,7 +48,7 @@ const RETIRED_DOCUMENTS: [&str; 1] = ["policy.json"];
 const PROTECTION_DOCUMENT: &str = "settings_protection.json";
 
 /// Documents every device shares.
-pub const SHARED_DOCUMENTS: [&str; 7] = [
+pub const SHARED_DOCUMENTS: [&str; 8] = [
     "ai_focus.json",
     "planner.json",
     "settings_protection.json",
@@ -56,6 +56,8 @@ pub const SHARED_DOCUMENTS: [&str; 7] = [
     "planner_state.json",
     // The API key, sealed with a key the server never sees ([`crate::vault`]).
     crate::vault::VAULT_DOCUMENT,
+    // The rule key's public half, requests and sealed copies.
+    crate::rule_key::RULE_KEY_DOCUMENT,
     // The codes the PCs made for phones, and the phones they took off.
     crate::phone::ACCESS_DOCUMENT,
 ];

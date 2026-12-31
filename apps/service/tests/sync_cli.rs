@@ -457,6 +457,9 @@ fn the_unlock_list_is_pinned_and_shrinks_on_every_computer() {
     sync_now(&server_folder, &laptop);
     sync_now(&server_folder, &desktop);
     assert!(settings::is_protected(&desktop));
+    // Registered from the start: the desktop gets the rule key without a wait.
+    sync_now(&server_folder, &laptop);
+    sync_now(&server_folder, &desktop);
 
     // The service pins it to the computers registered now; the other computer gets the list.
     assert!(settings::pin_administrator_devices(
@@ -563,6 +566,12 @@ fn a_computer_joins_the_unlock_list_after_the_confirmations_when_the_listed_one_
     for folder in [&desktop, &new_pc] {
         sync_now(&server_folder, folder);
         assert!(settings::is_protected(folder));
+    }
+
+    // The laptop gives both the rule key (they were registered when it was made).
+    sync_now(&server_folder, &laptop);
+    for folder in [&desktop, &new_pc] {
+        sync_now(&server_folder, folder);
     }
 
     // The laptop is gone. The new PC's administrator may not end it ...

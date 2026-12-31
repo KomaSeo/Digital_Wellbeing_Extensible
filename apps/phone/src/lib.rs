@@ -154,6 +154,11 @@ impl Phone {
                     "behind": last_sync.error.as_deref().is_some_and(sync::protocol::refused_as_outdated),
                     "download": sync::phone::APP_DOWNLOAD,
                     "last_sync": last_sync,
+                    // Set while this phone, new to the account, may not yet change what the
+                    // other devices keep (strict mode): when it may, once one of them saw it.
+                    "rule_right": config.as_ref().and_then(|config| {
+                        sync::rule_key::rights(&self.data_directory).remove(&config.device_id)
+                    }),
                     "version": env!("CARGO_PKG_VERSION"),
                 }))
             }

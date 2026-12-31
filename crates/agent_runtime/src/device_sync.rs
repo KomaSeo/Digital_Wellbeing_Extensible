@@ -72,6 +72,16 @@ pub fn log_in_device(
             joiner.log_in(&name, &request.password, device_name, previous)?
         };
         forget_sync_state(data_directory).map_err(|error| error.to_string())?;
+        let same_account = current.as_ref().is_some_and(|config| {
+            config.server_url == server_url
+                && config
+                    .account
+                    .as_ref()
+                    .is_some_and(|account| account.name == name)
+        });
+        if !same_account {
+            sync::rule_key::forget(data_directory).map_err(|error| error.to_string())?;
+        }
         ClientConfig {
             server_url: server_url.clone(),
             device_id: joined.answer.device_id.clone(),
@@ -180,7 +190,13 @@ fn sync_with_vault(
             warn!("sync: the API key vault: {error}");
         }
     }
+    // As long as a looser setting waits: every confirmation, one interval apart.
+    let confirmations = machine::settings::confirmations(data_directory);
+    let wait = chrono::Duration::seconds(
+        confirmations.settings_interval_seconds() * confirmations.settings_times() as i64,
+    );
     let report = SyncClient::new(data_directory.to_path_buf(), config.clone())
+        .rule_key_wait(wait)
         .phone_ready(phone_ready)
         .sync_once(&mut client::http_transport(&config.server_url))?;
     if let Some(vault_key) = &vault_key {
