@@ -2917,7 +2917,7 @@ mod direction_tests {
             "todo_add_rules": "", "todo_edit_rules": "a", "todo_remove_rules": "",
             "todo_reviews": { "add": false, "edit": true, "remove": false },
             "confirmations": { "settings_times": 3, "settings_interval_hours": 48 },
-            "instructions": { "pick": "" },
+            "instructions": { "pick": "" }, "always_allowed": ["t1"],
             "cheat": {
                 "mode": "charge", "charges": ["0123456 05:00 30"], "carry_over": false,
                 "carry_limit_minutes": 60, "hours_limited": true, "hours": ["56 10:00-23:00"],
@@ -2982,6 +2982,8 @@ mod direction_tests {
             ("ai_focus", "updated_at", json!("u"), Neutral),
             ("planner", "enabled", json!(true), Stricter),
             ("planner", "life_rules", json!("b"), Looser),
+            ("planner", "always_allowed", json!(["t1", "t2"]), Looser),
+            ("planner", "always_allowed", json!([]), Stricter),
             ("planner", "appointment_rules", json!("no games"), Looser),
             ("planner", "todo_reviews.add", json!(true), Stricter),
             ("planner", "todo_reviews.edit", json!(false), Looser),

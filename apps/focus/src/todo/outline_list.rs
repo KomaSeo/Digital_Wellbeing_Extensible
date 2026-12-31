@@ -468,6 +468,10 @@ impl FocusApp {
         if todo.repeat {
             ui.small("(반복)");
         }
+        if planner.always_allowed.contains(&todo.id) {
+            ui.small("(언제나 허용)")
+                .on_hover_text("직접 고르면 AI 심사 없이 바로 시작합니다");
+        }
     }
 }
 

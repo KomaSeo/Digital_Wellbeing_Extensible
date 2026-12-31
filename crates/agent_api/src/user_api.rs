@@ -100,6 +100,8 @@ pub const BASE_PORT: u16 = 8770;
 pub const PHONE_APP_DOWNLOAD: &str = sync::phone::APP_DOWNLOAD;
 /// Large enough for a whole settings file in `settings_put`.
 const MAX_REQUEST: usize = 512 * 1024;
+/// The list of `planner.json` that holds the to-dos that start without the AI.
+const ALWAYS_ALLOWED: &str = "always_allowed";
 
 /// TCP port of the agent of `session` (on Linux the uid): `BASE_PORT + session % 1000`.
 /// `DW_PORT_BASE` moves the base (tests run several agents side by side).
@@ -442,7 +444,10 @@ fn status(api: &AgentApi) -> Status {
         check_interval_secs: config.check_interval_secs,
         verdicts: state.verdicts.iter().rev().take(30).cloned().collect(),
         blocked,
-        planner: api.planner.as_ref().map(|planner| planner.status()),
+        planner: api.planner.as_ref().map(|planner| PlannerStatus {
+            always_allowed_scheduled: scheduled_to_be_always_allowed(&machine::data_dir()),
+            ..planner.status()
+        }),
         last_decision: None,
         states,
         state_log,
@@ -713,8 +718,80 @@ fn run_todo_change(
             .split_applied(Utc::now(), &record)
             .map_err(|error| error.to_string())?;
         record.overlaps_scheduled = overlapped_scheduled_appointments(data_directory, &record);
+        // Under another title it is other work: "언제나 허용" was for the old one.
+        if let (TodoChange::Edit { todo_id, .. }, Some(before), Some(after)) =
+            (&record.change, &record.before, &record.after)
+        {
+            if before.title != after.title && machine::settings::is_protected(data_directory) {
+                set_always_allowed(planner, data_directory, todo_id, false, via)?;
+            }
+        }
     }
     Ok(record)
+}
+
+/// The to-dos that a scheduled update would make always allowed.
+fn scheduled_to_be_always_allowed(
+    data_directory: &std::path::Path,
+) -> std::collections::BTreeSet<String> {
+    machine::settings::scheduled_additions(
+        data_directory,
+        task_planner::SETTINGS_FILE.name,
+        &[ALWAYS_ALLOWED],
+    )
+    .iter()
+    .filter_map(|todo_id| todo_id.as_str().map(str::to_string))
+    .collect()
+}
+
+/// Let `todo_id` start without the AI from now on, or no longer. In strict mode allowing it is
+/// scheduled and confirmed like a setting; taking it back works at once, a scheduled update
+/// included.
+fn set_always_allowed(
+    planner: &TaskPlanner,
+    data_directory: &std::path::Path,
+    todo_id: &str,
+    allowed: bool,
+    via: &str,
+) -> Result<(), String> {
+    let path = vec![ALWAYS_ALLOWED.to_string()];
+    let items = vec![json!(todo_id)];
+    let edit = if allowed {
+        let status = planner.status();
+        let todo = status
+            .open_todos
+            .iter()
+            .find(|todo| todo.id == todo_id && !todo.group)
+            .ok_or("목록에 없는 할 일이거나 묶음입니다")?;
+        if status.always_allowed.contains(todo_id) {
+            return Ok(());
+        }
+        if scheduled_to_be_always_allowed(data_directory).contains(todo_id) {
+            return Err(format!("\"{}\"은(는) 이미 예약되어 있습니다", todo.title));
+        }
+        machine::setting_edits::Edit::AddItems { path, items }
+    } else {
+        machine::settings::withdraw_unwanted_additions(
+            data_directory,
+            Utc::now(),
+            task_planner::SETTINGS_FILE.name,
+            &[ALWAYS_ALLOWED],
+            &|item| item.as_str() != Some(todo_id),
+        )?;
+        machine::setting_edits::Edit::RemoveItems { path, items }
+    };
+    machine::settings::put_separately(
+        data_directory,
+        Utc::now(),
+        task_planner::SETTINGS_FILE.name,
+        &[edit],
+        via,
+        "",
+    )?;
+    planner
+        .config_store()
+        .reload()
+        .map_err(|error| error.to_string())
 }
 
 /// The appointment the scheduled update `update_id` puts on the list, if it does.
@@ -1493,7 +1570,7 @@ pub fn dispatch(api: &AgentApi, method: &str, params: &Value) -> Result<Value, S
             // Said on the offer, before a task starts.
             let about_offer = match request {
                 ChangeKind::AlreadyDone | ChangeKind::Changed | ChangeKind::Repick => true,
-                ChangeKind::SwitchTodo { .. } => planner.status().choice.is_some(),
+                ChangeKind::SwitchTodo { .. } => planner.status().assignment.is_none(),
                 _ => false,
             };
             let mut record = if about_offer {
@@ -1702,6 +1779,18 @@ pub fn dispatch(api: &AgentApi, method: &str, params: &Value) -> Result<Value, S
             planner
                 .record_estimate_miss(Utc::now(), todo_id, cause)
                 .map_err(|error| error.to_string())?;
+        }
+        // `{ "todo_id": "t1", "allowed": true }`: the to-do starts without the AI.
+        "todo_always_allowed" => {
+            let planner = api.planner.as_ref().ok_or("no task planner")?;
+            let todo_id = params["todo_id"]
+                .as_str()
+                .ok_or("params.todo_id required")?;
+            let allowed = params["allowed"]
+                .as_bool()
+                .ok_or("params.allowed (true or false) required")?;
+            let via = params["via"].as_str().unwrap_or("to-do tab");
+            set_always_allowed(planner, &data_directory, todo_id, allowed, via)?;
         }
         "todo_change_schedule" => {
             // The user's way around an AI that said no (or could not answer): the change

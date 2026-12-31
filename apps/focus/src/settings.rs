@@ -3112,6 +3112,12 @@ impl SettingsTab {
                                     edit,
                                     snapshot.files.get("planner").unwrap_or(&Value::Null),
                                 )
+                                .or_else(|| {
+                                    always_allowed_edit_text(
+                                        edit,
+                                        snapshot.files.get("planner").unwrap_or(&Value::Null),
+                                    )
+                                })
                                 .unwrap_or_else(|| redact(&edit.describe()))
                             });
                         }
@@ -3242,6 +3248,36 @@ fn appointment_edit_text(edit: &Edit, planner: &Value) -> Option<String> {
     Some(match &listed {
         Some(before) => format!("약속 고치기: {} → {}", text(before), text(&changed)),
         None => format!("약속 추가: {}", text(&changed)),
+    })
+}
+
+/// What `edit` does to the to-dos that start without the AI, with their titles; `None` for
+/// other edits.
+fn always_allowed_edit_text(edit: &Edit, planner: &Value) -> Option<String> {
+    let (Edit::AddItems { path, items } | Edit::RemoveItems { path, items }) = edit else {
+        return None;
+    };
+    if path != &["always_allowed"] {
+        return None;
+    }
+    let titles: Vec<String> = items
+        .iter()
+        .map(|todo_id| {
+            planner["todos"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|todo| &todo["id"] == todo_id)
+                .and_then(|todo| todo["title"].as_str())
+                .map_or("(이미 목록에 없는 할 일)".to_string(), |title| {
+                    format!("\"{title}\"")
+                })
+        })
+        .collect();
+    let titles = titles.join(", ");
+    Some(match edit {
+        Edit::AddItems { .. } => format!("AI 심사 없이 시작할 수 있게 하기: {titles}"),
+        _ => format!("다시 AI 심사를 받고 시작하게 하기: {titles}"),
     })
 }
 
@@ -3567,6 +3603,7 @@ fn item_title(reservation: &Reservation) -> &str {
         Some(system_care::visible::FIELD) => return "창을 보여 주는 설치·지우기",
         Some("todos" | "dismissed") => return "할 일 목록",
         Some("appointments") => return "약속 목록",
+        Some("always_allowed") => return "언제나 허용하는 할 일",
         _ => {}
     }
     BLOCKS
@@ -3764,6 +3801,20 @@ mod nearest_morning_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_always_allowed_to_do_is_shown_by_its_title() {
+        let edit = |path: &str| Edit::AddItems {
+            path: vec![path.into()],
+            items: vec![json!("t1")],
+        };
+        let planner = json!({ "todos": [{ "id": "t1", "title": "씻기" }] });
+        assert_eq!(
+            always_allowed_edit_text(&edit("always_allowed"), &planner).unwrap(),
+            "AI 심사 없이 시작할 수 있게 하기: \"씻기\""
+        );
+        assert!(always_allowed_edit_text(&edit("dismissed"), &planner).is_none());
+    }
 
     #[test]
     fn a_scheduled_appointment_is_shown_in_words() {

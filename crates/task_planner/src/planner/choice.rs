@@ -55,8 +55,9 @@ impl TaskPlanner {
             .filter(|choice| choice.again_until().is_some_and(|until| now < until))
             .ok_or(PlannerError::TooLateToChooseAgain)?;
         self.end(now)?;
-        self.state
-            .update(|planner_state| planner_state.choice = Some(choice.clone()))?;
+        self.state.update(|planner_state| {
+            planner_state.choice = (!choice.without_offer).then(|| choice.clone())
+        })?;
         Ok(())
     }
 
@@ -69,8 +70,9 @@ impl TaskPlanner {
     /// * [`ChangeKind::Changed`] about the candidate `todo_id`: the AI edits or removes the
     ///   to-do (the caller applies the record's `list_writes`), and the offer ends.
     /// * [`ChangeKind::Repick`]: the AI sees the reason and offers anew; nobody reviews it.
-    /// * [`ChangeKind::SwitchTodo`] ("이 일을 하고 싶어요"): the user names another open to-do.
-    ///   The AI decides; approved, it starts at once, rejected, the offer stands.
+    /// * [`ChangeKind::SwitchTodo`] ("이 일을 하고 싶어요", and "직접 고르기" when nothing is
+    ///   offered yet): the user names an open to-do. The AI decides, unless the to-do is
+    ///   always allowed; approved, it starts at once, rejected, the offer stands.
     ///
     /// After an approved report the caller calls [`Self::offer`], which picks anew when no
     /// offer stands.
@@ -87,10 +89,12 @@ impl TaskPlanner {
         if state.assignment.is_some() {
             return Err(PlannerError::OnlyOnTheOffer);
         }
-        let choice = self
-            .standing_choice(&state, now)
-            .ok_or(PlannerError::NothingOffered)?;
+        let choice = self.standing_choice(&state, now);
         let reason = reason.trim();
+        if let ChangeKind::SwitchTodo { todo_id } = &request {
+            return self.start_wished(now, choice, todo_id, reason);
+        }
+        let choice = choice.ok_or(PlannerError::NothingOffered)?;
         let unreviewed = (request == ChangeKind::AlreadyDone)
             .then(|| self.unreviewed_completion(protected, false))
             .flatten();
@@ -99,9 +103,6 @@ impl TaskPlanner {
         }
         if request == ChangeKind::Repick {
             return self.offer_others(now, &choice, reason);
-        }
-        if let ChangeKind::SwitchTodo { todo_id } = &request {
-            return self.start_wished(now, choice, todo_id, reason);
         }
         if !matches!(request, ChangeKind::AlreadyDone | ChangeKind::Changed) {
             return Err(PlannerError::NothingAssigned);
@@ -153,16 +154,27 @@ impl TaskPlanner {
         Ok(record)
     }
 
-    /// "이 일을 하고 싶어요": ask the AI whether the user may do `todo_id` instead of what is
-    /// offered (the owner: "사용자가 할 일을 선택하고 AI가 통과시킬지 검사하는 것도 가능할 거
-    /// 같긴 하고"), and start it when it agrees. It joins the offer, so "다시 고르기" works.
+    /// "이 일을 하고 싶어요" and "직접 고르기": ask the AI whether the user may do `todo_id`
+    /// now (the owner: "사용자가 할 일을 선택하고 AI가 통과시킬지 검사하는 것도 가능할 거 같긴
+    /// 하고", "일하기 처음 시작할 때부터 AI에게 추천받는 것과 내가 할 일 고르는 걸 하게
+    /// 해줄래?"), and start it when it agrees. One that is always allowed starts without asking
+    /// the AI and without a reason. It joins the offer, so "다시 고르기" works.
     fn start_wished(
         &self,
         now: DateTime<Utc>,
-        mut choice: Choice,
+        choice: Option<Choice>,
         todo_id: &str,
         reason: &str,
     ) -> Result<ChangeRecord, PlannerError> {
+        let always_allowed = self.config.get().always_allowed.contains(todo_id);
+        if !always_allowed && reason.chars().count() < MIN_REASON_CHARS {
+            return Err(PlannerError::ReasonTooShort);
+        }
+        // An appointment whose time it is comes first.
+        if let Some(running) = self.running_task(now)? {
+            return Err(PlannerError::AlreadyRunning(running.task));
+        }
+        let mut choice = choice.unwrap_or_else(|| Choice::without_offer(now));
         let open = self.open_todos();
         check_ready(&open, todo_id)?;
         let todo = open
@@ -172,7 +184,15 @@ impl TaskPlanner {
         let request = ChangeKind::SwitchTodo {
             todo_id: todo_id.to_string(),
         };
-        let review = self.ask_for_review(now, &request, reason, &open, None, Some(&choice))?;
+        let review = if always_allowed {
+            Review {
+                approved: true,
+                reply: "언제나 허용하는 할 일이라서 AI 심사 없이 시작했습니다.".into(),
+                ..Default::default()
+            }
+        } else {
+            self.ask_for_review(now, &request, reason, &open, None, Some(&choice))?
+        };
         let record =
             self.record_decision(now, request, None, reason, &review, &open, Some(todo))?;
         if review.approved {
@@ -333,6 +353,7 @@ impl TaskPlanner {
             first_picked: None,
             by_user: false,
             narrowed: false,
+            without_offer: false,
         })
     }
 

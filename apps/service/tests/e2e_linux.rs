@@ -581,6 +581,62 @@ fn end_to_end(real_key: Option<String>) {
         );
         assert!(todo_titles().contains(&"Water the plants".to_string()));
 
+        // "언제나 허용" is scheduled in strict mode; another title takes it back at once.
+        let plants = call(session, "status", json!({}))
+            .unwrap()
+            .planner
+            .unwrap()
+            .open_todos
+            .into_iter()
+            .find(|todo| todo.title == "Water the plants")
+            .unwrap()
+            .id;
+        let allow = |allowed: bool| {
+            call(
+                session,
+                "todo_always_allowed",
+                json!({ "todo_id": plants, "allowed": allowed }),
+            )
+            .map(|status| status.planner.unwrap())
+        };
+        let planner = allow(true).unwrap();
+        assert!(!planner.always_allowed.contains(&plants));
+        assert!(planner.always_allowed_scheduled.contains(&plants));
+        assert!(allow(true).is_err(), "scheduled twice");
+        assert!(allow(false).unwrap().always_allowed_scheduled.is_empty());
+        allow(true).unwrap();
+        let update_id = call_value(session, "settings_get", json!({})).unwrap()["reservations"]
+            ["scheduled"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|reservation| reservation["edits"][0]["path"] == json!(["always_allowed"]))
+            .expect("it is scheduled")["id"]
+            .clone();
+        for _ in 0..3 {
+            wait_for_question();
+            call_value(
+                session,
+                "settings_answer",
+                json!({ "id": update_id, "approve": true }),
+            )
+            .unwrap();
+        }
+        let always_allowed = || {
+            call_value(session, "settings_get", json!({})).unwrap()["files"]["planner"]
+                ["always_allowed"]
+                .clone()
+        };
+        assert_eq!(always_allowed(), json!([plants]));
+        call(
+            session,
+            "todo_change",
+            json!({ "change": { "kind": "edit", "todo_id": plants, "todo": { "title": "Water all plants" } }, "reason": "a clearer name" }),
+        )
+        .unwrap();
+        assert!(todo_titles().contains(&"Water all plants".to_string()));
+        assert_eq!(always_allowed(), json!([]));
+
         let status = call(
             session,
             "todo_change",

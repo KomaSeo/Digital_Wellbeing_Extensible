@@ -1554,10 +1554,6 @@ fn a_to_do_the_user_wants_instead_of_the_offer_starts_only_when_the_ai_agrees() 
             .planner
             .request_about_offer(now, None, request, reason, true)
     };
-    assert!(matches!(
-        ask("b", "after my run"),
-        Err(PlannerError::NothingOffered)
-    ));
     fixture.planner.offer(now).unwrap();
     // Refused without asking the AI: no reason, not on the list, waiting for another.
     assert!(matches!(ask("b", ""), Err(PlannerError::ReasonTooShort)));
@@ -1603,6 +1599,77 @@ fn a_to_do_the_user_wants_instead_of_the_offer_starts_only_when_the_ai_agrees() 
         .map(|candidate| candidate.todo_id.as_str())
         .collect();
     assert_eq!(ids, ["a", "b"]);
+}
+
+#[test]
+fn the_user_picks_a_to_do_from_the_start_and_the_ai_decides() {
+    let fixture = harness(true, &["a", "b"]);
+    let now = Utc::now();
+    let ask = |reason: &str| {
+        let request = ChangeKind::SwitchTodo {
+            todo_id: "b".into(),
+        };
+        fixture
+            .planner
+            .request_about_offer(now, None, request, reason, true)
+    };
+    assert!(matches!(ask(""), Err(PlannerError::ReasonTooShort)));
+    // Rejected: nothing runs and nothing is offered.
+    fixture.advisor.approve.store(false, Ordering::SeqCst);
+    assert!(!ask("after my run").unwrap().approved);
+    let status = fixture.planner.status();
+    assert!(status.assignment.is_none() && status.choice.is_none());
+    let question = fixture.advisor.saw_question.lock().clone();
+    assert!(question.contains("has offered nothing yet"), "{question}");
+    assert!(!question.contains("The app offers now"), "{question}");
+    // Approved: it starts at once, and "다시 고르기" goes back to the start screen.
+    fixture.advisor.approve.store(true, Ordering::SeqCst);
+    assert!(ask("after my run").unwrap().approved);
+    let running = fixture.planner.status().assignment.unwrap();
+    assert_eq!(running.todo_id.as_deref(), Some("b"));
+    assert!(running.choice.unwrap().without_offer);
+    fixture.planner.choose_again(now).unwrap();
+    let status = fixture.planner.status();
+    assert!(status.assignment.is_none() && status.choice.is_none());
+    assert_eq!(fixture.advisor.picks.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn an_always_allowed_to_do_starts_without_the_ai() {
+    let fixture = harness(true, &["a", "b", "c"]);
+    fixture
+        .planner
+        .config_store()
+        .update(|config| {
+            config.always_allowed = ["b", "c", "gone"].map(String::from).into();
+            config.todos[1].estimate_minutes = Some(20);
+            config.todos[2].after = vec!["a".into()];
+        })
+        .unwrap();
+    // The AI would refuse, and cannot even be asked.
+    fixture.advisor.approve.store(false, Ordering::SeqCst);
+    fixture.advisor.fail.store(true, Ordering::SeqCst);
+    let now = Utc::now();
+    let start = |todo_id: &str| {
+        let request = ChangeKind::SwitchTodo {
+            todo_id: todo_id.into(),
+        };
+        fixture
+            .planner
+            .request_about_offer(now, None, request, "", true)
+    };
+    let allowed = fixture.planner.status().always_allowed;
+    assert_eq!(allowed, ["b", "c"].map(String::from).into());
+    // One that waits for another to-do still waits, and the others need a reason.
+    assert!(matches!(start("c"), Err(PlannerError::Waiting(..))));
+    assert!(matches!(start("a"), Err(PlannerError::ReasonTooShort)));
+    assert!(start("b").unwrap().approved);
+    let running = fixture.planner.status().assignment.unwrap();
+    assert_eq!(running.todo_id.as_deref(), Some("b"));
+    assert_eq!(running.until, Some(now + chrono::Duration::minutes(20)));
+    assert_eq!(fixture.advisor.reviews.load(Ordering::SeqCst), 0);
+    // The window checks watch it like any other to-do.
+    assert!(fixture.focus.state().session_active);
 }
 
 #[test]

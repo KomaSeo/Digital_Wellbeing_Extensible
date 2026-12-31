@@ -110,6 +110,8 @@ pub enum PlannerError {
     NoLongerUsed,
     #[error("\"이미 처리했어요\", \"일이 변경되었어요\", \"다른 일 받기\"는 할 일을 시작하기 전에 추천 화면에서 보냅니다. 시작한 지 5분이 안 됐으면 \"다시 고르기\"로 추천 화면에 돌아갈 수 있고, 그 뒤에는 할 일 탭에서 그 할 일을 고치거나 \"다 못 했다\"를 보내세요.")]
     OnlyOnTheOffer,
+    #[error("이미 시작한 일이 있습니다: {0}")]
+    AlreadyRunning(String),
     #[error("지금 할 일이 없습니다")]
     NothingAssigned,
     #[error("비상 사용이 꺼져 있습니다(설정 → 엄격 모드 → 비상 사용)")]
@@ -556,6 +558,14 @@ impl TaskPlanner {
             }
         }
         PlannerStatus {
+            always_allowed: self
+                .config
+                .get()
+                .always_allowed
+                .into_iter()
+                .filter(|todo_id| open_todos.iter().any(|todo| &todo.id == todo_id))
+                .collect(),
+            always_allowed_scheduled: BTreeSet::new(),
             extension_offer: self.extension_offer(now),
             situation: state.situation.clone(),
             active: self.is_active_with(&open_todos),
@@ -3509,9 +3519,16 @@ fn approved_session(todo: &TodoItem, review: &Review) -> (String, u32) {
     let minutes = if review.minutes > 0 {
         review.minutes
     } else {
-        todo.estimate_minutes.unwrap_or(DEFAULT_ASSIGNMENT_MINUTES)
+        minutes_without_the_ai(todo)
     };
     (task, minutes)
+}
+
+/// How long to work on `todo` when no AI says so: its estimate, within what a session may last.
+pub fn minutes_without_the_ai(todo: &TodoItem) -> u32 {
+    todo.estimate_minutes
+        .unwrap_or(DEFAULT_ASSIGNMENT_MINUTES)
+        .clamp(MIN_ASSIGNMENT_MINUTES, MAX_ASSIGNMENT_MINUTES)
 }
 
 /// The title of the to-do `request` switches to.

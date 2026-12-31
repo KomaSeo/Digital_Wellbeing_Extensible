@@ -1451,8 +1451,15 @@ constraints do not hold now, or when the life rules forbid it. When approving, s
 `minutes`: how long to work on it now (10 to 720). When rejecting, say which offered \
 to-do comes first and why; there is no current task to suggest a step on.";
 
-/// The to-dos offered now, and [`WISH_GUIDE`].
+/// The to-dos offered now (none when the user picks one themselves from the start), and
+/// [`WISH_GUIDE`].
 fn wish_text(offer: &crate::choice::Choice, open: &[TodoItem]) -> String {
+    if offer.candidates.is_empty() {
+        return format!(
+            "The app has offered nothing yet: the user names a to-do themselves. Below, \
+             \"offered\" means the to-dos of the list you would give them now.\n{WISH_GUIDE}\n"
+        );
+    }
     let offered: Vec<String> = offer
         .candidates
         .iter()
@@ -1598,7 +1605,11 @@ pub(crate) fn review_text(request: &ReviewRequest) -> String {
                 candidate.todo_id
             ),
             (None, Some(assignment)) => assignment_text(assignment, request.now),
-            (None, None) if request.instead_of.is_some() => {
+            (None, None)
+                if request
+                    .instead_of
+                    .is_some_and(|offer| !offer.candidates.is_empty()) =>
+            {
                 "(none: the app offers to-dos and the user has not started one)".into()
             }
             (None, None) => "(none)".into(),

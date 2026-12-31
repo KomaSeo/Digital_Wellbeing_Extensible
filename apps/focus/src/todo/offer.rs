@@ -26,6 +26,8 @@ pub(super) struct OfferForm {
     request: ChangeKind,
     todo_id: Option<String>,
     reason: String,
+    /// It is the start screen's ("직접 고르기"), not one the user opened under an offer.
+    on_start_screen: bool,
     /// When it was sent, until its answer (or error) has come.
     sent_at: Option<DateTime<Utc>>,
 }
@@ -36,6 +38,7 @@ impl OfferForm {
             request,
             todo_id: todo_id.map(str::to_string),
             reason: String::new(),
+            on_start_screen: false,
             sent_at: None,
         }
     }
@@ -58,33 +61,92 @@ fn about_offer(request: &ChangeKind) -> bool {
     )
 }
 
-/// The to-dos the user can ask for instead of the offered ones: the others that can start now.
-fn wishable<'a>(planner: &'a PlannerStatus, choice: &Choice) -> Vec<(&'a str, String)> {
+/// Responsibility: Hold a to-do the user can name themselves.
+pub(super) struct Wishable<'a> {
+    id: &'a str,
+    name: String,
+    /// It starts without the AI ("언제나 허용"), for this many minutes.
+    always_allowed: bool,
+    minutes: u32,
+}
+
+/// The to-dos the user can name themselves: the ones that can start now and are not offered
+/// already, the always allowed ones first.
+fn wishable<'a>(planner: &'a PlannerStatus, choice: Option<&Choice>) -> Vec<Wishable<'a>> {
     let outline = Outline::new(&planner.open_todos);
-    outline
+    let mut wishable: Vec<Wishable> = outline
         .rows()
         .iter()
         .map(|row| row.todo)
         .filter(|todo| !todo.group && outline.is_ready(&todo.id))
         .filter(|todo| {
-            choice
-                .candidates
-                .iter()
-                .all(|candidate| candidate.todo_id != todo.id)
+            choice.is_none_or(|choice| {
+                choice
+                    .candidates
+                    .iter()
+                    .all(|candidate| candidate.todo_id != todo.id)
+            })
         })
         .map(|todo| {
             let path = outline.path_text(&todo.id);
-            let name = if path.is_empty() {
+            let mut name = if path.is_empty() {
                 todo.title.clone()
             } else {
                 format!("{path} › {}", todo.title)
             };
-            (todo.id.as_str(), name)
+            let always_allowed = planner.always_allowed.contains(&todo.id);
+            if always_allowed {
+                name.push_str(" (언제나 허용)");
+            }
+            Wishable {
+                id: &todo.id,
+                name,
+                always_allowed,
+                minutes: task_planner::minutes_without_the_ai(todo),
+            }
         })
-        .collect()
+        .collect();
+    wishable.sort_by_key(|todo| !todo.always_allowed);
+    wishable
 }
 
 impl FocusApp {
+    /// "직접 고르기" on the start screen: the user names the to-do from the beginning (the
+    /// owner: "일하기 처음 시작할 때부터 AI에게 추천받는 것과 내가 할 일 고르는 걸 하게
+    /// 해줄래? … 내가 할 일을 모를 때 추천받는 거니까"). The form is always open.
+    pub(super) fn own_choice_ui(&mut self, ui: &mut egui::Ui, planner: &PlannerStatus) {
+        let idle = !self.pending.load(Ordering::SeqCst);
+        self.close_answered_offer_form(idle);
+        let wishable = wishable(planner, None);
+        if wishable.is_empty() {
+            ui.label("지금 시작할 수 있는 할 일이 없습니다. 할 일 탭에서 할 일을 추가하세요.");
+            return;
+        }
+        let wish = ChangeKind::SwitchTodo {
+            todo_id: String::new(),
+        };
+        if !self
+            .todo_ui
+            .offer_form
+            .as_ref()
+            .is_some_and(|form| form.on_start_screen)
+        {
+            self.todo_ui.offer_form = Some(OfferForm {
+                on_start_screen: true,
+                ..OfferForm::new(wish, None)
+            });
+        }
+        self.offer_form_ui(ui, idle, None, &wishable, false);
+    }
+
+    /// Was a to-do of the user's own sent, and is its answer still to come?
+    pub(super) fn own_choice_sent(&self) -> bool {
+        self.todo_ui
+            .offer_form
+            .as_ref()
+            .is_some_and(|form| form.sent_at.is_some())
+    }
+
     /// What "할 일 받기" offers: a card for each candidate, also when there is only one (the
     /// owner: "해야할 일이 하나일 때도 고르는 창이 나오도록 통일하고"), with the AI's reason. No
     /// time runs until one is started.
@@ -97,6 +159,8 @@ impl FocusApp {
     ) {
         let idle = !self.pending.load(Ordering::SeqCst);
         self.close_answered_offer_form(idle);
+        // The start screen's form does not lie open under the offer.
+        self.todo_ui.offer_form.take_if(|form| form.on_start_screen);
         let single = choice.candidates.len() == 1 && !choice.narrowed;
         ui.heading(if choice.candidates.len() == 1 {
             "지금은 이 일을 하세요"
@@ -189,10 +253,10 @@ impl FocusApp {
                         );
                     }
                 });
-                self.offer_form_ui(ui, idle, Some(&candidate.todo_id), &[]);
+                self.offer_form_ui(ui, idle, Some(&candidate.todo_id), &[], true);
             });
         }
-        let others = wishable(planner, choice);
+        let others = wishable(planner, Some(choice));
         ui.horizontal_wrapped(|ui| {
             self.offer_button(ui, idle, "다른 일 받기", ChangeKind::Repick, None);
             if !others.is_empty() {
@@ -214,7 +278,7 @@ impl FocusApp {
                 ui.label("시작하는 중…");
             }
         });
-        self.offer_form_ui(ui, idle, None, &others);
+        self.offer_form_ui(ui, idle, None, &others, true);
         let covered = status.lockdown.is_some();
         ui.small(if covered {
             "고를 때까지 시간은 흐르지 않고, 이 앱이 화면을 덮습니다."
@@ -248,13 +312,15 @@ impl FocusApp {
     }
 
     /// The open form, when it is about `todo_id` (`None`: about the offer as a whole).
-    /// `others`: the to-dos the user can ask for ([`wishable`]).
+    /// `others`: the to-dos the user can ask for ([`wishable`]). `over_an_offer`: it lies
+    /// under an offer and can be shut.
     fn offer_form_ui(
         &mut self,
         ui: &mut egui::Ui,
         idle: bool,
         todo_id: Option<&str>,
-        others: &[(&str, String)],
+        others: &[Wishable],
+        over_an_offer: bool,
     ) {
         let without_review = self.todo_ui.without_review;
         let done_reviewed = self.todo_ui.ai_reviews.todo_done;
@@ -268,7 +334,15 @@ impl FocusApp {
         };
         // Outside strict mode, or with this review turned off, "이미 처리했어요" is taken at
         // once, with no reason needed.
-        let at_once = !done_reviewed && form.request == ChangeKind::AlreadyDone;
+        let wished = match &form.request {
+            ChangeKind::SwitchTodo { todo_id } => others.iter().find(|todo| todo.id == todo_id),
+            _ => None,
+        };
+        let always_allowed = wished.is_some_and(|todo| todo.always_allowed);
+        let start_label = wished.map_or_else(String::new, |todo| {
+            format!("바로 시작 ({})", minutes_text(todo.minutes.into()))
+        });
+        let at_once = always_allowed || (!done_reviewed && form.request == ChangeKind::AlreadyDone);
         let (explanation, label, hint, send) = match form.request {
             ChangeKind::AlreadyDone => (
                 "이미 끝낸 일로 기록합니다. 다른 후보가 있으면 그대로 남고, 없으면 AI가 다시 고릅니다.",
@@ -291,6 +365,21 @@ impl FocusApp {
                 "예: 마감이 다음 주 금요일로 미뤄짐",
                 "변경 내용 보내기",
             ),
+            ChangeKind::SwitchTodo { .. } if always_allowed => (
+                "\"언제나 허용\"으로 정해 둔 할 일이라서 AI 심사 없이 바로 시작합니다. 시작한 뒤의 \
+                 창 검사는 그대로 합니다.",
+                "",
+                "",
+                start_label.as_str(),
+            ),
+            ChangeKind::SwitchTodo { .. } if !over_an_offer => (
+                "하고 싶은 할 일을 고르고 이유를 적으세요. AI가 생활 규칙, 마감, 다른 할 일을 보고 해도 \
+                 되는지 정합니다. 통과하면 그 일이 바로 시작합니다. \"언제나 허용\"인 할 일은 심사 없이 \
+                 시작합니다.",
+                "이유(4글자 이상)",
+                "예: 운동하고 와서 먼저 씻어야 함",
+                "AI에게 물어보고 시작",
+            ),
             ChangeKind::SwitchTodo { .. } => (
                 "할 일 목록에서 지금 하고 싶은 일을 고르고 이유를 적으세요. AI가 생활 규칙, 마감, 추천한 \
                  일을 보고 해도 되는지 정합니다. 통과하면 그 일이 바로 시작하고, 거절되면 추천이 그대로 \
@@ -310,25 +399,27 @@ impl FocusApp {
         ui.small(explanation);
         let mut chosen = true;
         if let ChangeKind::SwitchTodo { todo_id: wished } = &mut form.request {
-            let current = others.iter().find(|(id, _)| id == wished);
+            let current = others.iter().find(|todo| todo.id == wished);
             chosen = current.is_some();
             egui::ComboBox::from_id_salt("offer_wished_todo")
-                .selected_text(current.map_or("할 일 고르기", |(_, name)| name.as_str()))
+                .selected_text(current.map_or("할 일 고르기", |todo| todo.name.as_str()))
                 .width(ui.available_width().min(420.0))
                 .truncate()
                 .show_ui(ui, |ui| {
-                    for (id, name) in others {
-                        ui.selectable_value(wished, id.to_string(), name);
+                    for todo in others {
+                        ui.selectable_value(wished, todo.id.to_string(), &todo.name);
                     }
                 });
         }
-        ui.label(label);
-        ui.add(
-            egui::TextEdit::multiline(&mut form.reason)
-                .desired_rows(2)
-                .desired_width(f32::INFINITY)
-                .hint_text(hint),
-        );
+        if !always_allowed {
+            ui.label(label);
+            ui.add(
+                egui::TextEdit::multiline(&mut form.reason)
+                    .desired_rows(2)
+                    .desired_width(f32::INFINITY)
+                    .hint_text(hint),
+            );
+        }
         let enough = at_once || form.reason.trim().chars().count() >= MIN_REASON_CHARS;
         let (mut sent, mut closed) = (None, false);
         ui.horizontal(|ui| {
@@ -343,15 +434,19 @@ impl FocusApp {
                 sent = Some(json!({
                     "request": form.request,
                     "todo_id": form.todo_id,
-                    "reason": form.reason,
+                    // Not shown for one that is always allowed, so not sent.
+                    "reason": if always_allowed { "" } else { form.reason.as_str() },
                 }));
             }
-            closed = ui
-                .add_enabled(idle, egui::Button::new("그만두기"))
-                .clicked();
-            if !idle {
+            closed = over_an_offer
+                && ui
+                    .add_enabled(idle, egui::Button::new("그만두기"))
+                    .clicked();
+            if !idle && form.sent_at.is_some() {
                 ui.spinner();
-                ui.label(if at_once {
+                ui.label(if always_allowed {
+                    "시작하는 중…"
+                } else if at_once {
                     "기록하는 중…"
                 } else {
                     "AI가 보는 중…"
@@ -449,6 +544,9 @@ impl FocusApp {
         choice: &Choice,
     ) {
         let count = choice.candidates.len();
+        if choice.without_offer {
+            ui.colored_label(GREEN, "직접 고른 일입니다.");
+        }
         if count > 1 {
             ui.colored_label(
                 GREEN,
@@ -472,7 +570,7 @@ impl FocusApp {
                 egui::Button::new(format!("다시 고르기 ({}분 남음)", (seconds + 59) / 60)),
             )
             .on_hover_text(
-                "추천 화면으로 돌아갑니다. 추천 화면에서는 이미 처리했거나 바뀐 일을 알리거나 다른 일을 \
+                "고르던 화면으로 돌아갑니다. 추천 화면에서는 이미 처리했거나 바뀐 일을 알리거나 다른 일을 \
                  받을 수 있습니다. 지금까지 이 일에 쓴 시간은 그대로 기록됩니다. 처음 고른 뒤 5분 동안만 \
                  할 수 있습니다.",
             )

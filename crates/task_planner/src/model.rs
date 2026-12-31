@@ -354,6 +354,10 @@ pub struct PlannerConfig {
     /// agent's `planner_state.json`; the admin removes one by naming it here,
     /// so neither program writes the other's file.
     pub dismissed: BTreeSet<String>,
+    /// Ids of the to-dos the user may start at any time without the AI ("언제나 허용"; the
+    /// owner: "창검사는 하고 대신 시작할 때 심사하지 않는 일"). Adding one is looser, so
+    /// strict mode schedules it; the window checks go on during such a to-do.
+    pub always_allowed: BTreeSet<String>,
     /// The instructions the planner's AI follows; empty texts mean the built-in ones.
     pub instructions: PlannerInstructions,
     /// How often, and how far apart, a scheduled update is confirmed before it takes effect.
@@ -1626,6 +1630,13 @@ pub struct PlannerStatus {
     #[serde(default)]
     pub choose_again_until: Option<DateTime<Utc>>,
     pub open_todos: Vec<TodoItem>,
+    /// The open to-dos that start without the AI ([`PlannerConfig::always_allowed`]).
+    #[serde(default)]
+    pub always_allowed: BTreeSet<String>,
+    /// The ones a scheduled update would add to them (filled in by the agent, which knows the
+    /// scheduled updates).
+    #[serde(default)]
+    pub always_allowed_scheduled: BTreeSet<String>,
     /// Newest first.
     pub recent_requests: Vec<ChangeRecord>,
     /// Newest first.

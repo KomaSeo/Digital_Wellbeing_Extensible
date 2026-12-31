@@ -46,6 +46,10 @@ pub struct Choice {
     /// written about all of them.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub narrowed: bool,
+    /// The AI offered nothing: the user named the to-do themselves ("직접 고르기"). "다시
+    /// 고르기" goes back to the start screen.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub without_offer: bool,
 }
 
 /// Responsibility: Hold an offer the user turned down ("다른 일 받기"), for the next pick.
@@ -58,6 +62,19 @@ pub struct TurnedDown {
 }
 
 impl Choice {
+    /// What the user's own to-do joins when the AI has offered nothing.
+    pub fn without_offer(now: DateTime<Utc>) -> Self {
+        Self {
+            at: now,
+            why: String::new(),
+            candidates: Vec::new(),
+            first_picked: None,
+            by_user: true,
+            narrowed: false,
+            without_offer: true,
+        }
+    }
+
     pub fn stands(&self, now: DateTime<Utc>) -> bool {
         now - self.at < Duration::minutes(OFFER_MINUTES)
     }

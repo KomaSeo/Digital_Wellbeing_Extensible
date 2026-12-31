@@ -518,7 +518,7 @@ function renderStarting() {
 }
 
 // --- the Work tab (일하기) --------------------------------------------------------------------
-const WAITING_TEXT = "지금 할 일이 없습니다. 준비되면 \"할 일 받기\"를 누르세요. AI가 지금 맞는 할 일을 하나 또는 여러 개 보여 주고, 하나를 시작할 때부터 시간이 갑니다.";
+const WAITING_TEXT = "지금 할 일이 없습니다. 무엇을 할지 모르겠으면 AI에게 추천받고, 하고 싶은 일이 있으면 직접 고르세요. 하나를 시작할 때부터 시간이 갑니다.";
 const CHOICES = [
   ["done", "끝냈다"],
   ["extend", "연장하기"],
@@ -661,25 +661,36 @@ function renderExtensionOffer(offer) {
 
 // Nothing assigned: the situation in the user's own words, and "할 일 받기".
 function renderAsk(plan) {
-  if (plan.choice) { renderChoice(plan.choice); return; }
-  ui.offer = null;
+  if (plan.choice) { if (ui.offer && ui.offer.fromStart) ui.offer = null; renderChoice(plan.choice); return; }
   // The answer to the last request (e.g. "끝냈다"), while it is fresh.
   const decision = freshDecision();
-  if (decision) main.append(el("div", { class: "notice" }, decisionLines(decision)));
+  // Not one about a to-do the user picked: a refusal is shown below, and an approval was about
+  // the task that is over.
+  if (decision && decision.request.kind !== "switch_todo") main.append(el("div", { class: "notice" }, decisionLines(decision)));
   main.append(notice(WAITING_TEXT));
   const offHours = plan.strict_hours && plan.strict_hours.limited && !plan.strict_hours.strict_now;
   if (protectedNow() && !(plan.cheat && plan.cheat.running) && !offHours) {
     main.append(el("p", { class: "tone-red", text: "할 일을 받기 전까지는 앱이 잠겨 있습니다." }));
   }
   if (ui.situation === null) ui.situation = plan.situation || "";
+  main.append(el("h2", { text: "AI에게 추천받기" }));
   main.append(el("label", { for: "situation", text: "지금 상황(선택)" }));
   main.append(bound("textarea", ui, "situation", { id: "situation", rows: "2", placeholder: "예: 지하철, 휴대폰만 있음, 30분 뒤 도착" }));
-  main.append(el("p", { class: "hint", text: "적은 상황은 AI가 할 일을 고를 때 함께 보고, 바꿀 때까지 남습니다." }));
+  main.append(el("p", { class: "hint", text: "AI가 지금 맞는 할 일을 하나 또는 여러 개 보여 줍니다. 적은 상황은 AI가 할 일을 고를 때 함께 보고, 바꿀 때까지 남습니다." }));
   main.append(el("div", { class: "actions" }, el("button", {
     class: "primary", text: "할 일 받기", disabled: !idle(),
     onclick: () => act("assign", { situation: ui.situation || "" }, "AI가 할 일을 고르는 중…"),
   })));
+  // The user names the to-do themselves: the form is always open.
+  main.append(el("h2", { text: "직접 고르기" }));
+  const others = wishable(null);
+  if (!others.length) { main.append(el("p", { class: "weak", text: "지금 시작할 수 있는 할 일이 없습니다. 할 일 탭에서 할 일을 추가하세요." })); return; }
+  if (!ui.offer || !ui.offer.fromStart) ui.offer = { kind: "switch_todo", todo_id: null, reason: "", wished: "", fromStart: true };
+  main.append(el("div", { class: "card task" }, offerForm(null, others)));
 }
+
+// "언제나 허용": the to-do starts without the AI's review.
+function alwaysAllowed(todo_id) { return ((planner() && planner().always_allowed) || []).includes(todo_id); }
 
 // The answer to the last request, for ten minutes.
 function freshDecision() {
@@ -729,36 +740,48 @@ function offerButton(kind, label, todo) {
   } });
 }
 
-// The to-dos the user can ask for instead of the offered ones: the others that can start now.
+// The to-dos the user can name themselves: the ones that can start now and are not offered
+// already, the always allowed ones first.
 function wishable(choice) {
   return todos().filter((todo) => !todo.group && isReady(todo.id)
-    && !choice.candidates.some((candidate) => candidate.todo_id === todo.id));
+    && !(choice && choice.candidates.some((candidate) => candidate.todo_id === todo.id)))
+    .sort((left, right) => alwaysAllowed(right.id) - alwaysAllowed(left.id));
 }
 
 function offerForm(todo_id, others) {
   const form = ui.offer;
   if (!form || form.todo_id !== todo_id) return null;
-  const words = OFFER_WORDS[form.kind];
-  const atOnce = form.kind === "already_done" && !reviewed("todo_done");
+  const free = form.kind === "switch_todo" && alwaysAllowed(form.wished);
+  const wished = free ? todoById(form.wished) : null;
+  const words = free ? {
+    explain: "\"언제나 허용\"으로 정해 둔 할 일이라서 AI 심사 없이 바로 시작합니다. 시작한 뒤의 창 검사는 그대로 합니다.",
+    send: "바로 시작 (" + minutesText(Math.min(720, Math.max(10, wished.estimate_minutes || 60))) + ")",
+  } : form.fromStart ? Object.assign({}, OFFER_WORDS.switch_todo, {
+    explain: "하고 싶은 할 일을 고르고 이유를 적으세요. AI가 생활 규칙, 마감, 다른 할 일을 보고 해도 되는지 정합니다. 통과하면 그 일이 바로 시작합니다. \"언제나 허용\"인 할 일은 심사 없이 시작합니다.",
+    send: "AI에게 물어보고 시작",
+  }) : OFFER_WORDS[form.kind];
+  const atOnce = free || (form.kind === "already_done" && !reviewed("todo_done"));
   const decision = freshDecision();
   const wish = form.kind === "switch_todo";
   const picker = wish ? bound("select", form, "wished", { "aria-label": "하고 싶은 할 일" }) : null;
   if (picker) {
     picker.append(el("option", { value: "", text: "할 일 고르기" }),
-      ...others.map((todo) => el("option", { value: todo.id, text: (pathOf(todo.id) ? pathOf(todo.id) + " › " : "") + todo.title })));
+      ...others.map((todo) => el("option", { value: todo.id, text: (pathOf(todo.id) ? pathOf(todo.id) + " › " : "") + todo.title + (alwaysAllowed(todo.id) ? " (언제나 허용)" : "") })));
     picker.value = others.some((todo) => todo.id === form.wished) ? form.wished : "";
+    // The words and the reason field depend on what is picked.
+    picker.addEventListener("change", () => { form.wished = picker.value; render(); });
   }
   return el("div", { class: "offer-form" }, [
     el("p", { class: "hint", text: words.explain }),
     picker,
-    el("label", { text: words.label + (atOnce ? "(선택)" : "(4글자 이상)") }),
-    bound("textarea", form, "reason", { rows: "2", placeholder: atOnce ? doneAtOnceHint() : words.hint }),
+    free ? null : el("label", { text: words.label + (atOnce ? "(선택)" : "(4글자 이상)") }),
+    free ? null : bound("textarea", form, "reason", { rows: "2", placeholder: atOnce ? doneAtOnceHint() : words.hint }),
     el("div", { class: "actions" }, [
-      el("button", { text: "그만두기", disabled: !idle(), onclick: () => { ui.offer = null; render(); } }),
+      form.fromStart ? null : el("button", { text: "그만두기", disabled: !idle(), onclick: () => { ui.offer = null; render(); } }),
       el("button", { class: "primary", text: words.send, disabled: !idle(), onclick: async () => {
         if (wish && !picker.value) { message = { tone: "error", text: "하고 싶은 일을 먼저 골라야 보낼 수 있습니다." }; render(); return; }
         if (!atOnce && form.reason.trim().length < 4) { message = { tone: "error", text: "4글자 이상 적어야 보낼 수 있습니다." }; render(); return; }
-        const result = await act("request_change", { request: wish ? { kind: form.kind, todo_id: picker.value } : { kind: form.kind }, todo_id, reason: form.reason }, atOnce ? "기록하는 중…" : "AI가 보는 중…");
+        const result = await act("request_change", { request: wish ? { kind: form.kind, todo_id: picker.value } : { kind: form.kind }, todo_id, reason: free ? "" : form.reason }, free ? "시작하는 중…" : atOnce ? "기록하는 중…" : "AI가 보는 중…");
         // After a refusal or an error the form stays, with its text.
         if (result && result.last_decision && result.last_decision.approved) { ui.offer = null; render(); }
       } }),
@@ -819,6 +842,7 @@ function renderAssignment(plan, assignment) {
   card.append(el("div", { class: "what", text: assignment.task }));
   card.append(el("div", { class: "meta", text: (assignment.why || "").replace(/<\/?br\s*\/?>/g, " ").trim() + " — " + clock(assignment.at) + "부터" }));
   const offered = assignment.choice ? assignment.choice.candidates.length : 0;
+  if (assignment.choice && assignment.choice.without_offer) card.append(el("div", { class: "meta tone-green", text: "직접 고른 일입니다." }));
   if (offered > 1) {
     card.append(el("div", { class: "meta tone-green", text: "후보 " + offered + "개 가운데 " + (assignment.choice.by_user ? "직접" : "AI가") + " 고른 일입니다." }));
   }
@@ -1201,6 +1225,7 @@ function todoMeta(todo) {
   const spent = (planner().minutes_total || {})[todo.id];
   if (spent) parts.push("들인 " + minutesText(spent));
   if (todo.repeat) parts.push("반복");
+  if (alwaysAllowed(todo.id)) parts.push("언제나 허용");
   return parts.join(" · ");
 }
 
@@ -1254,6 +1279,7 @@ function todoDetails(todo) {
   return el("div", { class: "details" }, [
     todo.notes ? el("div", { class: "notes", text: "메모: " + todo.notes }) : null,
     el("div", { class: "meta", text: todo.constraints ? "조건: " + todo.constraints : "조건: 없음 (AI는 할 일을 고를 때 제목, 마감, 중요도, 예상 시간만 봅니다)" }),
+    alwaysAllowedRow(todo),
     waits.length ? el("div", { class: "meta", text: "먼저 끝낼 일: " + waits.join(", ") }) : null,
     notes && notes.steps.length ? el("div", { class: "meta", text: "단계: " + notes.steps.map((step) => (step.done ? "✓ " : "") + step.text + (step.minutes ? " (" + step.minutes + "분)" : "")).join(" / ") }) : null,
     el("div", { class: "buttons" }, [
@@ -1263,6 +1289,20 @@ function todoDetails(todo) {
       notes && notes.steps.length >= 2 ? el("button", { text: "할 일로 나누기", onclick: () => openSplit(todo) }) : null,
     ]),
   ]);
+}
+
+// Switches "언제나 허용"; in strict mode turning it on is scheduled, turning it off is not.
+function alwaysAllowedRow(todo) {
+  const send = (allowed) => act("todo_always_allowed", { todo_id: todo.id, allowed, via: "phone" }, "저장하는 중…");
+  if (!alwaysAllowed(todo.id) && (planner().always_allowed_scheduled || []).includes(todo.id)) {
+    return el("div", { class: "meta" }, [
+      el("span", { class: "tone-yellow", text: "언제나 허용: 예약됨. PC의 설정 탭에서 확인 질문에 모두 \"예\"라고 답하면 켜집니다. " }),
+      el("button", { class: "chip-button", text: "예약 거두기", disabled: !idle(), onclick: () => send(false) }),
+    ]);
+  }
+  const box = el("input", { type: "checkbox", style: "width:auto", checked: alwaysAllowed(todo.id), disabled: !idle() });
+  box.addEventListener("change", () => send(box.checked));
+  return el("label", { class: "meta", style: "display:block" }, [box, el("span", { text: " 언제나 허용 — 직접 고르면 AI 심사 없이 바로 시작합니다(창 검사는 그대로 합니다)" })]);
 }
 
 // Up and down within its group (a move, put in force without the AI).

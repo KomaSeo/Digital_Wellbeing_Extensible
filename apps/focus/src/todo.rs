@@ -34,8 +34,8 @@ use task_planner::{
 
 /// Shown while there are to-dos but nothing is assigned.
 const WAITING_TEXT: &str =
-    "지금 할 일이 없습니다. 준비되면 \"할 일 받기\"를 누르세요. AI가 지금 맞는 할 일을 \
-     하나 또는 여러 개 보여 주고, 하나를 시작할 때부터 시간이 갑니다.";
+    "지금 할 일이 없습니다. 무엇을 할지 모르겠으면 AI에게 추천받고, 하고 싶은 일이 있으면 직접 \
+     고르세요. 하나를 시작할 때부터 시간이 갑니다.";
 
 const YELLOW: egui::Color32 = egui::Color32::from_rgb(200, 150, 40);
 
@@ -528,7 +528,12 @@ impl FocusApp {
                 return;
             }
             // The answer to the last request ("끝냈다"), while it is fresh.
-            if let Some(decision) = self.fresh_decision() {
+            // Not one about a to-do the user picked: a refusal is shown below, and an approval
+            // was about the task that is over.
+            if let Some(decision) = self
+                .fresh_decision()
+                .filter(|decision| !matches!(decision.request, ChangeKind::SwitchTodo { .. }))
+            {
                 self.decision_ui(ui, &decision);
             }
             crate::style::notice(ui, crate::style::Tone::Information, WAITING_TEXT);
@@ -539,6 +544,7 @@ impl FocusApp {
                     "할 일을 받기 전까지는 이 앱이 화면을 덮습니다. 다른 앱은 닫지 않고 그대로 둡니다.",
                 );
             }
+            crate::style::section(ui, "AI에게 추천받기");
             // The user's situation in their own words, for the AI that picks (kept until
             // changed, and used again by "다른 일 받기").
             let situation = self
@@ -552,7 +558,10 @@ impl FocusApp {
                     .desired_width(f32::INFINITY)
                     .hint_text("예: 카페에서 노트북만 있음, 1시간 뒤 약속, 조금 피곤함"),
             );
-            ui.small("적은 상황은 AI가 할 일을 고를 때 함께 보고, 바꿀 때까지 남습니다.");
+            ui.small(
+                "AI가 지금 맞는 할 일을 하나 또는 여러 개 보여 줍니다. 적은 상황은 AI가 할 일을 고를 때 \
+                 함께 보고, 바꿀 때까지 남습니다.",
+            );
             ui.horizontal(|ui| {
                 let ready = idle;
                 if ui
@@ -562,11 +571,16 @@ impl FocusApp {
                     let situation = self.todo_ui.situation.clone().unwrap_or_default();
                     self.send("assign", json!({ "situation": situation }));
                 }
-                if !idle {
+                if !idle && !self.own_choice_sent() {
                     ui.spinner();
                     ui.label("AI가 할 일을 고르는 중…");
                 }
             });
+            // An offer being fetched replaces this screen.
+            if idle || self.own_choice_sent() {
+                crate::style::section(ui, "직접 고르기");
+                self.own_choice_ui(ui, planner);
+            }
             return;
         };
         ui.group(|ui| {
@@ -1647,6 +1661,7 @@ impl FocusApp {
                     .map_or("없음".into(), |minutes| minutes_text(minutes as i64)),
                 minutes_text(planner.minutes_total.get(&todo.id).copied().unwrap_or(0)),
             ));
+            self.always_allowed_ui(ui, todo, planner);
             // The user's own steps and notes, as in the Work tab: saved at once, no AI.
             self.notes_ui(ui, &todo.id, planner);
             ui.horizontal_wrapped(|ui| {
@@ -1696,6 +1711,49 @@ impl FocusApp {
                 });
             }
         });
+    }
+
+    /// "언제나 허용": the to-do starts without the AI's review (the owner: "창검사는 하고 대신
+    /// 시작할 때 심사하지 않는 일").
+    fn always_allowed_ui(&mut self, ui: &mut egui::Ui, todo: &TodoItem, planner: &PlannerStatus) {
+        if todo.group {
+            return;
+        }
+        let idle = !self.pending.load(Ordering::SeqCst);
+        let scheduled = planner.always_allowed_scheduled.contains(&todo.id);
+        let mut allowed = planner.always_allowed.contains(&todo.id);
+        let label =
+            "언제나 허용 — 직접 고르면 AI 심사 없이 바로 시작합니다(창 검사는 그대로 합니다)";
+        let mut send = None;
+        if scheduled && !allowed {
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(
+                    YELLOW,
+                    "언제나 허용: 예약됨. 설정 탭의 확인 질문에 모두 \"예\"라고 답하면 켜집니다.",
+                );
+                if ui
+                    .add_enabled(idle, egui::Button::new("예약 거두기").small())
+                    .clicked()
+                {
+                    send = Some(false);
+                }
+            });
+        } else if ui
+            .add_enabled(idle, egui::Checkbox::new(&mut allowed, label))
+            .on_hover_text(
+                "엄격 모드에서는 켜는 것이 예약되고, 끄는 것은 바로 적용됩니다. 엄격 모드에서 할 일의 \
+                 제목을 바꾸면 저절로 꺼집니다.",
+            )
+            .changed()
+        {
+            send = Some(allowed);
+        }
+        if let Some(allowed) = send {
+            self.send(
+                "todo_always_allowed",
+                json!({ "todo_id": todo.id, "allowed": allowed }),
+            );
+        }
     }
 
     /// Open the form a rejected change came from, filled with what was sent.
@@ -2730,7 +2788,7 @@ fn task_planner_label(record: &task_planner::ChangeRecord) -> String {
         ChangeKind::AlreadyDone => "이미 처리했어요".into(),
         ChangeKind::Changed => "일이 변경되었어요".into(),
         ChangeKind::SwitchTodo { todo_id } => format!(
-            "이 일을 하고 싶어요: {}",
+            "직접 고름: {}",
             record.target_title.as_deref().unwrap_or(todo_id)
         ),
         ChangeKind::SwitchFree { task } => format!("\"{task}\"(으)로 바꾸기"),

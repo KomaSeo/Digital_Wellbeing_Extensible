@@ -91,6 +91,8 @@ fn direction(path: &[&str], edit: &Edit, in_force: &Value) -> Direction {
         ["strict_hours", "times"] => adding_is_stricter(edit),
         // Only when the reminder comes: neither stricter nor looser.
         ["reflection_reminder", ..] => Direction::Neutral,
+        // A to-do started without the AI is a way around the work the AI would give.
+        ["always_allowed"] => removing_is_stricter(edit),
         _ => Direction::Looser,
     }
 }
