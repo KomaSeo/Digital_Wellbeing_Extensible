@@ -9,15 +9,15 @@ pub(super) fn purpose_label(purpose: &str) -> (&str, &str) {
     match purpose {
         "focus check" => (
             "창 검사(AI 검사)",
-            "창을 검사할 때 먼저 묻는 모델(Haiku)이 화면 캡처와 창 제목을 봅니다",
+            "창을 검사할 때 먼저 묻는 약한 모델이 화면 캡처와 창 제목을 봅니다",
         ),
         "focus escalation sonnet" => (
-            "창 검사(Sonnet으로 넘김)",
-            "Haiku가 할 일과 관계있다고 보지 않은 창을 Sonnet이 다시 볼 때",
+            "창 검사(중간 모델로 넘김)",
+            "약한 모델이 딴짓으로 본 창을 중간 모델이 다시 볼 때",
         ),
         "focus escalation opus" => (
-            "창 검사(Opus로 넘김)",
-            "Sonnet도 할 일과 관계있다고 보지 않은 창을 Opus가 다시 볼 때",
+            "창 검사(강한 모델로 넘김)",
+            "중간 모델도 딴짓으로 본 창을 강한 모델이 다시 볼 때",
         ),
         "focus escalation" => (
             "창 검사(윗단계 모델, 예전 기록)",
@@ -72,7 +72,7 @@ pub(super) fn purpose_label(purpose: &str) -> (&str, &str) {
     }
 }
 
-/// How often a window check was passed on from Haiku to Sonnet and from Sonnet to Opus, of
+/// How often a window check was passed on from the weak model to the medium one and from there to the strong one, of
 /// every user (the owner: "창 검사에서 fallback이 얼마나 되었는지 알려주는 창도 띄워주도록").
 pub(crate) fn escalation_ui(ui: &mut egui::Ui, snapshot: &SettingsSnapshot) {
     const FIRST: &str = "focus check";
@@ -82,9 +82,9 @@ pub(crate) fn escalation_ui(ui: &mut egui::Ui, snapshot: &SettingsSnapshot) {
     let columns = UsageColumns::gather(snapshot);
     crate::style::section(ui, "창 검사 단계");
     ui.small(
-        "창 검사는 Haiku에게 먼저 묻습니다. Haiku가 딴짓으로 본 창과 답에서 빠진 창만 Sonnet에게 \
-         넘기고, Sonnet도 딴짓으로 본 창만 Opus에게 넘깁니다. 넘긴 비율이 높을수록 비용이 많이 듭니다. \
-         비율은 Haiku 검사 수에 대한 비율입니다.",
+        "창 검사는 약한 모델에게 먼저 묻습니다. 약한 모델이 딴짓으로 본 창과 답에서 빠진 창만 중간 \
+         모델에게 넘기고, 중간 모델도 딴짓으로 본 창만 강한 모델에게 넘깁니다. 넘긴 비율이 높을수록 \
+         비용이 많이 듭니다. 비율은 약한 모델의 검사 수에 대한 비율입니다. 모델은 설정 탭에서 고릅니다.",
     );
     let calls = |rows: &BTreeMap<String, Vec<Totals>>, purpose: &str| -> Vec<Totals> {
         UsageColumns::column_totals(rows, Some(purpose))
@@ -142,9 +142,9 @@ pub(crate) fn escalation_ui(ui: &mut egui::Ui, snapshot: &SettingsSnapshot) {
         .show(ui, |ui| {
             for heading in [
                 "기간",
-                "Haiku 검사",
-                "Sonnet으로 넘김",
-                "Opus로 넘김",
+                "약한 모델 검사",
+                "중간 모델로 넘김",
+                "강한 모델로 넘김",
                 "창 검사 비용",
             ] {
                 ui.strong(heading);

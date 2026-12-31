@@ -1,6 +1,7 @@
 //! Responsibility: Define the AI focus settings, and load, save and reload them from
 //! ai_focus.json.
 
+use crate::judge::CheckLevel;
 use enforcer::normalize_process_name;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -10,12 +11,14 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use thiserror::Error;
 
+/// The three sizes of model the user chooses (the owner: "모델을 3단계로 나눠서 강한 모델(지금의
+/// opus), 중간 모델(지금의 sonnet), 약한 모델(지금의 Haiku)로 나누고 각각의 모델을 유저가 지정할 수
+/// 있게 해줘"): strong, medium, weak.
 pub const DEFAULT_MODEL: &str = "claude-opus-5-5";
+pub const DEFAULT_MEDIUM_MODEL: &str = "claude-sonnet-5-5";
+pub const DEFAULT_WEAK_MODEL: &str = "claude-haiku-5-5";
 /// The effort levels the Messages API takes, least to most thinking.
 pub const EFFORT_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
-
-/// The cheaper model that rechecks windows already judged (see `recheck_model`).
-pub const DEFAULT_RECHECK_MODEL: &str = "claude-haiku-5-5";
 
 /// Responsibility: Report why the settings could not be loaded or saved.
 #[derive(Debug, Error)]
@@ -56,12 +59,13 @@ pub struct AiFocusConfig {
     /// still collecting strikes) is judged again; also the pause after a failed call.
     /// New windows wait for `seconds_before_first_check` instead.
     pub check_interval_secs: u64,
+    /// The strong model: picks and reviews to-dos, reviews requests, and has the last word in a
+    /// window check ([`Self::check_models`]).
     pub model: String,
-    /// A cheaper model for checking again a window already judged under the current task.
-    /// When its verdict is the same as before it stands; when it differs, `model` checks the
-    /// window again and its verdict counts. Empty (or the same as `model`): `model` does
-    /// every check.
-    pub recheck_model: String,
+    /// The medium model: checks again the windows the weak one found off task.
+    pub medium_model: String,
+    /// The weak model: every window check asks it first, and it chooses a to-do's usage rules.
+    pub weak_model: String,
     /// How much the AI thinks before a window check (one of [`EFFORT_LEVELS`]; default
     /// "low": checks are many and simple).
     pub check_effort: String,
@@ -137,7 +141,8 @@ impl Default for AiFocusConfig {
             seconds_before_first_check: 10,
             check_interval_secs: 60,
             model: DEFAULT_MODEL.to_string(),
-            recheck_model: DEFAULT_RECHECK_MODEL.to_string(),
+            medium_model: DEFAULT_MEDIUM_MODEL.to_string(),
+            weak_model: DEFAULT_WEAK_MODEL.to_string(),
             check_effort: "low".to_string(),
             decision_effort: "medium".to_string(),
             api_key: String::new(),
@@ -174,6 +179,27 @@ impl AiFocusConfig {
 
     pub fn is_browser(&self, process_name: &str) -> bool {
         listed(&self.browsers, process_name)
+    }
+
+    /// The models a window check asks in turn, cheapest first; one chosen for two steps in a row
+    /// is asked once (it would only answer the same question again).
+    ///
+    /// From rc.94 to rc.97 Haiku alone checked, with the steps left in the task (the owner:
+    /// "단계를 넣고 Haiku로만 돌려보자"); it made too many mistakes, so the three are back (the
+    /// owner: "Haiku만으로 판단하게 했더니 오류가 너무 많다. 롤백하자"). The steps stay.
+    pub fn check_models(&self) -> Vec<(CheckLevel, &str)> {
+        let mut models: Vec<(CheckLevel, &str)> = Vec::new();
+        for (level, model) in [
+            (CheckLevel::Weak, &self.weak_model),
+            (CheckLevel::Medium, &self.medium_model),
+            (CheckLevel::Strong, &self.model),
+        ] {
+            let model = model.trim();
+            if models.last().is_none_or(|(_, before)| *before != model) {
+                models.push((level, model));
+            }
+        }
+        models
     }
 
     /// The effort of window checks; an unknown value counts as "low".
@@ -287,6 +313,27 @@ fn listed(list: &BTreeSet<String>, process_name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_model_chosen_for_two_steps_in_a_row_is_asked_once() {
+        let mut config = AiFocusConfig::default();
+        assert_eq!(
+            config.check_models(),
+            [
+                (CheckLevel::Weak, DEFAULT_WEAK_MODEL),
+                (CheckLevel::Medium, DEFAULT_MEDIUM_MODEL),
+                (CheckLevel::Strong, DEFAULT_MODEL),
+            ]
+        );
+        config.medium_model = DEFAULT_WEAK_MODEL.into();
+        assert_eq!(
+            config.check_models(),
+            [
+                (CheckLevel::Weak, DEFAULT_WEAK_MODEL),
+                (CheckLevel::Strong, DEFAULT_MODEL),
+            ]
+        );
+    }
 
     #[test]
     fn unknown_efforts_fall_back_to_the_defaults() {

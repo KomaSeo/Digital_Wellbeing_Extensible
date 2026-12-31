@@ -17,6 +17,7 @@ impl FocusLink for MonitorLink {
         AiSettings {
             api_key: config.resolve_api_key(),
             model: config.model.clone(),
+            weak_model: config.weak_model.clone(),
             effort: config.decision_effort().to_string(),
         }
     }

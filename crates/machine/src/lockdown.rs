@@ -136,8 +136,9 @@ pub fn lockdown(
         };
         let mut fix_now = vec![vec!["api_key".to_string()]];
         if *problem == KeyProblem::UnknownModel {
-            fix_now.push(vec!["model".to_string()]);
-            fix_now.push(vec!["recheck_model".to_string()]);
+            for model in ["model", "medium_model", "weak_model"] {
+                fix_now.push(vec![model.to_string()]);
+            }
         }
         return Some(Lockdown {
             cause: LockdownCause::Connection { problem: *problem },
@@ -532,7 +533,7 @@ mod tests {
             None,
         )
         .unwrap();
-        assert_eq!(model.fix_now.len(), 3, "the key and both models");
+        assert_eq!(model.fix_now.len(), 4, "the key and the three models");
         let waiting = lockdown(
             true,
             &Connection::Working,

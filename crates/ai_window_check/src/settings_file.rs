@@ -17,7 +17,8 @@ pub const SETTINGS_FILE: SettingsFile = SettingsFile {
     items: &[
         &[
             &["model"],
-            &["recheck_model"],
+            &["medium_model"],
+            &["weak_model"],
             &["check_effort"],
             &["decision_effort"],
         ],

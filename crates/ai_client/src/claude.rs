@@ -177,9 +177,11 @@ impl ClaudeClient {
         let mut body = json!({
             "model": self.model,
             "max_tokens": 16,
-            "output_config": { "effort": "low" },
             "messages": [{ "role": "user", "content": "ping" }],
         });
+        if takes_effort(&self.model) {
+            body["output_config"] = json!({ "effort": "low" });
+        }
         if supports_server_fallback(&self.model) {
             body["fallbacks"] = json!("default");
         }
@@ -205,6 +207,11 @@ impl ClaudeClient {
             },
             "messages": [{ "role": "user", "content": content }],
         });
+        if !takes_effort(&self.model) {
+            if let Some(output) = body["output_config"].as_object_mut() {
+                output.remove("effort");
+            }
+        }
         if supports_server_fallback(&self.model) {
             body["fallbacks"] = json!("default");
         }
@@ -348,12 +355,23 @@ pub fn jpeg_block(jpeg: &[u8]) -> Value {
     })
 }
 
+/// Does `model` take `output_config.effort`? The Claude 4.5 models but Opus refuse it, and the
+/// user may choose any model on the list.
+fn takes_effort(model: &str) -> bool {
+    !["claude-haiku-4-5", "claude-sonnet-4-5"]
+        .iter()
+        .any(|without| model.starts_with(without))
+}
+
 /// Models that accept `fallbacks: "default"` on the Claude API.
 pub fn supports_server_fallback(model: &str) -> bool {
     [
+        "claude-fable-5-2",
         "claude-fable-5-1",
+        "claude-opus-5-6",
         "claude-opus-5-5",
         "claude-opus-5",
+        "claude-sonnet-5-6",
         "claude-sonnet-5-5",
     ]
     .contains(&model)
@@ -625,6 +643,11 @@ mod tests {
         assert_eq!(low["output_config"]["effort"], "low");
         assert_eq!(max["output_config"]["effort"], "max");
         assert!(max["max_tokens"].as_u64() > low["max_tokens"].as_u64());
+        // A model that refuses effort is not sent it.
+        let old = ClaudeClient::new("k".into(), "claude-haiku-4-5".into());
+        let body = old.body("s", vec![], json!({}), "low");
+        assert!(body["output_config"].get("effort").is_none());
+        assert!(body["output_config"].get("format").is_some());
     }
     use serde_json::json;
 

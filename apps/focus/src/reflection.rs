@@ -364,9 +364,9 @@ impl FocusApp {
             windows.iter().partition(|window| a_rule_saves(window));
         crate::style::section(ui, format!("4. 비싼 모델까지 넘어간 창 ({})", saving.len()));
         ui.small(
-            "창 검사는 가장 싼 Haiku에게 먼저 묻고, Haiku가 딴짓으로 본 창만 더 비싼 Sonnet과 Opus에게 다시 묻습니다. \
+            "창 검사는 약한 모델에게 먼저 묻고, 약한 모델이 딴짓으로 본 창만 더 비싼 중간 모델과 강한 모델에게 다시 묻습니다. \
              아래는 지난 14일 동안 다시 물어본 끝에 딴짓이 아니라고 나온 창입니다. 이런 창을 허용하는 프로그램 사용 규칙을 \
-             직접 적어 두면 Haiku에서 바로 통과해서 비용이 줄 수 있습니다.",
+             직접 적어 두면 약한 모델에서 바로 통과해서 비용이 줄 수 있습니다.",
         );
         if saving.is_empty() {
             ui.label("규칙을 적을 창이 없습니다.");
@@ -382,13 +382,13 @@ impl FocusApp {
         }
         if !off_task.is_empty() {
             egui::CollapsingHeader::new(format!(
-                "Sonnet과 Opus도 딴짓으로 본 창 ({})",
+                "비싼 모델도 딴짓으로 본 창 ({})",
                 off_task.len()
             ))
             .id_salt("passed_up_off_task")
             .show(ui, |ui| {
                 ui.small(
-                    "막는 규칙을 적어도 비용은 줄지 않습니다. 창을 막기 전에는 늘 Opus까지 확인하기 때문입니다. \
+                    "막는 규칙을 적어도 비용은 줄지 않습니다. 창을 막기 전에는 늘 강한 모델까지 확인하기 때문입니다. \
                      AI가 잘못 막은 창이 있으면 허용하는 규칙을 적으세요.",
                 );
                 for window in off_task.iter().take(WINDOWS_SHOWN) {
@@ -406,9 +406,9 @@ impl FocusApp {
             ui.set_width(ui.available_width());
             ui.strong(format!("{} — {}", window.process_name, window.title));
             ui.label(format!("하던 일: {}", window.task));
-            let mut asked = format!("Sonnet {}번", window.to_sonnet);
+            let mut asked = format!("중간 모델 {}번", window.to_sonnet);
             if window.to_opus > 0 {
-                asked.push_str(&format!(", Opus {}번", window.to_opus));
+                asked.push_str(&format!(", 강한 모델 {}번", window.to_opus));
             }
             let verdict = match window.verdict {
                 Verdict::OnTask => "할 일에 맞음",

@@ -27,10 +27,10 @@ pub(crate) use ai_client::{claude, connection, usage};
 pub(crate) use json_store as store;
 
 pub use config::{
-    AiFocusConfig, AiFocusStore, ConfigError, BUILT_IN_ALWAYS_ALLOW, DEFAULT_MODEL,
-    DEFAULT_RECHECK_MODEL, EFFORT_LEVELS, MAX_SECONDS_BEFORE_FIRST_CHECK,
+    AiFocusConfig, AiFocusStore, ConfigError, BUILT_IN_ALWAYS_ALLOW, DEFAULT_MEDIUM_MODEL,
+    DEFAULT_MODEL, DEFAULT_WEAK_MODEL, EFFORT_LEVELS, MAX_SECONDS_BEFORE_FIRST_CHECK,
 };
-pub use judge::{ClaudeJudge, Judge, JudgeError, JudgeRequest, Judgement, Verdict};
+pub use judge::{CheckLevel, ClaudeJudge, Judge, JudgeError, JudgeRequest, Judgement, Verdict};
 pub use monitor::{
     claude_judge_provider, AccessError, ActivityEntry, BlockSet, BlockedEntry, FocusMonitor,
     JudgeProvider, MonitorState, NewBlock, SavedBlocks, VerdictLogEntry,

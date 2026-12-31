@@ -107,7 +107,8 @@ const MODEL: Block = Block {
     file: "ai_focus",
     paths: &[
         &["model"],
-        &["recheck_model"],
+        &["medium_model"],
+        &["weak_model"],
         &["check_effort"],
         &["decision_effort"],
     ],
@@ -1562,19 +1563,43 @@ impl SettingsTab {
                         format!("{} ({})", model.display_name, model.id)
                     })
             };
-            let current = drafts.ai_focus.model.clone();
-            ui.horizontal(|ui| {
-                ui.label("기본 모델");
-                egui::ComboBox::from_id_salt("model_choice")
-                    .width(320.0)
-                    .selected_text(label_of(&current))
-                    .show_ui(ui, |ui| {
-                        for model_id in catalog.choices(&current) {
-                            let label = label_of(&model_id);
-                            ui.selectable_value(&mut drafts.ai_focus.model, model_id, label);
-                        }
-                    });
-            });
+            egui::Grid::new("model_levels")
+                .num_columns(3)
+                .show(ui, |ui| {
+                    for (label, use_for, value, salt) in [
+                        (
+                            "강한 모델",
+                            "할 일 고르기, 모든 심사, 창 검사의 마지막 확인",
+                            &mut drafts.ai_focus.model,
+                            "strong_model_choice",
+                        ),
+                        (
+                            "중간 모델",
+                            "약한 모델이 딴짓으로 본 창을 다시 검사",
+                            &mut drafts.ai_focus.medium_model,
+                            "medium_model_choice",
+                        ),
+                        (
+                            "약한 모델",
+                            "모든 창의 첫 검사, 프로그램 사용 규칙 고르기",
+                            &mut drafts.ai_focus.weak_model,
+                            "weak_model_choice",
+                        ),
+                    ] {
+                        ui.label(label);
+                        egui::ComboBox::from_id_salt(salt)
+                            .width(320.0)
+                            .selected_text(label_of(value))
+                            .show_ui(ui, |ui| {
+                                for model_id in catalog.choices(value) {
+                                    let label = label_of(&model_id);
+                                    ui.selectable_value(value, model_id, label);
+                                }
+                            });
+                        ui.small(use_for);
+                        ui.end_row();
+                    }
+                });
             // How much the AI thinks: more thinking judges better, costs more and takes longer.
             let effort_label = |level: &str| match level {
                 "low" => "low(가장 적게, 빠르고 쌈)".to_string(),
@@ -1613,10 +1638,11 @@ impl SettingsTab {
                  비용에 좋습니다.",
             );
             ui.small(
-                "기본 모델은 할 일 고르기, 심사, 접근 요청이 씁니다. 창 검사는 이 선택과 \
-                 상관없이 Haiku, Sonnet, Opus 순서로 묻습니다. 앞 모델이 딴짓으로 본 창만 다음 모델이 \
-                 다시 보므로, 세 모델이 모두 딴짓으로 봐야 막힙니다. 창 검사는 할 일 문장과 지금 할 일의 \
-                 남은 단계를 보고 판단하므로, 단계를 고치면 몇 초 뒤부터 새 단계로 판단합니다.",
+                "창 검사는 약한 모델, 중간 모델, 강한 모델 순서로 묻습니다. 앞 모델이 딴짓으로 본 창만 다음 \
+                 모델이 다시 보므로, 세 모델이 모두 딴짓으로 봐야 막힙니다. 약한 모델은 창을 검사할 때마다 \
+                 쓰이므로 비싼 모델을 고르면 비용이 크게 늘어납니다. 이어지는 두 단계에 같은 모델을 고르면 \
+                 한 번만 묻습니다. 창 검사는 할 일 문장과 지금 할 일의 남은 단계를 보고 판단하므로, 단계를 \
+                 고치면 몇 초 뒤부터 새 단계로 판단합니다.",
             );
             match (catalog.fetched_at, catalog.error.is_empty()) {
                 (Some(fetched_at), _) => {

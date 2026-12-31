@@ -1,5 +1,5 @@
-//! Responsibility: Remember the windows Haiku found off task and passed on to Sonnet or Opus, so
-//! that the user can write a program usage rule for them (the owner: "sonnet이랑 Opus로 넘어간
+//! Responsibility: Remember the windows the weak model found off task and passed on to the medium or
+//! the strong one, so that the user can write a program usage rule for them (the owner: "sonnet이랑 Opus로 넘어간
 //! 케이스들을 유저가 살펴서 프로그램 사용 규칙으로 explicit하게 넣어주면 Haiku에서 끊겨서 더 싸질
 //! 것 같기도 한데. 돌아보기에 이런 걸 쓰도록 유도할 수 있나").
 //!
@@ -23,7 +23,8 @@ pub struct PassedWindow {
     pub title: String,
     /// The to-do that ran, as the check read it (its first line).
     pub task: String,
-    /// How often Sonnet, and Opus, was asked about it.
+    /// How often the medium model, and the strong one, was asked about it (named after the
+    /// models that were fixed until rc.175).
     pub to_sonnet: u32,
     pub to_opus: u32,
     pub last_at: DateTime<Utc>,

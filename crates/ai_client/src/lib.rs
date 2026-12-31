@@ -38,6 +38,9 @@ pub enum JudgeError {
 pub struct AiSettings {
     /// `None` when no key is saved (and `ANTHROPIC_API_KEY` is not set).
     pub api_key: Option<String>,
+    /// The strong model, for every decision.
     pub model: String,
+    /// The weak model, for easy, frequent questions.
+    pub weak_model: String,
     pub effort: String,
 }

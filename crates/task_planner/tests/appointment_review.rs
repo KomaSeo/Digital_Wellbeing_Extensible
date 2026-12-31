@@ -111,6 +111,7 @@ fn review(case: &Case, key: &str) -> (bool, String) {
     let settings = AiSettings {
         api_key: Some(key.into()),
         model: std::env::var("DW_MEASURE_MODEL").unwrap_or_else(|_| "claude-opus-5-5".into()),
+        weak_model: "claude-haiku-5-5".into(),
         effort: "medium".into(),
     };
     let planner = TaskPlanner::new(

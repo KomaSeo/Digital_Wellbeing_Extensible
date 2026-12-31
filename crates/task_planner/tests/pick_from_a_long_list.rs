@@ -374,6 +374,7 @@ fn picking_from_a_long_list() {
                         settings: AiSettings {
                             api_key: Some(key.clone()),
                             model: model.clone(),
+                            weak_model: "claude-haiku-5-5".into(),
                             effort: "medium".into(),
                         },
                         watched: Mutex::new(None),

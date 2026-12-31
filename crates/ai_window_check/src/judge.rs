@@ -119,6 +119,28 @@ pub struct Judgement {
     pub state_changes: StateChanges,
 }
 
+/// Responsibility: Name the step of a window check: the weak model first, then the medium and
+/// the strong one for the windows found off task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckLevel {
+    Weak,
+    Medium,
+    Strong,
+}
+
+impl CheckLevel {
+    /// What a check of this step is counted under. The last two keep the names of the models
+    /// that were fixed until rc.175, so older records stay in the same rows (rc.54 to rc.57
+    /// counted both as "focus escalation").
+    pub fn purpose(self) -> &'static str {
+        match self {
+            CheckLevel::Weak => "focus check",
+            CheckLevel::Medium => "focus escalation sonnet",
+            CheckLevel::Strong => "focus escalation opus",
+        }
+    }
+}
+
 /// Responsibility: Carry everything the judge sees for one check.
 pub struct JudgeRequest<'a> {
     pub task: &'a str,
@@ -134,9 +156,8 @@ pub struct JudgeRequest<'a> {
     pub screenshot: Option<&'a [u8]>,
     /// The other open windows to judge as well (title only).
     pub others: &'a [OtherWindow],
-    /// Asked of a larger model after a smaller one did not find every window on task
-    /// (counted apart in the usage, per model: [`escalation_purpose`]).
-    pub escalated: bool,
+    /// Which of the three models is asked (counted apart in the usage: [`CheckLevel::purpose`]).
+    pub level: CheckLevel,
 }
 
 /// Responsibility: Judge one window against the task (Claude in production, fakes in tests).
@@ -170,19 +191,6 @@ impl ClaudeJudge {
     }
 }
 
-/// The usage purpose of a window check passed on to `model`: "focus escalation sonnet" or
-/// "focus escalation opus" (rc.54 to rc.57 counted both as "focus escalation"), so the
-/// statistics can show how often each step was needed.
-pub fn escalation_purpose(model: &str) -> &'static str {
-    if model.contains("opus") {
-        "focus escalation opus"
-    } else if model.contains("sonnet") {
-        "focus escalation sonnet"
-    } else {
-        "focus escalation"
-    }
-}
-
 impl Judge for ClaudeJudge {
     fn judge(&self, request: &JudgeRequest) -> Result<Judgement, JudgeError> {
         // Effort `low`: a single classification needs little reasoning, and
@@ -190,11 +198,7 @@ impl Judge for ClaudeJudge {
         let (mut judgement, changes): (Judgement, StateChanges) =
             self.client.structured_with_states(
                 AiCall::WindowCheck,
-                if request.escalated {
-                    escalation_purpose(self.client.model())
-                } else {
-                    "focus check"
-                },
+                request.level.purpose(),
                 SYSTEM_PROMPT,
                 Self::content(request),
                 verdict_schema(),
@@ -350,7 +354,7 @@ mod tests {
     fn body_includes_image_and_fallback() {
         let client = ClaudeClient::new("k".into(), "claude-opus-5-5".into());
         let request = JudgeRequest {
-            escalated: false,
+            level: CheckLevel::Weak,
             task: "write thesis",
             history: "",
             process_name: "chrome.exe",

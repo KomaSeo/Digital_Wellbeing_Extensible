@@ -950,15 +950,15 @@ pub fn dispatch(api: &AgentApi, method: &str, params: &Value) -> Result<Value, S
                 let key = edited
                     .resolve_api_key()
                     .or_else(|| in_force.resolve_api_key());
-                if let Some(model) = params["content"]["model"].as_str() {
-                    if model.trim() != in_force.model {
-                        machine::model_catalog::check(key.clone(), model)?;
-                    }
-                }
-                // The recheck model may be empty (rechecks off).
-                if let Some(model) = params["content"]["recheck_model"].as_str() {
-                    if model.trim() != in_force.recheck_model && !model.trim().is_empty() {
-                        machine::model_catalog::check(key, model)?;
+                for (field, now_used) in [
+                    ("model", &in_force.model),
+                    ("medium_model", &in_force.medium_model),
+                    ("weak_model", &in_force.weak_model),
+                ] {
+                    if let Some(model) = params["content"][field].as_str() {
+                        if model.trim() != now_used {
+                            machine::model_catalog::check(key.clone(), model)?;
+                        }
                     }
                 }
             }

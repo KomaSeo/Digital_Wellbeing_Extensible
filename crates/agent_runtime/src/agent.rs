@@ -227,17 +227,20 @@ fn planner_loop(planner: Arc<TaskPlanner>) {
     }
 }
 
-/// Keep [`connection`] current even when no AI call happens: check the key and the model
+/// Keep [`connection`] current even when no AI call happens: check the key and the models
 /// (the Models API, free) every few minutes, at once when either changes, and every 30
 /// seconds while the connection is broken or the API is out of reach (no network). An account without credit is checked with the
 /// smallest message, since the Models API answers without credit.
 fn connection_probe_loop(ai_store: AiFocusStore) {
-    let mut last_checked: Option<(String, String)> = None;
+    let mut last_checked: Option<(String, [String; 3])> = None;
     let mut next_check = Instant::now();
     loop {
         let config = ai_store.get();
         let key = config.resolve_api_key();
-        let checked = (key.clone().unwrap_or_default(), config.model.clone());
+        let checked = (
+            key.clone().unwrap_or_default(),
+            [&config.model, &config.medium_model, &config.weak_model].map(String::clone),
+        );
         if last_checked.as_ref() != Some(&checked) || Instant::now() >= next_check {
             last_checked = Some(checked);
             match key {
@@ -262,15 +265,17 @@ fn connection_probe_loop(ai_store: AiFocusStore) {
                     } else {
                         client.check()
                     };
-                    // The recheck model must exist too: every recheck would fail without it.
-                    let recheck_model = config.recheck_model.trim();
-                    if result.is_ok() && !recheck_model.is_empty() && recheck_model != config.model
-                    {
-                        result = ClaudeClient::new(
-                            config.resolve_api_key().unwrap_or_default(),
-                            recheck_model.to_string(),
-                        )
-                        .check();
+                    // The other two must exist too: every window check would fail without them.
+                    let mut checked_models = vec![config.model.trim()];
+                    for model in [config.medium_model.trim(), config.weak_model.trim()] {
+                        if result.is_ok() && !checked_models.contains(&model) {
+                            checked_models.push(model);
+                            result = ClaudeClient::new(
+                                config.resolve_api_key().unwrap_or_default(),
+                                model.to_string(),
+                            )
+                            .check();
+                        }
                     }
                     if let Err(error) = result {
                         tracing::debug!("connection check: {error}");

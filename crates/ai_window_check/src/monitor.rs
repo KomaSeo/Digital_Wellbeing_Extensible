@@ -7,7 +7,8 @@ use crate::access_review::{
 use crate::config::{AiFocusConfig, AiFocusStore, MAX_SECONDS_BEFORE_FIRST_CHECK};
 use crate::grants::{GrantDuration, GrantEvent, GrantLogEntry, GrantState, GrantTarget};
 use crate::judge::{
-    ClaudeJudge, Judge, JudgeError, JudgeRequest, Judgement, OtherVerdict, OtherWindow, Verdict,
+    CheckLevel, ClaudeJudge, Judge, JudgeError, JudgeRequest, Judgement, OtherVerdict, OtherWindow,
+    Verdict,
 };
 use crate::passed_up::{PassedUp, PassedWindow};
 use crate::platform::{Desktop, Foreground, OpenWindow, Screenshot};
@@ -879,7 +880,7 @@ pub type JudgeProvider =
 /// Claude judge for the current config. The judge (and its HTTP connection)
 /// is reused until the key or the model changes.
 pub fn claude_judge_provider() -> JudgeProvider {
-    // One judge per (key, model): the main model and the recheck model alternate.
+    // One judge per (key, model): the three models alternate.
     let cache: Mutex<HashMap<(String, String, String), Arc<dyn Judge>>> =
         Mutex::new(HashMap::new());
     Arc::new(move |config: &AiFocusConfig| {
@@ -1722,7 +1723,7 @@ impl FocusMonitor {
     }
 
     /// Ask the judge about the front window (when `judge_front`) and `others`, the models of
-    /// [`CHECK_TIERS`] in turn, cheapest first, with the same screenshot. Only the windows a
+    /// [`AiFocusConfig::check_models`] in turn, cheapest first, with the same screenshot. Only the windows a
     /// model finds off task go to the next model, whose verdict counts for them (the owner:
     /// Haiku, then Sonnet, then Opus, "하위 단계에서 허락 안해주면 다음 단계에서 허락 확인";
     /// then "방해일 떄만 다음 단계로로 하자"). Every other verdict stands; an unsure window is
@@ -1771,19 +1772,20 @@ impl FocusMonitor {
             search_query: search_query.as_deref(),
             screenshot: screenshot.as_deref(),
             others,
-            escalated: false,
+            level: CheckLevel::Weak,
         };
         let mut decided: Option<Judgement> = None;
         let mut last_error = None;
         // Which windows each larger model was asked about, because the ones before found them
         // off task.
         let mut asked: HashMap<Option<usize>, [u32; 2]> = HashMap::new();
-        for (tier, model) in CHECK_TIERS.iter().enumerate() {
+        let models = config.check_models();
+        for (step, (level, model)) in models.iter().enumerate() {
             let tier_config = AiFocusConfig {
                 model: model.to_string(),
                 ..config.clone()
             };
-            request.escalated = tier > 0;
+            request.level = *level;
             let judgement = match (self.judge)(&tier_config).and_then(|judge| judge.judge(&request))
             {
                 Ok(judgement) => judgement,
@@ -1799,7 +1801,8 @@ impl FocusMonitor {
             let merged = match decided.take() {
                 Some(earlier) => {
                     let mut count = |window: Option<usize>| {
-                        asked.entry(window).or_default()[tier.clamp(1, 2) - 1] += 1;
+                        asked.entry(window).or_default()
+                            [usize::from(*level == CheckLevel::Strong)] += 1;
                     };
                     if judge_front && goes_up(earlier.verdict) {
                         count(None);
@@ -1821,7 +1824,7 @@ impl FocusMonitor {
                         .iter()
                         .any(|other| other.id == listed.id && !goes_up(other.verdict))
                 });
-            if !settled && tier + 1 < CHECK_TIERS.len() {
+            if !settled && step + 1 < models.len() {
                 info!(
                     "{model} did not find {} on task ({:?}); the next model checks",
                     foreground.process_name, merged.verdict
@@ -1843,18 +1846,11 @@ impl FocusMonitor {
     }
 }
 
-/// A verdict the next model of [`CHECK_TIERS`] is asked about: only "off task" (the owner:
+/// A verdict the next model of [`AiFocusConfig::check_models`] is asked about: only "off task" (the owner:
 /// "방해일 떄만 다음 단계로로 하자"). On task, not related and unsure stand.
 fn goes_up(verdict: Verdict) -> bool {
     verdict == Verdict::OffTask
 }
-
-/// The models a window check asks in turn, cheapest first ([`FocusMonitor::run_judge`]).
-///
-/// From rc.94 to rc.97 Haiku alone checked, with the steps left in the task (the owner:
-/// "단계를 넣고 Haiku로만 돌려보자"); it made too many mistakes, so the three are back (the
-/// owner: "Haiku만으로 판단하게 했더니 오류가 너무 많다. 롤백하자"). The steps stay.
-pub const CHECK_TIERS: [&str; 3] = ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"];
 
 /// `earlier`'s verdicts where it found a window on task, `later`'s for the rest.
 fn settle(mut earlier: Judgement, later: Judgement) -> Judgement {
@@ -1899,6 +1895,7 @@ fn encode_jpeg(screenshot: Screenshot) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{DEFAULT_MEDIUM_MODEL, DEFAULT_MODEL, DEFAULT_WEAK_MODEL};
     use std::sync::atomic::AtomicUsize;
 
     /// Responsibility: Test double for Desktop: a settable foreground window, a gray
@@ -1965,7 +1962,7 @@ mod tests {
 
     impl Judge for FixedJudge {
         fn judge(&self, request: &JudgeRequest) -> Result<Judgement, JudgeError> {
-            if request.escalated {
+            if request.level != CheckLevel::Weak {
                 return Ok(self.answer(request));
             }
             self.calls.fetch_add(1, Ordering::SeqCst);
@@ -3407,7 +3404,7 @@ mod tests {
     }
 
     /// Responsibility: Answer as the model the judge was made for says: one verdict per
-    /// model name, and a log of (model, escalated) for every call.
+    /// model name, and a log of (model, whether after a smaller one) for every call.
     struct ModelJudges {
         verdicts: Mutex<HashMap<String, Verdict>>,
         calls: Mutex<Vec<(String, bool)>>,
@@ -3425,7 +3422,7 @@ mod tests {
             self.shared
                 .calls
                 .lock()
-                .push((self.model.clone(), request.escalated));
+                .push((self.model.clone(), request.level != CheckLevel::Weak));
             Ok(Judgement {
                 verdict: self.shared.verdicts.lock()[&self.model],
                 reason: "test".into(),
@@ -3466,7 +3463,8 @@ mod tests {
         })
         .flatten()
         .unwrap();
-        let [haiku, sonnet, opus] = CHECK_TIERS.map(str::to_string);
+        let [haiku, sonnet, opus] =
+            [DEFAULT_WEAK_MODEL, DEFAULT_MEDIUM_MODEL, DEFAULT_MODEL].map(str::to_string);
         let end_allowance = ai_client::states::StateChanges {
             add: vec![],
             end: vec![ai_client::states::EndState {
@@ -3530,7 +3528,8 @@ mod tests {
 
     #[test]
     fn a_window_goes_to_a_larger_model_only_while_each_finds_it_off_task() {
-        let [haiku, sonnet, opus] = CHECK_TIERS.map(str::to_string);
+        let [haiku, sonnet, opus] =
+            [DEFAULT_WEAK_MODEL, DEFAULT_MEDIUM_MODEL, DEFAULT_MODEL].map(str::to_string);
         let shared = Arc::new(ModelJudges {
             verdicts: Mutex::new(HashMap::from([
                 (haiku.clone(), Verdict::OnTask),
@@ -3542,9 +3541,6 @@ mod tests {
         });
         let provided = Arc::clone(&shared);
         let mut config = session("thesis");
-        // The settings' model and recheck model do not choose the window check's models.
-        config.model = "main".into();
-        config.recheck_model = "cheap".into();
         config.strikes_to_block = 1;
         config.recheck_minutes = 15;
         let current = Arc::new(Mutex::new(Some(foreground("code.exe", "main.rs"))));
