@@ -1,18 +1,16 @@
 //! Responsibility: The service's part of multi-device sync: the administrator commands that set
-//! up a server and pair devices, the server itself, and the loop that syncs this device.
+//! up a server and log devices in, the server itself, and the loop that syncs this device.
 //!
 //! | command                              | where                     | what it does                         |
 //! |--------------------------------------|---------------------------|--------------------------------------|
 //! | `sync-server-setup [--port N]`       | the server, administrator | lock the folder, register and start the server service, open the port |
 //! | `sync-serve [--port N]`              | the server                | serve in this terminal (Linux, tests) |
-//! | `sync-add-device <name>`             | the server, administrator | pair a device; prints its code once  |
 //! | `sync-devices`                       | the server, administrator | list the paired devices              |
 //! | `sync-remove-device <id>`            | the server, administrator | unpair a device                      |
 //! | `sync-users` / `sync-remove-user <name>` | the server, administrator | list / remove logins          |
 //! | `sync-signup <server address> <name>` | a device, administrator  | make the first account of an empty server (asks for a password) and sync this device |
 //! | `sync-login <server address> <name>` | a device, administrator   | log this device in to the account (asks for the password) and sync it |
 //! | `sync-login --request <file>`        | a device, administrator   | the same for the Focus app (it asks Windows for administrator approval) |
-//! | `sync-join <server address> <code>`  | a device, administrator   | sync this device from now on (a pairing code instead of a login) |
 //! | `sync-leave`                         | a device, administrator   | stop syncing this device (not while the settings are protected) |
 //! | `sync-status`                        | a device                  | show the last sync                   |
 //! | `sync-now`                           | a device, administrator   | sync once now                        |
@@ -20,7 +18,7 @@
 //! Walkthrough (Korean): `docs/sync.md`.
 
 pub use agent_runtime::device_sync::{
-    clean_server_url, forget_sync_state, log_in_device, sync_device, DEFAULT_PORT, SYNC_INTERVAL,
+    forget_sync_state, log_in_device, sync_device, DEFAULT_PORT, SYNC_INTERVAL,
 };
 use anyhow::{bail, Context};
 use machine::login::LoginRequestFile;
@@ -28,7 +26,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use sync::client::{self, ClientConfig, SyncState};
-use sync::protocol::PairingCode;
 use sync::server::SyncServer;
 use tracing::warn;
 
@@ -49,10 +46,7 @@ pub fn server_folder() -> PathBuf {
 }
 
 fn server() -> SyncServer {
-    // The phone page's to-do list, with the planner's rules for what is open and to come.
-    SyncServer::new(server_folder()).with_phone_view(Arc::new(|planner, state| {
-        task_planner::phone_list(planner, state, chrono::Utc::now())
-    }))
+    SyncServer::new(server_folder())
 }
 
 fn port_option(arguments: &[String]) -> anyhow::Result<u16> {
@@ -74,7 +68,6 @@ pub fn run_command(command: &str, arguments: &[String]) -> Option<anyhow::Result
         "sync-server-setup" => port_option(arguments).and_then(crate::install::install_sync_server),
         #[cfg(windows)]
         "sync-service" => crate::service::run_sync_dispatcher(),
-        "sync-add-device" => add_device(arguments),
         "sync-add-user" => Err(anyhow::anyhow!(
             "logins are made by signing up from a PC (Focus app or sync-signup): the server never \
              sees a password"
@@ -83,7 +76,6 @@ pub fn run_command(command: &str, arguments: &[String]) -> Option<anyhow::Result
         "sync-users" => list_users(),
         "sync-devices" => list_devices(),
         "sync-remove-device" => remove_device(arguments),
-        "sync-join" => join(&machine::data_dir(), arguments),
         "sync-signup" => login_command(&machine::data_dir(), arguments, true),
         "sync-login" => login_command(&machine::data_dir(), arguments, false),
         "sync-leave" => leave(&machine::data_dir()),
@@ -120,27 +112,6 @@ pub fn serve_forever(port: u16) {
         }
         std::thread::sleep(Duration::from_secs(10));
     }
-}
-
-fn add_device(arguments: &[String]) -> anyhow::Result<()> {
-    let name = arguments.join(" ");
-    if name.trim().is_empty() {
-        bail!("usage: sync-add-device <a name for the device, e.g. laptop>");
-    }
-    let sync_server = server();
-    let code = sync_server.add_device(&name).map_err(anyhow::Error::msg)?;
-    // The port the server runs on (noted when it starts), else the default.
-    let port = sync_server.port().unwrap_or(DEFAULT_PORT);
-    println!(
-        "paired '{}'. On that device, from an administrator terminal:",
-        code.device_id
-    );
-    println!(
-        "  digital-wellbeing-service sync-join http://<this server's address>:{port} {}",
-        code.to_line()
-    );
-    println!("The code is shown only this once; anyone with it can sync as that device.");
-    Ok(())
 }
 
 /// A password typed without showing it; from standard input when there is no terminal
@@ -206,34 +177,6 @@ fn remove_device(arguments: &[String]) -> anyhow::Result<()> {
         .context("usage: sync-remove-device <device id>")?;
     server().remove_device(id).map_err(anyhow::Error::msg)?;
     println!("'{id}' can no longer sync");
-    Ok(())
-}
-
-/// Start syncing this device: its own state is replaced by the server's at the first sync
-/// (the first device to join fills the server instead).
-pub fn join(data_directory: &Path, arguments: &[String]) -> anyhow::Result<()> {
-    let [server_url, code] = arguments else {
-        bail!("usage: sync-join <server address, e.g. http://192.168.0.10:{DEFAULT_PORT}> <pairing code>");
-    };
-    let code = PairingCode::from_line(code).map_err(anyhow::Error::msg)?;
-    // A key that does not open is better found now than at the first sync.
-    sync::envelope::seal(&code.device_id, &code.key, b"check").map_err(anyhow::Error::msg)?;
-    let server_url = clean_server_url(server_url);
-    forget_sync_state(data_directory)?;
-    sync::rule_key::forget(data_directory)?;
-    ClientConfig {
-        server_url: server_url.clone(),
-        device_id: code.device_id.clone(),
-        key: code.key,
-        account: None,
-    }
-    .save(data_directory)
-    .map_err(anyhow::Error::msg)?;
-    println!(
-        "this device syncs with {server_url} as '{}' (within {} seconds once the service runs)",
-        code.device_id,
-        SYNC_INTERVAL.as_secs()
-    );
     Ok(())
 }
 
@@ -366,22 +309,7 @@ fn status(data_directory: &Path) -> anyhow::Result<()> {
 
 fn sync_now(data_directory: &Path) -> anyhow::Result<()> {
     let config = ClientConfig::load(data_directory).context("this device does not sync")?;
-    let session = crate::phone_work::agent_session();
-    let report =
-        sync_device(data_directory, &config, session.is_some()).map_err(anyhow::Error::msg)?;
-    // The phone requests this PC got are handled now, and their outcomes sent.
-    if let Some(session) = session {
-        let handled = crate::phone_work::handle_requests(
-            data_directory,
-            &config.device_id,
-            &mut |change, reason| crate::phone_work::review_with_agent(session, change, reason),
-        )
-        .map_err(anyhow::Error::msg)?;
-        if handled > 0 {
-            println!("handled {handled} phone request(s)");
-            sync_device(data_directory, &config, true).map_err(anyhow::Error::msg)?;
-        }
-    }
+    let report = sync_device(data_directory, &config).map_err(anyhow::Error::msg)?;
     println!(
         "sent {:?}, received {:?}, merged {:?}",
         report.pushed, report.pulled, report.merged
@@ -397,13 +325,8 @@ fn sync_now(data_directory: &Path) -> anyhow::Result<()> {
 pub fn sync_loop(data_directory: PathBuf) {
     let mut last_error: Option<String> = None;
     loop {
-        let session = crate::phone_work::agent_session();
-        match agent_runtime::device_sync::sync_round(&data_directory, session.is_some()) {
+        match agent_runtime::device_sync::sync_round(&data_directory) {
             Some(Ok(_)) => {
-                // Phone requests the server gave this PC: its agent reviews them.
-                if let Some(session) = session {
-                    crate::phone_work::handle_in_background(&data_directory, session);
-                }
                 last_error = None;
             }
             Some(Err(error)) => {
@@ -421,34 +344,19 @@ pub fn sync_loop(data_directory: PathBuf) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use agent_runtime::device_sync::clean_server_url;
 
     #[test]
-    fn joining_saves_the_address_and_forgets_an_old_sync() {
-        let folder = std::env::temp_dir().join(format!("dw_sync_join_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&folder);
-        std::fs::create_dir_all(folder.join(client::BASE_FOLDER)).unwrap();
-        std::fs::write(folder.join(client::STATE_FILE), "{}").unwrap();
-        let key = sync::envelope::new_key().unwrap();
-        join(
-            &folder,
-            &["192.168.0.10:47820/".to_string(), format!("laptop:{key}")],
-        )
-        .unwrap();
-        let config = ClientConfig::load(&folder).unwrap();
-        assert_eq!(config.server_url, "http://192.168.0.10:47820");
+    fn an_address_gets_its_scheme_and_port() {
+        assert_eq!(
+            clean_server_url("192.168.0.10:47820/"),
+            "http://192.168.0.10:47820"
+        );
         assert_eq!(clean_server_url("3.35.0.1"), "http://3.35.0.1:47820");
         assert_eq!(
             clean_server_url("http://sync.example.com/"),
             "http://sync.example.com:47820"
         );
         assert_eq!(clean_server_url("3.35.0.1:50000"), "http://3.35.0.1:50000");
-        assert_eq!(config.device_id, "laptop");
-        assert!(!folder.join(client::STATE_FILE).exists());
-        assert!(!folder.join(client::BASE_FOLDER).exists());
-        assert!(join(&folder, &["x".into(), "laptop:not-a-key".into()]).is_err());
-        leave(&folder).unwrap();
-        assert!(ClientConfig::load(&folder).is_none());
-        let _ = std::fs::remove_dir_all(&folder);
     }
 }

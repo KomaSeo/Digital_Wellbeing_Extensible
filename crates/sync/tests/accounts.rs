@@ -57,7 +57,11 @@ fn client(folder: PathBuf, joined: &Joined) -> SyncClient {
             server_url: "http://unused".into(),
             device_id: joined.answer.device_id.clone(),
             key: joined.answer.key.clone(),
-            account: None,
+            account: Some(sync::account::AccountCredentials {
+                name: "me".into(),
+                password: String::new(),
+                vault_key: joined.vault_key.clone(),
+            }),
         },
     )
 }

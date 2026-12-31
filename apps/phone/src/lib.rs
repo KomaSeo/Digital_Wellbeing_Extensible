@@ -99,8 +99,7 @@ impl Phone {
             .syncing
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let Some(result) = agent_runtime::device_sync::sync_round(&self.data_directory, false)
-        else {
+        let Some(result) = agent_runtime::device_sync::sync_round(&self.data_directory) else {
             return;
         };
         let status = SyncStatus {
@@ -152,7 +151,7 @@ impl Phone {
                     // Another device runs a newer version: the server refuses this phone until
                     // its app is updated (it cannot update itself).
                     "behind": last_sync.error.as_deref().is_some_and(sync::protocol::refused_as_outdated),
-                    "download": sync::phone::APP_DOWNLOAD,
+                    "download": sync::protocol::APP_DOWNLOAD,
                     "last_sync": last_sync,
                     // Set while this phone, new to the account, may not yet change what the
                     // other devices keep (strict mode): when it may, once one of them saw it.

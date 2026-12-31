@@ -606,7 +606,7 @@ pub fn install_sync_server(port: u16) -> anyhow::Result<()> {
     }
 
     service.start::<&str>(&[])?;
-    println!("sync server running on port {port}. Pair a device: digital-wellbeing-service sync-add-device <name>");
+    println!("sync server running on port {port}. Sign up from a device: digital-wellbeing-service sync-signup <this server's address>:{port} <name>");
     Ok(())
 }
 

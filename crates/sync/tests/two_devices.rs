@@ -49,7 +49,11 @@ fn setup(name: &str) -> Setup {
             server_url: "http://unused".into(),
             device_id: code.device_id,
             key: code.key,
-            account: None,
+            account: Some(sync::account::AccountCredentials {
+                name: "me".into(),
+                password: String::new(),
+                vault_key: "the vault key".into(),
+            }),
         };
         (folder.clone(), SyncClient::new(folder, config))
     };
@@ -291,8 +295,7 @@ fn the_server_refuses_strangers_replays_old_requests_and_foreign_files() {
         app_version: sync::protocol::app_version().to_string(),
         machine_id: None,
         forget_devices: Vec::new(),
-        phone_ready: false,
-        phone_outcomes: Vec::new(),
+        keep_devices: Vec::new(),
     };
 
     // A wrong key, or an unknown device.
@@ -319,6 +322,7 @@ fn the_server_refuses_strangers_replays_old_requests_and_foreign_files() {
     let push = |name: &str| Push {
         name: name.into(),
         base_revision: 0,
+        known_revision: 0,
         content: json!({}),
     };
     let response = send_raw(
@@ -367,7 +371,11 @@ fn a_sync_round_works_over_http() {
         server_url: format!("http://127.0.0.1:{port}"),
         device_id: code.device_id,
         key: code.key,
-        account: None,
+        account: Some(sync::account::AccountCredentials {
+            name: "me".into(),
+            password: String::new(),
+            vault_key: "the vault key".into(),
+        }),
     };
     let client = SyncClient::new(folder, config.clone());
     let report = client
@@ -465,8 +473,7 @@ fn a_device_with_an_older_version_stops_syncing_until_it_is_updated() {
         app_version: version.to_string(),
         machine_id: None,
         forget_devices: Vec::new(),
-        phone_ready: false,
-        phone_outcomes: Vec::new(),
+        keep_devices: Vec::new(),
     };
     send_raw(
         &server,

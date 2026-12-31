@@ -1,5 +1,5 @@
 //! Responsibility: Draw device sync on the Settings tab: the sync state, the devices on the
-//! server, and pairing a phone (its code and QR code).
+//! server, and how to install the phone app (its QR code).
 
 use super::*;
 use agent_api::user_api::RuleRight;
@@ -8,8 +8,7 @@ use chrono::{DateTime, Utc};
 impl SettingsTab {
     /// The phone app: since rc.128 a phone logs in to the account and is a device of its own
     /// (the owner: "핸드폰에서도 할일, 일하기 탭의 모든 기능을 사용할 수 있게 만들 수는 없나");
-    /// how to install it and log in, and the phones the older app connected with a code, to take
-    /// off.
+    /// how to install it and log in.
     pub(super) fn phones_ui(&mut self, ui: &mut egui::Ui, sync: &agent_api::user_api::SyncStatus) {
         egui::CollapsingHeader::new("휴대폰")
             .id_salt("sync_phones")
@@ -22,8 +21,8 @@ impl SettingsTab {
                      있습니다. 로그인한 휴대폰은 위의 기기 목록에 나옵니다.",
                 );
                 ui.small(
-                    "휴대폰과 서버 사이는 암호화하지 않습니다(HTTP). 비밀번호는 서버에 보내지 않지만, \
-                     공용 와이파이에서는 같은 와이파이의 다른 사람이 오가는 내용을 엿볼 수 있습니다.",
+                    "할 일과 설정은 휴대폰에서 암호화해서 보내므로 같은 와이파이의 다른 사람이 읽을 수 \
+                     없습니다. 비밀번호는 서버에 보내지 않습니다.",
                 );
                 let label = if self.phone_guide_open {
                     "설치 안내 닫기"
@@ -54,39 +53,6 @@ impl SettingsTab {
                         );
                     });
                 }
-                if !self.phone_message.is_empty() {
-                    ui.colored_label(RED, &self.phone_message);
-                }
-                if sync.phones.is_empty() {
-                    return;
-                }
-                ui.label("예전 휴대폰 앱이 코드로 연결한 휴대폰(새 앱에서 로그인하면 끊어도 됩니다):");
-                for phone in &sync.phones {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(format!("{} — {}에 연결", phone.name, local(phone.paired_at)));
-                        let confirming = self.phone_remove_confirm.as_deref() == Some(&phone.id);
-                        let label = if confirming {
-                            "정말 연결 끊기"
-                        } else {
-                            "연결 끊기"
-                        };
-                        if ui.small_button(label).clicked() {
-                            if confirming {
-                                match call_value(
-                                    self.session,
-                                    "phone_remove",
-                                    json!({ "id": phone.id }),
-                                ) {
-                                    Ok(_) => self.phone_message.clear(),
-                                    Err(error) => self.phone_message = error,
-                                }
-                                self.phone_remove_confirm = None;
-                            } else {
-                                self.phone_remove_confirm = Some(phone.id.clone());
-                            }
-                        }
-                    });
-                }
             });
     }
 }
@@ -114,6 +80,21 @@ pub(super) fn sync_ui(ui: &mut egui::Ui, sync: Option<&agent_api::user_api::Sync
         )),
         None => ui.label("아직 한 번도 동기화하지 못했습니다."),
     };
+    match sync.contents_sealed {
+        Some(true) => {
+            ui.label(
+                "할 일, 설정, 기록의 내용은 이 PC에서 암호화해서 보냅니다. 서버는 그 내용을 읽지 못합니다.",
+            );
+        }
+        Some(false) => {
+            ui.colored_label(
+                YELLOW,
+                "동기화 서버가 옛 버전이라서 할 일, 설정, 기록의 내용을 서버가 읽을 수 있습니다. 서버를 \
+                 업데이트하면 저절로 암호화합니다.",
+            );
+        }
+        None => {}
+    }
     if let Some(error) = &sync.last_error {
         crate::style::notice(
             ui,
@@ -122,7 +103,7 @@ pub(super) fn sync_ui(ui: &mut egui::Ui, sync: Option<&agent_api::user_api::Sync
         );
     }
     for refusal in &sync.refused {
-        ui.colored_label(YELLOW, format!("서버가 받아들이지 않은 변경: {refusal}"));
+        ui.colored_label(YELLOW, format!("받아들여지지 않은 변경: {refusal}"));
     }
     if sync.behind {
         ui.colored_label(

@@ -120,7 +120,7 @@ fn run_service() -> anyhow::Result<()> {
 
     thread::spawn(|| care_loop(CareJob::TimeZone));
     thread::spawn(|| care_loop(CareJob::Updates));
-    // Other devices' changes in, this device's out (only after `sync-join`).
+    // Other devices' changes in, this device's out (only after a login).
     thread::spawn(|| crate::sync_commands::sync_loop(machine::data_dir()));
     thread::spawn(|| care_loop(CareJob::SelfUpdate));
     let mut supervisor = Supervisor::new(std::env::current_exe()?);

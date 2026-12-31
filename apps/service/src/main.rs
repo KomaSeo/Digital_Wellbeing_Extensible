@@ -24,7 +24,6 @@ mod agent;
 mod focus_app;
 #[cfg(windows)]
 mod install;
-mod phone_work;
 #[cfg(windows)]
 mod service;
 #[cfg(windows)]

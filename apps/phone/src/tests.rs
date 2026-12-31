@@ -79,14 +79,32 @@ fn a_phone_logs_in_syncs_and_runs_its_own_agent() {
     let planner = std::fs::read_to_string(data.join("planner.json")).unwrap();
     assert!(planner.contains("Water the plants"), "{planner}");
 
-    // The next sync brings it to the server, for the PCs.
+    // The next sync brings it to the server, for the PCs: sealed, so only a device with the
+    // account's password can read it.
     phone.sync_now();
     let on_server = root.join("server").join("documents").join("planner.json");
+    let vault_key = sync::client::ClientConfig::load(&data)
+        .unwrap()
+        .account
+        .unwrap()
+        .vault_key;
+    let content_key = sync::contents::ContentKey::from_vault_key(&vault_key);
+    let opened = || {
+        let stored = std::fs::read_to_string(&on_server).ok()?;
+        assert!(!stored.contains("Water the plants"), "{stored}");
+        let stored: Value = serde_json::from_str(&stored).ok()?;
+        content_key
+            .open(
+                "planner.json",
+                stored["revision"].as_u64()?,
+                &stored["content"],
+            )
+            .ok()
+    };
     assert!(
-        wait_for(Duration::from_secs(5), || std::fs::read_to_string(
-            &on_server
-        )
-        .is_ok_and(|text| text.contains("Water the plants"))),
+        wait_for(Duration::from_secs(5), || opened().is_some_and(|planner| {
+            planner.to_string().contains("Water the plants")
+        })),
         "the server did not get the phone's to-do"
     );
     let state = phone.call("phone_sync_now", &Value::Null).unwrap();

@@ -167,8 +167,8 @@ impl LoginForm {
         ui.add_space(6.0);
         if let Some(sync) = sync.filter(|_| !self.joined_from_welcome) {
             ui.label(format!(
-                "이 PC는 예전 방법(짝 코드)으로 {} 서버에 붙어 있습니다. 계정으로 로그인하면, 서버를 \
-                 처음부터 다시 만들어도 이 PC가 저절로 다시 붙습니다.",
+                "이 PC는 {} 서버에 붙어 있지만 계정의 비밀번호가 없습니다. 서버의 내용은 비밀번호가 \
+                 있어야 열리므로, 로그인할 때까지 동기화하지 않습니다.",
                 sync.server_url
             ));
             if let Some(error) = &sync.last_error {
@@ -266,6 +266,14 @@ impl LoginForm {
                  모든 PC에서 같아집니다. 로그인하려면 관리자 승인이 필요하고, 이 Windows 계정은 \
                  한 번만 로그인하면 됩니다.",
             );
+            if sync.account.is_none() {
+                crate::style::notice(
+                    ui,
+                    crate::style::Tone::Warning,
+                    "이 PC에는 계정의 비밀번호가 없습니다. 서버의 내용은 비밀번호가 있어야 열리므로, \
+                     로그인할 때까지 동기화하지 않습니다.",
+                );
+            }
             self.credentials_ui(ui, false, false);
             let busy = self.pending.is_some();
             if ui
@@ -290,7 +298,7 @@ impl LoginForm {
         settings_protected: bool,
     ) {
         self.poll();
-        // Not syncing, or paired with a code (no account to come back with).
+        // Not syncing, or without the account's password (it is another one now).
         if sync.is_none_or(|sync| sync.account.is_none()) {
             self.prefill_server(sync);
             egui::CollapsingHeader::new("여러 기기 동기화: 서버에 로그인하거나 회원가입하기")
@@ -298,8 +306,8 @@ impl LoginForm {
                 .show(ui, |ui| {
                     if sync.is_some() {
                         ui.label(
-                            "이 PC는 예전 방법(짝 코드)으로 서버에 붙어 있습니다. 계정으로 로그인하면 \
-                             서버를 처음부터 다시 만들어도 저절로 다시 붙습니다.",
+                            "이 PC에는 계정의 비밀번호가 없습니다. 서버의 내용은 비밀번호가 있어야 열리므로, \
+                             로그인할 때까지 동기화하지 않습니다.",
                         );
                     }
                     ui.label(

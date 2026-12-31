@@ -112,6 +112,9 @@ pub struct LocalRuleKey {
     /// Devices this one gave the key to.
     pub given: BTreeSet<String>,
     pub last_synced_at: Option<DateTime<Utc>>,
+    /// The server of this account takes sealed contents ([`crate::contents`]): from then on
+    /// nothing readable is sent there, whatever it says later.
+    pub contents_sealed: bool,
 }
 
 impl LocalRuleKey {

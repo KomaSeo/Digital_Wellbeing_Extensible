@@ -1,5 +1,5 @@
-//! The sync commands of the real program: a server in a terminal, two devices paired with the
-//! codes it prints, a sync over HTTP each way, and an unpaired device refused.
+//! The sync commands of the real program: a server in a terminal, two devices logged in to
+//! one account, a sync over HTTP each way, and a removed device refused.
 
 use std::fs;
 use std::net::{TcpListener, TcpStream};
@@ -44,22 +44,19 @@ fn text(output: &Output) -> String {
     )
 }
 
-fn pair(server_folder: &Path, data_folder: &Path, name: &str, port: u16) {
-    let added = run(server_folder, data_folder, &["sync-add-device", name]);
-    assert!(added.status.success(), "{}", text(&added));
-    let printed = text(&added);
-    // The hint names the port the server runs on, not the default.
-    assert!(printed.contains(&format!(":{port} ")), "{printed}");
-    let code = printed
-        .lines()
-        .find(|line| line.contains("sync-join"))
-        .and_then(|line| line.split_whitespace().last())
-        .expect("a sync-join line with the code")
-        .to_string();
-    let joined = run(
+/// Join the account "me" (the first device makes it).
+fn join(server_folder: &Path, data_folder: &Path, command: &str, name: &str, port: u16) {
+    let joined = run_with_input(
         server_folder,
         data_folder,
-        &["sync-join", &format!("127.0.0.1:{port}"), &code],
+        &[
+            command,
+            &format!("127.0.0.1:{port}"),
+            "me",
+            "--device",
+            name,
+        ],
+        "long password\nlong password\n",
     );
     assert!(joined.status.success(), "{}", text(&joined));
 }
@@ -82,7 +79,7 @@ fn two_devices_sync_through_the_real_program() {
             .spawn()
             .expect("start the server"),
     );
-    // It answers a moment before it writes down its port, which the pairing hint reads.
+    // It answers a moment before it writes down its port.
     let started = Instant::now();
     while TcpStream::connect(("127.0.0.1", port)).is_err()
         || !fs::read_to_string(server_folder.join("server.json"))
@@ -100,7 +97,7 @@ fn two_devices_sync_through_the_real_program() {
         r#"{ "life_rules": "from the laptop" }"#,
     )
     .unwrap();
-    pair(&server_folder, &laptop, "laptop", port);
+    join(&server_folder, &laptop, "sync-signup", "laptop", port);
     let synced = run(&server_folder, &laptop, &["sync-now"]);
     assert!(synced.status.success(), "{}", text(&synced));
     assert!(text(&synced).contains("planner.json"), "{}", text(&synced));
@@ -109,11 +106,15 @@ fn two_devices_sync_through_the_real_program() {
     let refused = run(&server_folder, &laptop, &["sync-add-user", "me"]);
     assert!(!refused.status.success());
 
-    pair(&server_folder, &desktop, "desktop", port);
+    join(&server_folder, &desktop, "sync-login", "desktop", port);
     let synced = run(&server_folder, &desktop, &["sync-now"]);
     assert!(synced.status.success(), "{}", text(&synced));
     let received = fs::read_to_string(desktop.join("planner.json")).unwrap();
     assert!(received.contains("from the laptop"), "{received}");
+
+    // The server cannot read what it passed on.
+    let stored = fs::read_to_string(server_folder.join("documents/planner.json")).unwrap();
+    assert!(!stored.contains("from the laptop"), "{stored}");
 
     let status = text(&run(&server_folder, &desktop, &["sync-status"]));
     assert!(status.contains("device: desktop"), "{status}");
@@ -128,16 +129,12 @@ fn two_devices_sync_through_the_real_program() {
     let key: serde_json::Value = serde_json::from_str(&config).unwrap();
     assert!(!devices.contains(key["key"].as_str().unwrap()));
 
-    // An unpaired device can no longer sync.
+    // A device taken off can no longer sync.
     let removed = run(&server_folder, &desktop, &["sync-remove-device", "desktop"]);
     assert!(removed.status.success(), "{}", text(&removed));
     let refused = run(&server_folder, &desktop, &["sync-now"]);
     assert!(!refused.status.success());
-    assert!(
-        text(&refused).contains("unknown device"),
-        "{}",
-        text(&refused)
-    );
+    assert!(text(&refused).contains("빠졌습니다"), "{}", text(&refused));
 
     let left = run(&server_folder, &desktop, &["sync-leave"]);
     assert!(left.status.success());
@@ -383,6 +380,7 @@ fn devices_sign_up_and_log_in_and_come_back_after_the_server_is_set_up_again() {
     assert!(signed_up.status.success(), "{}", text(&signed_up));
     let refused = run(&server_folder, &desktop, &["sync-now"]);
     assert!(!refused.status.success());
+    assert!(text(&refused).contains("다시 로그인"), "{}", text(&refused));
     let config = fs::read_to_string(desktop.join("sync.json")).unwrap();
     assert!(!config.contains("\"account\""), "{config}");
 

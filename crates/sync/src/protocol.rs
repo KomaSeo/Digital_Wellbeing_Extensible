@@ -16,6 +16,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+/// Where a phone gets the newest phone app (the release workflow publishes it there).
+pub const APP_DOWNLOAD: &str = "https://github.com/KomaSeo/Digital_Wellbeing_Extensible/releases/download/phone-latest/DigitalWellbeing-Phone.apk";
+
 /// The longest a request may take to arrive, and the furthest the two clocks may differ.
 pub const MAX_CLOCK_SKEW_SECONDS: i64 = 600;
 
@@ -46,6 +49,12 @@ pub fn version_order(version: &str) -> (u64, u64, u64, u64) {
 pub struct Push {
     pub name: String,
     pub base_revision: u64,
+    /// The newest revision this device ever had of it: higher than `base_revision` when the
+    /// server went back to an older state. The new revision goes above it, so every device
+    /// sees it as new.
+    #[serde(default)]
+    pub known_revision: u64,
+    /// Sealed ([`crate::contents`]) for a server that takes that.
     pub content: Value,
 }
 
@@ -69,12 +78,10 @@ pub struct SyncRequest {
     /// again, or computers no longer used). The server refuses one that synced lately.
     #[serde(default)]
     pub forget_devices: Vec<String>,
-    /// This PC's agent runs and can review requests a phone sent ([`crate::phone`]).
+    /// The computers whose administrator may end this device's strict mode: the server never
+    /// takes them off the list, however quiet they are (it cannot read the settings itself).
     #[serde(default)]
-    pub phone_ready: bool,
-    /// What this PC's agent decided about the phone requests it was given.
-    #[serde(default)]
-    pub phone_outcomes: Vec<crate::phone::PhoneOutcome>,
+    pub keep_devices: Vec<String>,
 }
 
 /// Responsibility: Describe a paired device for the device list.
@@ -131,6 +138,13 @@ pub struct SyncResponse {
     /// Devices this request asked to take off the list that the server kept: (id, why).
     #[serde(default)]
     pub not_forgotten: Vec<(String, String)>,
+    /// This server stores contents without reading them ([`crate::contents`]); one before
+    /// rc.178 needs them readable.
+    #[serde(default)]
+    pub takes_sealed_contents: bool,
+    /// The revision of every document the server has.
+    #[serde(default)]
+    pub revisions: BTreeMap<String, u64>,
 }
 
 /// Responsibility: Carry what a device needs to join: the server's address is given apart.

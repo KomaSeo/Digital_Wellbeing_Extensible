@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 use sync::client::{ClientConfig, SyncClient, SyncReport, SyncState};
+use sync::contents::ContentKey;
 use sync::envelope::{self, Envelope};
 use sync::protocol::{Push, Rejected, SyncRequest, SyncResponse};
 use sync::rule_key::{rights, LocalRuleKey, RuleRight, LOCAL_FILE, RULE_KEY_DOCUMENT};
@@ -54,7 +55,11 @@ impl Account {
                 server_url: "http://unused".into(),
                 device_id: code.device_id,
                 key: code.key,
-                account: None,
+                account: Some(sync::account::AccountCredentials {
+                    name: "me".into(),
+                    password: String::new(),
+                    vault_key: "the vault key".into(),
+                }),
             },
         }
     }
@@ -70,20 +75,23 @@ impl Account {
     fn force(&self, computer: &Computer, name: &str, content: Value) {
         let mut state = SyncState::load(&computer.folder);
         state.counter += 1;
+        let revision = state.revisions.get(name).copied().unwrap_or(0);
         let request = SyncRequest {
             sent_at: Utc::now(),
             counter: state.counter,
             pushes: vec![Push {
                 name: name.into(),
-                base_revision: state.revisions.get(name).copied().unwrap_or(0),
-                content,
+                base_revision: revision,
+                known_revision: revision,
+                content: ContentKey::from_vault_key("the vault key")
+                    .seal(name, revision + 1, &content)
+                    .unwrap(),
             }],
             known: state.revisions.clone(),
             app_version: sync::protocol::app_version().into(),
             machine_id: None,
             forget_devices: Vec::new(),
-            phone_ready: false,
-            phone_outcomes: Vec::new(),
+            keep_devices: Vec::new(),
         };
         let sealed = envelope::seal(
             &computer.config.device_id,
@@ -329,6 +337,8 @@ fn with_an_older_server_everything_goes_on_as_before() {
                 let answer = account.server.handle(&envelope::seal(id, key, &request)?)?;
                 let mut answer: SyncResponse =
                     serde_json::from_slice(&envelope::open(&answer, key)?).unwrap();
+                answer.takes_sealed_contents = false;
+                answer.revisions.clear();
                 if refused {
                     answer.rejected.push(Rejected {
                         name: RULE_KEY_DOCUMENT.into(),

@@ -17,14 +17,15 @@
 //!   is kept as `usage/<device>~<user>.json`, so everything that adds up `usage\` (statistics,
 //!   the daily budget) counts every device. Those copies are never sent back.
 
+use crate::contents::{is_sealed, ContentKey, Unreadable};
 use crate::device_local::{shared_part, with_local_part};
 use crate::envelope::{self, Envelope};
 use crate::merge::merge;
 use crate::protocol::{Push, Rejected, SyncRequest, SyncResponse};
 use crate::rule_key::{self, LocalRuleKey, Moment, RuleKeyDocument, RULE_KEY_DOCUMENT};
 use crate::server::{
-    allowed_name, protected, protection_may_end, read_json, write_json, DEVICE_FOLDER,
-    SERVER_DOCUMENTS, SHARED_DOCUMENTS, SHARED_FOLDERS,
+    allowed_name, breaks_protection, protected, read_json, unlock_devices, write_json,
+    DEVICE_FOLDER, RETIRED_DOCUMENTS, SERVER_DOCUMENTS, SHARED_DOCUMENTS, SHARED_FOLDERS,
 };
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
@@ -38,6 +39,14 @@ pub const STATE_FILE: &str = "sync_state.json";
 pub const BASE_FOLDER: &str = "sync_base";
 /// Rounds in one sync (a conflict costs one more round).
 const MAX_ROUNDS: usize = 6;
+/// The shared document that holds the strict mode.
+const PROTECTION_DOCUMENT: &str = "settings_protection.json";
+/// What earlier versions kept for the phones that joined with a code (until rc.177).
+const RETIRED_FILES: [&str; 3] = ["phone_access.json", "phones.json", "phone_outcomes.json"];
+/// Shown when this device has no password for the account (it joined with a code, or the
+/// account's password is another one now).
+pub const LOGIN_NEEDED: &str = "이 기기는 동기화 서버에 다시 로그인해야 합니다. 설정 탭 맨 위의 \
+    \"여러 기기 동기화\"에서 계정의 이름과 비밀번호로 로그인하세요";
 /// How long until a server that does not know the rule key yet is asked again.
 const RULE_KEY_RETRY_MINUTES: i64 = 60;
 
@@ -74,6 +83,13 @@ pub struct SyncState {
     pub counter: u64,
     /// Document name -> the server revision this device's base copy is.
     pub revisions: BTreeMap<String, u64>,
+    /// Documents the server has at a lower revision than this device had (it was put back to
+    /// an older state) -> that revision: this device sends its own again.
+    pub server_behind: BTreeMap<String, u64>,
+    /// Documents the server holds sealed ([`crate::contents`]).
+    pub sealed: BTreeSet<String>,
+    /// Whether the server takes sealed contents; `None`: not asked yet.
+    pub server_takes_sealed: Option<bool>,
     pub last_success: Option<DateTime<Utc>>,
     pub last_attempt: Option<DateTime<Utc>>,
     pub last_error: Option<String>,
@@ -219,8 +235,6 @@ fn read_value(path: &Path) -> Option<Value> {
 pub struct SyncClient {
     data_directory: PathBuf,
     config: ClientConfig,
-    /// This PC's agent runs and can review phone requests ([`crate::phone`]).
-    phone_ready: bool,
     /// How long a new device waits for the rule key in strict mode.
     rule_key_wait: Duration,
 }
@@ -271,15 +285,8 @@ impl SyncClient {
         Self {
             data_directory,
             config,
-            phone_ready: false,
             rule_key_wait: Duration::hours(rule_key::DEFAULT_WAIT_HOURS),
         }
-    }
-
-    /// Say in the sync rounds that this PC can review phone requests.
-    pub fn phone_ready(mut self, ready: bool) -> Self {
-        self.phone_ready = ready;
-        self
     }
 
     /// Let a new device wait this long for the rule key in strict mode.
@@ -302,14 +309,18 @@ impl SyncClient {
         local_path_for(&self.data_directory, &self.config.device_id, document_name)
     }
 
-    /// Documents whose local file differs from the base copy (or has none yet).
-    fn changed_documents(&self) -> Vec<(String, Value)> {
+    /// Documents to send: the local file differs from the base copy (or has none yet), the
+    /// server went back to an older one, or it still holds a readable one.
+    fn changed_documents(&self, state: &SyncState, sealing: bool) -> Vec<(String, Value)> {
         local_documents(&self.data_directory, &self.config.device_id)
             .into_iter()
             .filter_map(|name| {
                 let local = shared_part(&name, &read_value(&self.local_path(&name)?)?);
                 let base = read_value(&self.base_path(&name));
-                (base.as_ref() != Some(&local)).then_some((name, local))
+                let sent = base.as_ref() == Some(&local)
+                    && !state.server_behind.contains_key(&name)
+                    && (!sealing || state.sealed.contains(&name));
+                (!sent).then_some((name, local))
             })
             .collect()
     }
@@ -337,14 +348,14 @@ impl SyncClient {
             }
             _ => remote.clone(),
         };
-        // A protected device stays protected unless its protection may end now (the same
-        // rule as the server's): its protected version is sent back at the next round.
-        if document_name == "settings_protection.json" {
-            if let Some(local) = current.as_ref().filter(|local| protected(local)) {
-                if !protected(&next_shared) && !protection_may_end(local, Utc::now(), signer) {
-                    return Ok(false);
-                }
-            }
+        // A protected device stays protected unless its protection may end now: its own
+        // version is sent back at the next round.
+        if document_name == PROTECTION_DOCUMENT
+            && current
+                .as_ref()
+                .is_some_and(|local| breaks_protection(local, &next_shared, Utc::now(), signer))
+        {
+            return Ok(false);
         }
         // This device's own parts (its API key) stay as they are.
         let next = with_local_part(document_name, &next_shared, current_whole.as_ref());
@@ -370,7 +381,9 @@ impl SyncClient {
             let mut rule_key = LocalRuleKey::load(&self.data_directory);
             rule_key.last_synced_at = Some(Utc::now());
             rule_key.save(&self.data_directory)?;
-            crate::phone::prune_outcomes(&self.data_directory)?;
+            for name in RETIRED_FILES {
+                let _ = fs::remove_file(self.data_directory.join(name));
+            }
         }
         match &result {
             Ok(report) => {
@@ -390,7 +403,7 @@ impl SyncClient {
 
     /// Strict mode is on, on this device.
     fn strict(&self) -> bool {
-        read_value(&self.data_directory.join("settings_protection.json"))
+        read_value(&self.data_directory.join(PROTECTION_DOCUMENT))
             .is_some_and(|protection| protected(&protection))
     }
 
@@ -448,6 +461,54 @@ impl SyncClient {
         Ok(document != before || local.holds_key() != had_key)
     }
 
+    /// Put the strict mode back when this device ended or changed it in a way it does not
+    /// allow: the other devices would not take that.
+    fn undo_broken_protection(&self) -> Result<Option<Rejected>, String> {
+        let path = self.data_directory.join(PROTECTION_DOCUMENT);
+        let (Some(base), Some(local)) = (
+            read_value(&self.base_path(PROTECTION_DOCUMENT)),
+            read_value(&path),
+        ) else {
+            return Ok(None);
+        };
+        if !breaks_protection(&base, &local, Utc::now(), Some(&self.config.device_id)) {
+            return Ok(None);
+        }
+        write_json(&path, &base)?;
+        Ok(Some(Rejected {
+            name: PROTECTION_DOCUMENT.into(),
+            reason: if protected(&local) {
+                "the protection cannot be changed".into()
+            } else {
+                "the protection cannot be turned off".into()
+            },
+        }))
+    }
+
+    /// `content` of a document as the server sent it, opened. `None`: not one any device of
+    /// this account wrote.
+    fn opened(
+        &self,
+        key: Option<&ContentKey>,
+        state: &SyncState,
+        name: &str,
+        revision: u64,
+        content: &Value,
+    ) -> Result<Option<Value>, String> {
+        if SERVER_DOCUMENTS.contains(&name) {
+            return Ok(Some(content.clone()));
+        }
+        if !is_sealed(content) {
+            // Once a document was sealed, no device of this account sends it readable.
+            return Ok((!state.sealed.contains(name)).then(|| content.clone()));
+        }
+        match key.ok_or(LOGIN_NEEDED)?.open(name, revision, content) {
+            Ok(plain) => Ok(Some(plain)),
+            Err(Unreadable::OtherKey) => Err(LOGIN_NEEDED.into()),
+            Err(Unreadable::Changed) => Ok(None),
+        }
+    }
+
     fn rounds(
         &self,
         state: &mut SyncState,
@@ -457,12 +518,23 @@ impl SyncClient {
         // A device that never synced takes the server's state first, and only then sends
         // what the server does not have yet (the first device fills an empty server).
         let mut joining = state.revisions.is_empty();
+        for name in RETIRED_DOCUMENTS {
+            state.revisions.remove(name);
+        }
         let mut refused_names: BTreeSet<String> = BTreeSet::new();
+        let content_key = self
+            .config
+            .account
+            .as_ref()
+            .map(|account| ContentKey::from_vault_key(&account.vault_key));
+        if let Some(refusal) = self.undo_broken_protection()? {
+            report.refused.push(refusal);
+        }
         for _ in 0..MAX_ROUNDS {
             let strict = self.strict();
             // Also when strict mode was ended only here: the others would not take that.
             let others_strict = strict
-                || read_value(&self.base_path("settings_protection.json"))
+                || read_value(&self.base_path(PROTECTION_DOCUMENT))
                     .is_some_and(|protection| protected(&protection));
             let server_has_key = state.revisions.contains_key(RULE_KEY_DOCUMENT);
             let starting = !joining && !server_has_key && may_start_rule_key(state);
@@ -473,6 +545,12 @@ impl SyncClient {
             // A device that was away long takes the others' state as it is ([`rule_key`]).
             let checks_signatures =
                 strict && rule_key.holds_key() && !rule_key.was_away(Utc::now());
+            let sealing = rule_key.contents_sealed || state.server_takes_sealed == Some(true);
+            // A server not met yet is asked first whether it takes sealed contents.
+            let asking = !rule_key.contents_sealed && state.server_takes_sealed.is_none();
+            if sealing && content_key.is_none() {
+                return Err(LOGIN_NEEDED.into());
+            }
             // The rule key goes first and alone. In strict mode a device without it sends
             // nothing else but its own usage.
             let sends = |name: &str| {
@@ -485,33 +563,44 @@ impl SyncClient {
                         || rule_key.holds_key()
                         || !needs_signature(name))
             };
-            let pushes: Vec<Push> = if joining {
-                Vec::new()
-            } else {
-                self.changed_documents()
-                    .into_iter()
-                    .filter(|(name, _)| !refused_names.contains(name) && sends(name))
-                    .map(|(name, content)| {
-                        let base_revision = state.revisions.get(&name).copied().unwrap_or(0);
-                        let content = if needs_signature(&name) {
-                            rule_key::sign(
-                                &rule_key,
-                                &name,
-                                base_revision + 1,
-                                &self.config.device_id,
-                                content,
-                            )
-                        } else {
-                            content
-                        };
-                        Push {
-                            base_revision,
-                            name,
+            let mut pushes: Vec<Push> = Vec::new();
+            // What each push says, readable.
+            let mut pushed_contents: BTreeMap<String, Value> = BTreeMap::new();
+            if !joining && !asking {
+                for (name, content) in self.changed_documents(state, sealing) {
+                    if refused_names.contains(&name) || !sends(&name) {
+                        continue;
+                    }
+                    let known_revision = state.revisions.get(&name).copied().unwrap_or(0);
+                    let base_revision = state
+                        .server_behind
+                        .get(&name)
+                        .copied()
+                        .unwrap_or(known_revision);
+                    pushed_contents.insert(name.clone(), content.clone());
+                    let content = if needs_signature(&name) {
+                        rule_key::sign(
+                            &rule_key,
+                            &name,
+                            known_revision + 1,
+                            &self.config.device_id,
                             content,
-                        }
-                    })
-                    .collect()
-            };
+                        )
+                    } else {
+                        content
+                    };
+                    let content = match content_key.as_ref().filter(|_| sealing) {
+                        Some(key) => key.seal(&name, known_revision + 1, &content)?,
+                        None => content,
+                    };
+                    pushes.push(Push {
+                        base_revision,
+                        known_revision,
+                        name,
+                        content,
+                    });
+                }
+            }
             state.counter += 1;
             // Saved before sending, so a crash never sends the same counter twice.
             state.save(&self.data_directory)?;
@@ -525,10 +614,10 @@ impl SyncClient {
                 // The server keeps the device list itself (the user no longer removes
                 // devices by hand).
                 forget_devices: Vec::new(),
-                phone_ready: self.phone_ready,
-                // What this PC's agent decided about the phone requests it was given; sent
-                // until `phones.json` shows them.
-                phone_outcomes: crate::phone::pending_outcomes(&self.data_directory),
+                keep_devices: read_value(&self.data_directory.join(PROTECTION_DOCUMENT))
+                    .filter(protected)
+                    .map(|protection| unlock_devices(&protection))
+                    .unwrap_or_default(),
             };
             let plaintext = serde_json::to_vec(&request).map_err(|error| error.to_string())?;
             let sealed = envelope::seal(&self.config.device_id, &self.config.key, &plaintext)?;
@@ -548,6 +637,19 @@ impl SyncClient {
                 return Err("the answer does not belong to this request".into());
             }
 
+            state.server_takes_sealed = Some(response.takes_sealed_contents);
+            if response.takes_sealed_contents && !rule_key.contents_sealed {
+                let mut local = LocalRuleKey::load(&self.data_directory);
+                local.contents_sealed = true;
+                local.save(&self.data_directory)?;
+            }
+            if rule_key.contents_sealed && !response.takes_sealed_contents {
+                return Err(
+                    "동기화 서버가 내용을 암호화하지 않는 옛 버전으로 바뀌어서 동기화하지 않습니다. \
+                     서버를 업데이트하세요"
+                        .into(),
+                );
+            }
             report.outdated_devices = response.outdated_devices.clone();
             report.devices = response.devices.clone();
             report.device_details = response.device_details.clone();
@@ -577,28 +679,70 @@ impl SyncClient {
                 }
             }
             let mut undone = false;
+            // This server tells what it has: a document it has at a lower revision than this
+            // device had is an older one put back.
+            let tells_revisions = response.takes_sealed_contents && !joining;
             for document in &response.documents {
                 let pushed_here = pushes.iter().find(|push| push.name == document.name);
                 if pushed_here.is_some_and(|push| push.content == document.content) {
                     // The server took this device's version: it is the new base.
                     write_json(
                         &self.base_path(&document.name),
-                        &rule_key::verify(&rule_key, &document.name, 0, &document.content).0,
+                        &pushed_contents[&document.name],
                     )?;
+                    state.server_behind.remove(&document.name);
+                    if sealing {
+                        state.sealed.insert(document.name.clone());
+                    }
                     state
                         .revisions
                         .insert(document.name.clone(), document.revision);
                     continue;
                 }
+                let own_document =
+                    !belongs_to_another_device(&self.config.device_id, &document.name)
+                        && !SERVER_DOCUMENTS.contains(&document.name.as_str());
+                let opened = self.opened(
+                    content_key.as_ref(),
+                    state,
+                    &document.name,
+                    document.revision,
+                    &document.content,
+                )?;
+                if tells_revisions
+                    && own_document
+                    && state
+                        .revisions
+                        .get(&document.name)
+                        .is_some_and(|known| document.revision < *known)
+                {
+                    // An older version put back: not taken (see below).
+                    continue;
+                }
+                let Some(opened) = opened else {
+                    tracing::warn!(
+                        "sync: {} was not written by a device of this account; not taken",
+                        document.name
+                    );
+                    state
+                        .revisions
+                        .insert(document.name.clone(), document.revision);
+                    if own_document {
+                        // Without a base this device's version goes out again.
+                        let _ = fs::remove_file(self.base_path(&document.name));
+                        report.undone.push(document.name.clone());
+                        undone = true;
+                    }
+                    continue;
+                };
+                if is_sealed(&document.content) {
+                    state.sealed.insert(document.name.clone());
+                }
+                state.server_behind.remove(&document.name);
                 let (content, signer) = if needs_signature(&document.name) {
-                    rule_key::verify(
-                        &rule_key,
-                        &document.name,
-                        document.revision,
-                        &document.content,
-                    )
+                    rule_key::verify(&rule_key, &document.name, document.revision, &opened)
                 } else {
-                    (document.content.clone(), None)
+                    (opened, None)
                 };
                 if checks_signatures && needs_signature(&document.name) && signer.is_none() {
                     // Changed by a device without the rule key: this device's version stays and
@@ -657,6 +801,24 @@ impl SyncClient {
                     .revisions
                     .insert(document.name.clone(), document.revision);
             }
+            if tells_revisions {
+                for (name, known) in &state.revisions {
+                    let on_server = response.revisions.get(name).copied().unwrap_or(0);
+                    let mine = !belongs_to_another_device(&self.config.device_id, name)
+                        && !SERVER_DOCUMENTS.contains(&name.as_str());
+                    if mine
+                        && on_server < *known
+                        && state.server_behind.insert(name.clone(), on_server) != Some(on_server)
+                    {
+                        tracing::warn!(
+                            "sync: the server went back to revision {on_server} of {name} \
+                             (this device had {known}); sending this device's again"
+                        );
+                        report.undone.push(name.clone());
+                        undone = true;
+                    }
+                }
+            }
             let rule_key_moved = state.revisions.contains_key(RULE_KEY_DOCUMENT)
                 && self.step_rule_key(&response.device_details)?;
             state.device_details = response.device_details.clone();
@@ -665,6 +827,7 @@ impl SyncClient {
             joining = false;
             // The rule key's own round, or a change it made to what may be sent.
             if starting
+                || asking
                 || undone
                 || rule_key_moved
                 || (!state.revisions.contains_key(RULE_KEY_DOCUMENT) && may_start_rule_key(state))
@@ -673,7 +836,7 @@ impl SyncClient {
             }
             // Done once nothing is left to send (a conflict leaves the merged version to send).
             let left = self
-                .changed_documents()
+                .changed_documents(state, sealing)
                 .into_iter()
                 .filter(|(name, _)| !refused_names.contains(name) && sends(name))
                 .count();

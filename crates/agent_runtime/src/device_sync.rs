@@ -71,7 +71,17 @@ pub fn log_in_device(
                 .map(|config| config.device_id.clone());
             joiner.log_in(&name, &request.password, device_name, previous)?
         };
-        forget_sync_state(data_directory).map_err(|error| error.to_string())?;
+        // The same address, name and vault key: the same server. What this device knows of the
+        // documents' revisions stays, so it notices when the server went back to older ones.
+        let same_server = current.as_ref().is_some_and(|config| {
+            config.server_url == server_url
+                && config.account.as_ref().is_some_and(|account| {
+                    account.name == name && account.vault_key == joined.vault_key
+                })
+        });
+        if !same_server {
+            forget_sync_state(data_directory).map_err(|error| error.to_string())?;
+        }
         let same_account = current.as_ref().is_some_and(|config| {
             config.server_url == server_url
                 && config
@@ -113,23 +123,18 @@ pub fn log_in_device(
 }
 
 /// One sync; when the server no longer knows this device (it was set up again) and the device
-/// logged in with an account, it logs in again by itself and syncs from the server's state.
-/// `phone_ready`: an agent of this PC can review phone requests now.
-pub fn sync_device(
-    data_directory: &Path,
-    config: &ClientConfig,
-    phone_ready: bool,
-) -> Result<SyncReport, String> {
-    let result = sync_with_vault(data_directory, config, phone_ready);
+/// logged in with an account, it logs in again by itself.
+pub fn sync_device(data_directory: &Path, config: &ClientConfig) -> Result<SyncReport, String> {
+    let result = sync_with_vault(data_directory, config);
     let Err(error) = &result else {
-        return result;
-    };
-    let Some(credentials) = config.account.as_ref() else {
         return result;
     };
     if !error.contains("unknown device") {
         return result;
     }
+    let Some(credentials) = config.account.as_ref() else {
+        return Err(client::LOGIN_NEEDED.into());
+    };
     let password = sync::secret::unprotect(&credentials.password)?;
     let logged_in = Joiner {
         transport: &mut sync::account::http_transport(&config.server_url),
@@ -151,6 +156,7 @@ pub fn sync_device(
                     ..config.clone()
                 }
                 .save(data_directory)?;
+                return Err(client::LOGIN_NEEDED.into());
             }
             return Err(format!("{error}; logging in again: {login_error}"));
         }
@@ -159,7 +165,12 @@ pub fn sync_device(
         "sync: the server did not know this device; logged in again as '{}'",
         joined.answer.device_id
     );
-    forget_sync_state(data_directory).map_err(|error| error.to_string())?;
+    // Another vault key: the server was set up again, and this device takes its state (or
+    // fills it). The same one: the server only lost this device, and the revisions this device
+    // knows still count.
+    if joined.vault_key != credentials.vault_key {
+        forget_sync_state(data_directory).map_err(|error| error.to_string())?;
+    }
     let renewed = ClientConfig {
         device_id: joined.answer.device_id,
         key: joined.answer.key,
@@ -170,17 +181,13 @@ pub fn sync_device(
         ..config.clone()
     };
     renewed.save(data_directory)?;
-    sync_with_vault(data_directory, &renewed, phone_ready)
+    sync_with_vault(data_directory, &renewed)
 }
 
 /// One sync round, with the API key sealed into the vault before (a key changed here goes
 /// out) and taken from it after (a key changed elsewhere comes in), when the PC logged in
 /// with an account.
-fn sync_with_vault(
-    data_directory: &Path,
-    config: &ClientConfig,
-    phone_ready: bool,
-) -> Result<SyncReport, String> {
+fn sync_with_vault(data_directory: &Path, config: &ClientConfig) -> Result<SyncReport, String> {
     let vault_key = config
         .account
         .as_ref()
@@ -197,7 +204,6 @@ fn sync_with_vault(
     );
     let report = SyncClient::new(data_directory.to_path_buf(), config.clone())
         .rule_key_wait(wait)
-        .phone_ready(phone_ready)
         .sync_once(&mut client::http_transport(&config.server_url))?;
     if let Some(vault_key) = &vault_key {
         match sync::vault::reconcile(data_directory, vault_key) {
@@ -235,10 +241,10 @@ pub fn forget_sync_state(data_directory: &Path) -> anyhow::Result<()> {
 
 /// One sync round of this device when it syncs (`sync.json`): `None` when it does not. After a
 /// good round, an administrator protection that names no computer is tied to the computers
-/// registered now. `phone_ready`: an agent of this PC can review phone requests now.
-pub fn sync_round(data_directory: &Path, phone_ready: bool) -> Option<Result<SyncReport, String>> {
+/// registered now.
+pub fn sync_round(data_directory: &Path) -> Option<Result<SyncReport, String>> {
     let config = ClientConfig::load(data_directory)?;
-    let result = sync_device(data_directory, &config, phone_ready);
+    let result = sync_device(data_directory, &config);
     if let Ok(report) = &result {
         if !report.pulled.is_empty() || !report.merged.is_empty() {
             info!(

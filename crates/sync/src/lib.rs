@@ -15,17 +15,17 @@
 //! - [`rule_key`]: which devices may change what the others keep in strict mode.
 //! - [`secret`]: the password kept on a PC, sealed for that PC.
 //! - [`client`]: one device's side: which files sync, and one sync round.
-//! - [`phone`]: a phone's to-do page: joining with a code, and the changes it leaves for a PC.
+//! - [`contents`]: sealing the documents, so that the server cannot read them.
 //!
 //! Walkthrough (Korean): `docs/sync.md`.
 
 pub mod account;
 pub mod client;
+pub mod contents;
 pub mod device_local;
 pub mod envelope;
 pub mod machine_identity;
 pub mod merge;
-pub mod phone;
 pub mod protocol;
 pub mod rule_key;
 pub mod secret;

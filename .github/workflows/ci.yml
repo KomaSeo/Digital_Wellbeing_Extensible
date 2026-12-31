@@ -90,7 +90,10 @@ jobs:
           dist/digital-wellbeing-service sync-serve --port 47900 &
           sleep 2
           curl -fsS http://127.0.0.1:47900/ | grep -q "sync server"
-          dist/digital-wellbeing-service sync-add-device ci | grep -q "sync-join http://"
+          mkdir -p "$RUNNER_TEMP/device"
+          printf 'a ci password\na ci password\n' | DW_DATA_DIR="$RUNNER_TEMP/device" \
+            dist/digital-wellbeing-service sync-signup 127.0.0.1:47900 ci --device ci
+          dist/digital-wellbeing-service sync-devices | grep -q "(ci)"
           kill %1
       # The self-update on a real systemd: an older build is running; the updater fetches the
       # new one (here from a local copy of the release), checks it, installs it, restarts the
@@ -286,11 +289,9 @@ jobs:
             throw "the server program was not copied"
           }
 
-          $out = & $exe sync-add-device ci-runner
-          if ($LASTEXITCODE -ne 0) { throw "sync-add-device failed ($LASTEXITCODE)" }
-          $code = (($out | Select-String "sync-join").Line.Trim() -split "\s+")[-1]
-          & $exe sync-join "http://127.0.0.1:$port" $code
-          if ($LASTEXITCODE -ne 0) { throw "sync-join failed ($LASTEXITCODE)" }
+          "a ci password", "a ci password" |
+            & $exe sync-signup "127.0.0.1:$port" ci --device ci-runner
+          if ($LASTEXITCODE -ne 0) { throw "sync-signup failed ($LASTEXITCODE)" }
 
           # The installed service syncs every 20 seconds. The server stores the documents
           # before this PC records the time of the sync, so wait for both.
@@ -307,6 +308,10 @@ jobs:
             Start-Sleep -Seconds 3
           }
           Write-Host $status
+          # The server holds the contents sealed.
+          if ((Get-Content -Raw "$serverData\documents\planner.json") -match "life_rules") {
+            throw "the server can read the planner"
+          }
           $devices = & $exe sync-devices | Out-String
           Write-Host $devices
           if ($devices -notmatch "ci-runner") { throw "the device is not listed" }

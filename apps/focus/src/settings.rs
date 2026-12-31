@@ -550,10 +550,6 @@ pub struct SettingsTab {
     phone_guide_open: bool,
     /// The app's download address as a QR code, made the first time it shows.
     phone_app_qr: Option<egui::TextureHandle>,
-    /// What the last phone request said when it failed.
-    phone_message: String,
-    /// "연결 끊기" was pressed once for this phone: asks before taking it off.
-    phone_remove_confirm: Option<String>,
     /// "시뮬레이션 돌려보기" under the AI rules.
     simulation: crate::simulation::SimulationPanel,
 }
@@ -642,8 +638,6 @@ impl SettingsTab {
             cheat_sent: false,
             phone_guide_open: false,
             phone_app_qr: None,
-            phone_message: String::new(),
-            phone_remove_confirm: None,
             simulation: crate::simulation::SimulationPanel::default(),
         }
     }

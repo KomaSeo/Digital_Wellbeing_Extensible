@@ -19,7 +19,6 @@ mod deadline;
 mod focus_link;
 mod model;
 pub mod outline;
-mod phone_list;
 mod planner;
 pub mod reflection;
 mod settings_file;
@@ -47,7 +46,6 @@ pub use model::{
     TodoListWrite, TodoReviewKind, TodoReviews, UsageRule, WaitingItem, WhenTimeIsUp,
     APPOINTMENT_GRACE_MINUTES,
 };
-pub use phone_list::phone_list;
 pub use planner::cheat_wallet::{parse_charge, week_outlook, ChargeTable, DayOutlook};
 pub use planner::simulation::{
     LogEntry, LogKind, RuleSet, SandboxView, Simulation, SimulationAction, SimulationEvent,
