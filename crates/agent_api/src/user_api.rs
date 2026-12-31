@@ -74,7 +74,7 @@
 use ai_client::states::{StateLogEntry, TemporaryState};
 use ai_window_check::grants::{GrantDuration, GrantLogEntry, GrantTarget};
 use ai_window_check::privacy::PrivacyPass;
-use ai_window_check::{FocusMonitor, VerdictLogEntry};
+use ai_window_check::{FocusMonitor, PassedWindow, VerdictLogEntry};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -132,6 +132,10 @@ pub struct Status {
     pub check_interval_secs: u64,
     /// Newest first.
     pub verdicts: Vec<VerdictLogEntry>,
+    /// Windows Haiku passed on to Sonnet or Opus, which a usage rule may settle (see
+    /// `ai_window_check::PassedUp`), the most often passed on first.
+    #[serde(default)]
+    pub passed_up: Vec<PassedWindow>,
     pub blocked: Vec<BlockedItem>,
     /// `None` when no planner is configured for this agent.
     pub planner: Option<PlannerStatus>,
@@ -416,6 +420,12 @@ fn withdraw_permissions(data_directory: &std::path::Path, labels: &[String]) -> 
     .map(|_| ())
 }
 
+/// Would a usage rule that allows this window save the larger models' checks? One they found off
+/// task too goes to them in any case.
+pub fn a_rule_saves(window: &PassedWindow) -> bool {
+    window.verdict != ai_window_check::Verdict::OffTask
+}
+
 fn status(api: &AgentApi) -> Status {
     let monitor = &api.monitor;
     let access_log = monitor.access_log().get();
@@ -436,6 +446,7 @@ fn status(api: &AgentApi) -> Status {
             reason: block.reason.clone(),
         })
         .collect();
+    let passed_up = monitor.passed_up(now);
     Status {
         session_active: config.session_active,
         task: config.task.clone(),
@@ -444,10 +455,22 @@ fn status(api: &AgentApi) -> Status {
         check_interval_secs: config.check_interval_secs,
         verdicts: state.verdicts.iter().rev().take(30).cloned().collect(),
         blocked,
-        planner: api.planner.as_ref().map(|planner| PlannerStatus {
-            always_allowed_scheduled: scheduled_to_be_always_allowed(&machine::data_dir()),
-            ..planner.status()
+        planner: api.planner.as_ref().map(|planner| {
+            let status = planner.status();
+            PlannerStatus {
+                always_allowed_scheduled: scheduled_to_be_always_allowed(&machine::data_dir()),
+                // Windows a rule may settle are a reason to reflect too.
+                reflection_due: status.reflection_due.or_else(|| {
+                    passed_up
+                        .iter()
+                        .any(a_rule_saves)
+                        .then(|| planner.reminder_due(now))
+                        .flatten()
+                }),
+                ..status
+            }
         }),
+        passed_up,
         last_decision: None,
         states,
         state_log,
@@ -1747,6 +1770,68 @@ pub fn dispatch(api: &AgentApi, method: &str, params: &Value) -> Result<Value, S
             planner
                 .finish_reflection(Utc::now(), &mended, result)
                 .map_err(|error| error.to_string())?;
+        }
+        // `{ "id": "p1", "reason": "…" }`: the user will not write the rule the AI pointed at.
+        "reflection_refuse" => {
+            let planner = api.planner.as_ref().ok_or("no task planner")?;
+            let id = params["id"].as_str().ok_or("params.id required")?;
+            planner
+                .refuse_proposal(
+                    Utc::now(),
+                    id,
+                    params["reason"].as_str().unwrap_or_default(),
+                )
+                .map_err(|error| error.to_string())?;
+        }
+        "reflection_refusal_remove" => {
+            let planner = api.planner.as_ref().ok_or("no task planner")?;
+            let id = params["id"].as_str().ok_or("params.id required")?;
+            planner
+                .forget_refusal(id)
+                .map_err(|error| error.to_string())?;
+        }
+        // `{ "ids": ["e1"], "when": "…", "rule": "…" }`: a usage rule the user wrote for windows
+        // passed on to a larger model; without a rule, they need none.
+        "passed_up_settle" => {
+            let planner = api.planner.as_ref().ok_or("no task planner")?;
+            let ids: Vec<String> = serde_json::from_value(params["ids"].clone())
+                .map_err(|error| format!("params.ids: {error}"))?;
+            let when = params["when"].as_str().unwrap_or_default().trim();
+            let rule = params["rule"].as_str().unwrap_or_default().trim();
+            let now = Utc::now();
+            if !when.is_empty() || !rule.is_empty() {
+                if when.is_empty() || rule.is_empty() {
+                    return Err("\"적용할 때\"와 \"규칙\"을 모두 적으세요".into());
+                }
+                let rule_id = format!("u{}", now.timestamp_millis());
+                machine::settings::put_separately(
+                    &data_directory,
+                    now,
+                    task_planner::SETTINGS_FILE.name,
+                    &[machine::setting_edits::Edit::PutListItem {
+                        path: vec!["usage_rules".into()],
+                        id: rule_id.clone(),
+                        item: Some(json!({ "id": rule_id, "when": when, "rule": rule })),
+                    }],
+                    "reflection",
+                    "돌아보기에서 윗단계 모델로 넘어간 창을 보고 쓴 규칙",
+                )?;
+                planner
+                    .config_store()
+                    .reload()
+                    .map_err(|error| error.to_string())?;
+            }
+            api.monitor
+                .settle_passed_up(&ids)
+                .map_err(|error| error.to_string())?;
+            // Nothing is left to look at: the reminder waits for its next time.
+            if planner.status().reflections.is_empty()
+                && !api.monitor.passed_up(now).iter().any(a_rule_saves)
+            {
+                planner
+                    .put_off_reflection(now)
+                    .map_err(|error| error.to_string())?;
+            }
         }
         "task_notes_put" => {
             let planner = api.planner.as_ref().ok_or("no task planner")?;

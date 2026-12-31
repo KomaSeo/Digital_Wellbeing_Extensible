@@ -4,8 +4,8 @@
 
 use super::{PlannerError, TaskPlanner};
 use crate::reflection::{
-    checked_proposals, ReflectionInput, ReflectionItem, ReflectionProposals, RulesRequest,
-    MAX_REFLECTION_ITEMS,
+    checked_proposals, ReflectionInput, ReflectionItem, ReflectionProposals, RefusedProposal,
+    RulesRequest, MAX_REFLECTION_ITEMS,
 };
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use tracing::info;
@@ -58,10 +58,15 @@ impl TaskPlanner {
 
     /// The reminder came since the last reflection and the box has something: since when.
     pub fn reflection_due(&self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
-        let state = self.state.get();
-        if state.reflections.is_empty() {
+        if self.state.get().reflections.is_empty() {
             return None;
         }
+        self.reminder_due(now)
+    }
+
+    /// The reminder came since the last reflection, whatever there is to look at.
+    pub fn reminder_due(&self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        let state = self.state.get();
         let due = self.config.get().reflection_reminder.last_due(now)?;
         state
             .reflection_done_at
@@ -114,6 +119,7 @@ impl TaskPlanner {
             to,
             timetable: &timetable,
             items: &state.reflections,
+            refused: &state.reflection_refusals,
         };
         let answer = advisor.propose_rules(&request)?;
         let (proposals, not_ruled) = checked_proposals(answer, &request);
@@ -130,6 +136,72 @@ impl TaskPlanner {
         })?;
         info!("reflection: {} rules to mend", kept.proposals.len());
         Ok(kept)
+    }
+
+    /// The user will not write the rule the proposal `id` points at: it goes with the items
+    /// only it rests on, and the AI is told not to point at it again.
+    pub fn refuse_proposal(
+        &self,
+        now: DateTime<Utc>,
+        id: &str,
+        reason: &str,
+    ) -> Result<(), PlannerError> {
+        let mut found = false;
+        self.state.update(|planner_state| {
+            let Some(answer) = &mut planner_state.reflection_proposals else {
+                return;
+            };
+            let Some(index) = answer
+                .proposals
+                .iter()
+                .position(|proposal| proposal.id == id)
+            else {
+                return;
+            };
+            found = true;
+            let proposal = answer.proposals.remove(index);
+            let still_needed = |item_id: &String| {
+                answer
+                    .proposals
+                    .iter()
+                    .any(|other| other.evidence.contains(item_id))
+            };
+            planner_state
+                .reflections
+                .retain(|item| !proposal.evidence.contains(&item.id) || still_needed(&item.id));
+            if answer.proposals.is_empty() {
+                planner_state.reflection_done_at = Some(now);
+                planner_state.reflection_proposals = None;
+            }
+            RefusedProposal {
+                id: format!("n{}", now.timestamp_millis()),
+                at: now,
+                kind: proposal.kind,
+                title: proposal.title,
+                current: proposal.current,
+                which: proposal.which,
+                todo_id: proposal.todo_id,
+                reason: reason.trim().chars().take(300).collect(),
+            }
+            .keep_in(&mut planner_state.reflection_refusals);
+        })?;
+        if found {
+            Ok(())
+        } else {
+            Err(PlannerError::Reflection(
+                "그 규칙은 이제 제안에 없습니다".into(),
+            ))
+        }
+    }
+
+    /// The AI may point at the refused rule `id` again.
+    pub fn forget_refusal(&self, id: &str) -> Result<(), PlannerError> {
+        self.state.update(|planner_state| {
+            planner_state
+                .reflection_refusals
+                .retain(|refusal| refusal.id != id);
+        })?;
+        Ok(())
     }
 
     /// The reflection is done: the items behind the rules the user mended (`mended`, proposal

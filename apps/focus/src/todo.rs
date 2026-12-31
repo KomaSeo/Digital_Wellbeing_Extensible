@@ -382,7 +382,7 @@ impl FocusApp {
         crate::style::section(ui, "데일리 웰빙");
         self.split_window_ui(ui.ctx());
         if let Some(planner) = &planner {
-            self.reflection_banner_ui(ui, planner);
+            self.reflection_banner_ui(ui, planner, &status.passed_up);
             self.cheat_ui(ui, planner);
             off_strict_hours_ui(ui, planner);
         }

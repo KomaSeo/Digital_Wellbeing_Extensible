@@ -617,6 +617,7 @@ impl TaskPlanner {
             reflections: state.reflections.clone(),
             reflection_proposals: state.reflection_proposals.clone(),
             reflection_result: state.reflection_result.clone(),
+            reflection_refusals: state.reflection_refusals.clone(),
             reflection_reminder: self.config.get().reflection_reminder,
             reflection_due: self.reflection_due(now),
             reflection_next: self.config.get().reflection_reminder.next_due(now),

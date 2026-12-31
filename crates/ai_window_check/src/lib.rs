@@ -15,6 +15,7 @@ mod config;
 pub mod grants;
 mod judge;
 mod monitor;
+mod passed_up;
 pub mod platform;
 pub mod privacy;
 mod rule;
@@ -34,6 +35,7 @@ pub use monitor::{
     claude_judge_provider, AccessError, ActivityEntry, BlockSet, BlockedEntry, FocusMonitor,
     JudgeProvider, MonitorState, NewBlock, SavedBlocks, VerdictLogEntry,
 };
+pub use passed_up::{PassedUp, PassedWindow};
 pub use rule::{AiWindowCheck, AiWindowCheckHandle};
 
 pub use settings_file::SETTINGS_FILE;

@@ -6,7 +6,8 @@
 
 use crate::week_grid::{GridAction, GridBlock, GridColumn, WeekGrid, MINUTES_PER_DAY};
 use crate::{FocusApp, GREEN, RED};
-use agent_api::user_api::{call_value, Status};
+use agent_api::user_api::{a_rule_saves, call_value, Status};
+use ai_window_check::{PassedWindow, Verdict};
 use chrono::{DateTime, Duration, Local, NaiveDate, TimeZone, Utc};
 use eframe::egui;
 use serde_json::json;
@@ -20,6 +21,16 @@ use task_planner::{PlannerStatus, TimetableEntry, TimetableKind};
 const ORANGE: egui::Color32 = egui::Color32::from_rgb(200, 106, 42);
 const CHECKED: egui::Color32 = egui::Color32::from_rgb(200, 106, 42);
 const DAYS_SHOWN: usize = 7;
+/// Windows shown at once in step 4.
+const WINDOWS_SHOWN: usize = 10;
+
+/// Responsibility: Hold the usage rule the user writes for one window of step 4.
+struct WindowRuleDraft {
+    /// The window's id.
+    id: String,
+    when: String,
+    rule: String,
+}
 
 /// Responsibility: Hold the "this was wrong" form while the user fills it in.
 struct FlagDraft {
@@ -48,6 +59,9 @@ pub(crate) struct ReflectionState {
     /// The answer shown, and what the user writes for each rule in it (by proposal id).
     proposals_at: Option<DateTime<Utc>>,
     writing: BTreeMap<String, WrittenRule>,
+    /// The proposal the user is refusing (by id), and the reason typed.
+    refusing: Option<(String, String)>,
+    window_rule: Option<WindowRuleDraft>,
 }
 
 impl Default for ReflectionState {
@@ -65,6 +79,8 @@ impl Default for ReflectionState {
             memo: String::new(),
             proposals_at: None,
             writing: BTreeMap::new(),
+            refusing: None,
+            window_rule: None,
         }
     }
 }
@@ -239,18 +255,32 @@ impl FocusApp {
     }
 
     /// The Work tab's reminder: the reminder came and the box has something.
-    pub(crate) fn reflection_banner_ui(&mut self, ui: &mut egui::Ui, planner: &PlannerStatus) {
+    pub(crate) fn reflection_banner_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        planner: &PlannerStatus,
+        passed_up: &[PassedWindow],
+    ) {
         if planner.reflection_due.is_none() {
             return;
         }
-        crate::style::notice(
-            ui,
-            crate::style::Tone::Information,
-            format!(
-                "돌아보기 할 때입니다. 돌아보기 함에 {}개가 담겨 있습니다. 지난 시간표를 보며 메모를 적으면 AI가 고쳐야 할 규칙을 찾아 줍니다.",
+        let mut text = "돌아보기 할 때입니다.".to_string();
+        if !planner.reflections.is_empty() {
+            text.push_str(&format!(
+                " 돌아보기 함에 {}개가 담겨 있습니다. 지난 시간표를 보며 메모를 적으면 AI가 고쳐야 할 규칙을 찾아 줍니다.",
                 planner.reflections.len()
-            ),
-        );
+            ));
+        }
+        let windows = passed_up
+            .iter()
+            .filter(|window| a_rule_saves(window))
+            .count();
+        if windows > 0 {
+            text.push_str(&format!(
+                " 비싼 모델까지 넘어간 창이 {windows}개 있습니다. 프로그램 사용 규칙을 적어 두면 창 검사 비용이 줄 수 있습니다."
+            ));
+        }
+        crate::style::notice(ui, crate::style::Tone::Information, text);
         ui.horizontal(|ui| {
             if ui.button("돌아보기 탭 열기").clicked() {
                 self.open_reflection_tab();
@@ -288,6 +318,172 @@ impl FocusApp {
         self.reflection_timetable_ui(ui, &planner);
         self.reflection_box_ui(ui, &planner);
         self.reflection_proposals_ui(ui, &planner, status.settings_protected);
+        self.reflection_refusals_ui(ui, &planner);
+        self.passed_up_ui(ui, &status.passed_up, status.settings_protected);
+    }
+
+    /// The rules the user will not write; the AI does not point at them again.
+    fn reflection_refusals_ui(&mut self, ui: &mut egui::Ui, planner: &PlannerStatus) {
+        if planner.reflection_refusals.is_empty() {
+            return;
+        }
+        let idle = !self.pending.load(Ordering::SeqCst);
+        let mut forget = None;
+        egui::CollapsingHeader::new(format!(
+            "고치지 않기로 한 규칙 ({})",
+            planner.reflection_refusals.len()
+        ))
+        .id_salt("reflection_refusals")
+        .show(ui, |ui| {
+            ui.small("AI가 같은 문제로 이 규칙을 다시 짚지 않습니다. 생각이 바뀌면 \"다시 짚어도 됨\"을 누르세요.");
+            for refusal in planner.reflection_refusals.iter().rev() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.weak(local_text(refusal.at));
+                    ui.label(&refusal.title);
+                    if !refusal.reason.is_empty() {
+                        ui.small(format!("\"{}\"", refusal.reason));
+                    }
+                    if ui
+                        .add_enabled(idle, egui::Button::new("다시 짚어도 됨").small())
+                        .clicked()
+                    {
+                        forget = Some(refusal.id.clone());
+                    }
+                });
+            }
+        });
+        if let Some(id) = forget {
+            self.send("reflection_refusal_remove", json!({ "id": id }));
+        }
+    }
+
+    /// Step 4: the windows a larger model was asked about, for which the user may write a usage
+    /// rule (the owner: "돌아보기에 이런 걸 쓰도록 유도할 수 있나").
+    fn passed_up_ui(&mut self, ui: &mut egui::Ui, windows: &[PassedWindow], protected: bool) {
+        let (saving, off_task): (Vec<&PassedWindow>, Vec<&PassedWindow>) =
+            windows.iter().partition(|window| a_rule_saves(window));
+        crate::style::section(ui, format!("4. 비싼 모델까지 넘어간 창 ({})", saving.len()));
+        ui.small(
+            "창 검사는 가장 싼 Haiku에게 먼저 묻고, Haiku가 딴짓으로 본 창만 더 비싼 Sonnet과 Opus에게 다시 묻습니다. \
+             아래는 지난 14일 동안 다시 물어본 끝에 딴짓이 아니라고 나온 창입니다. 이런 창을 허용하는 프로그램 사용 규칙을 \
+             직접 적어 두면 Haiku에서 바로 통과해서 비용이 줄 수 있습니다.",
+        );
+        if saving.is_empty() {
+            ui.label("규칙을 적을 창이 없습니다.");
+        }
+        for window in saving.iter().take(WINDOWS_SHOWN) {
+            self.passed_window_ui(ui, window, protected);
+        }
+        if saving.len() > WINDOWS_SHOWN {
+            ui.small(format!(
+                "{}개가 더 있습니다. 위의 창을 처리하면 나옵니다.",
+                saving.len() - WINDOWS_SHOWN
+            ));
+        }
+        if !off_task.is_empty() {
+            egui::CollapsingHeader::new(format!(
+                "Sonnet과 Opus도 딴짓으로 본 창 ({})",
+                off_task.len()
+            ))
+            .id_salt("passed_up_off_task")
+            .show(ui, |ui| {
+                ui.small(
+                    "막는 규칙을 적어도 비용은 줄지 않습니다. 창을 막기 전에는 늘 Opus까지 확인하기 때문입니다. \
+                     AI가 잘못 막은 창이 있으면 허용하는 규칙을 적으세요.",
+                );
+                for window in off_task.iter().take(WINDOWS_SHOWN) {
+                    self.passed_window_ui(ui, window, protected);
+                }
+            });
+        }
+    }
+
+    /// One window of step 4, with the form for its rule once it is open.
+    fn passed_window_ui(&mut self, ui: &mut egui::Ui, window: &PassedWindow, protected: bool) {
+        let idle = !self.pending.load(Ordering::SeqCst);
+        let mut settle = None;
+        ui.group(|ui| {
+            ui.set_width(ui.available_width());
+            ui.strong(format!("{} — {}", window.process_name, window.title));
+            ui.label(format!("하던 일: {}", window.task));
+            let mut asked = format!("Sonnet {}번", window.to_sonnet);
+            if window.to_opus > 0 {
+                asked.push_str(&format!(", Opus {}번", window.to_opus));
+            }
+            let verdict = match window.verdict {
+                Verdict::OnTask => "할 일에 맞음",
+                Verdict::OffTask => "딴짓",
+                Verdict::Unsure => "애매함",
+                Verdict::NotRelated => "관계없음(통과)",
+            };
+            ui.weak(format!(
+                "{asked} · 마지막 {} · {verdict}: {}",
+                local_text(window.last_at),
+                window.reason
+            ));
+            let state = &mut self.reflection;
+            match &mut state.window_rule {
+                Some(draft) if draft.id == window.id => {
+                    ui.label("적용할 때");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut draft.when)
+                            .desired_width(f32::INFINITY)
+                            .hint_text("어떤 할 일에 쓰는 규칙인지, 예: 논문을 쓰는 경우"),
+                    );
+                    ui.label("규칙");
+                    ui.add(
+                        egui::TextEdit::multiline(&mut draft.rule)
+                            .desired_rows(2)
+                            .desired_width(f32::INFINITY)
+                            .hint_text("무엇을 허용할지, 예: 논문 자료를 찾는 유튜브 강연은 허용"),
+                    );
+                    let ready =
+                        idle && !draft.when.trim().is_empty() && !draft.rule.trim().is_empty();
+                    let mut close = false;
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .add_enabled(ready, crate::style::primary("이 규칙 더하기", ready))
+                            .clicked()
+                        {
+                            settle = Some(json!({
+                                "ids": [window.id], "when": draft.when, "rule": draft.rule,
+                            }));
+                            close = true;
+                        }
+                        close |= ui.button("취소").clicked();
+                        if protected {
+                            ui.colored_label(ORANGE, "엄격 모드라서 예약됩니다(확인 질문 뒤 적용)");
+                        } else {
+                            ui.colored_label(GREEN, "바로 적용됩니다");
+                        }
+                    });
+                    if close {
+                        state.window_rule = None;
+                    }
+                }
+                _ => {
+                    ui.horizontal(|ui| {
+                        if ui.button("규칙 쓰기").clicked() {
+                            state.window_rule = Some(WindowRuleDraft {
+                                id: window.id.clone(),
+                                when: String::new(),
+                                rule: String::new(),
+                            });
+                        }
+                        if ui
+                            .add_enabled(idle, egui::Button::new("규칙 필요 없음"))
+                            .on_hover_text("이 할 일에서 이 창은 여기에 다시 나오지 않습니다.")
+                            .clicked()
+                        {
+                            settle = Some(json!({ "ids": [window.id] }));
+                        }
+                    });
+                }
+            }
+        });
+        if let Some(parameters) = settle {
+            self.send("passed_up_settle", parameters);
+        }
     }
 
     /// Step 1, the period's timetable, seven days at a time; clicking a stretch says what should
@@ -606,6 +802,7 @@ impl FocusApp {
                 .join(" · ")
         };
         let mut written = Vec::new();
+        let mut refuse = None;
         for proposal in &answer.proposals {
             let before = as_it_is(planner, proposal);
             let rule = self
@@ -613,6 +810,7 @@ impl FocusApp {
                 .writing
                 .entry(proposal.id.clone())
                 .or_insert_with(|| before.clone());
+            let refusing = &mut self.reflection.refusing;
             ui.group(|ui| {
                 ui.set_width(ui.available_width());
                 ui.strong(&proposal.title);
@@ -639,7 +837,44 @@ impl FocusApp {
                 } else {
                     ui.weak("아직 쓰지 않음");
                 }
+                match refusing {
+                    Some((id, reason)) if *id == proposal.id => {
+                        ui.add(
+                            egui::TextEdit::singleline(reason)
+                                .desired_width(f32::INFINITY)
+                                .hint_text("고치지 않는 까닭(비워도 됩니다). AI가 다음에 참고합니다."),
+                        );
+                        let mut close = false;
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add_enabled(idle, egui::Button::new("고치지 않기로 하기"))
+                                .clicked()
+                            {
+                                refuse = Some(json!({ "id": proposal.id, "reason": reason }));
+                                close = true;
+                            }
+                            close |= ui.button("취소").clicked();
+                        });
+                        if close {
+                            *refusing = None;
+                        }
+                    }
+                    _ => {
+                        if ui
+                            .button("이 규칙은 고치지 않기")
+                            .on_hover_text(
+                                "이 제안과 그 근거를 치우고, AI가 같은 문제로 다시 짚지 않게 합니다.",
+                            )
+                            .clicked()
+                        {
+                            *refusing = Some((proposal.id.clone(), String::new()));
+                        }
+                    }
+                }
             });
+        }
+        if let Some(parameters) = refuse {
+            self.send("reflection_refuse", parameters);
         }
         if !answer.not_ruled.is_empty() {
             let lines: Vec<String> = answer
@@ -667,7 +902,7 @@ impl FocusApp {
                 self.send("reflection_apply", json!({ "written": written }));
             }
             ui.small(
-                "글을 고친 것만 적용됩니다. 적용한 규칙의 근거는 함에서 빠지고, 고치지 않은 것의 근거는 함에 남아서 \
+                "글을 고친 것만 적용됩니다. 적용한 규칙의 근거는 함에서 빠지고, 아직 쓰지 않은 것의 근거는 함에 남아서 \
                  다음에 다시 찾을 수 있습니다. 적용한 뒤 시뮬레이션 돌려보기로 다시 돌려 볼 수 있습니다.",
             );
         });
@@ -680,6 +915,7 @@ impl FocusApp {
         }
         self.reflection.proposals_at = Some(answer.at);
         self.reflection.writing.clear();
+        self.reflection.refusing = None;
     }
 }
 

@@ -1572,6 +1572,9 @@ pub struct PlannerState {
     /// What the last applied reflection did, one line per proposal, for the screen.
     #[serde(default)]
     pub reflection_result: Vec<String>,
+    /// The rules the AI pointed at that the user will not write.
+    #[serde(default)]
+    pub reflection_refusals: Vec<crate::reflection::RefusedProposal>,
 }
 
 /// Responsibility: Hold a stretch outside the strict hours that runs now (planner_state.json).
@@ -1707,6 +1710,9 @@ pub struct PlannerStatus {
     pub reflection_proposals: Option<crate::reflection::ReflectionProposals>,
     #[serde(default)]
     pub reflection_result: Vec<String>,
+    /// The rules the AI pointed at that the user will not write.
+    #[serde(default)]
+    pub reflection_refusals: Vec<crate::reflection::RefusedProposal>,
     #[serde(default)]
     pub reflection_reminder: crate::reflection::ReflectionReminder,
     /// The reminder came and the box has something: since when (`None`: nothing to remind).

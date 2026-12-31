@@ -128,6 +128,10 @@ pub fn start(setup: AgentSetup) -> anyhow::Result<RunningAgent> {
         FocusMonitor::new(ai_store.clone(), desktop, claude_judge_provider())
             .with_access_log(access_log)
             .with_block_store(blocks)
+            .with_passed_up(JsonStore::open(
+                machine::passed_up_path_for(&profile),
+                true,
+            )?)
             .with_usage(Arc::clone(&usage))
             .with_lockdown({
                 let lockdown_now = Arc::clone(&lockdown_now);

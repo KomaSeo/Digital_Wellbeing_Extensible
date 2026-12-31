@@ -28,6 +28,7 @@ pub(super) fn purpose_label(purpose: &str) -> (&str, &str) {
             "예전 버전: 이미 판정한 창을 다시 검사할 때 싼 모델이 먼저 봄",
         ),
         "access review" => ("접근 요청 심사", "차단 탭의 접근 요청"),
+        "privacy review" => ("프라이버시 요청 심사", "창을 AI가 보지 않게 해 달라는 요청"),
         "planner pick" => (
             "할 일 고르기",
             "\"할 일 받기\"나 \"다른 일 받기\"를 누를 때",

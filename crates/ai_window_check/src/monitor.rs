@@ -9,6 +9,7 @@ use crate::grants::{GrantDuration, GrantEvent, GrantLogEntry, GrantState, GrantT
 use crate::judge::{
     ClaudeJudge, Judge, JudgeError, JudgeRequest, Judgement, OtherVerdict, OtherWindow, Verdict,
 };
+use crate::passed_up::{PassedUp, PassedWindow};
 use crate::platform::{Desktop, Foreground, OpenWindow, Screenshot};
 use crate::privacy::{self, PrivacyPass, PrivacyRequest, HIDDEN_TITLE};
 use crate::store::JsonStore;
@@ -911,6 +912,9 @@ pub struct FocusMonitor {
     state: Mutex<MonitorState>,
     /// The access requests and the AI's decisions (`grants.json`); see `grants.rs`.
     access_log: JsonStore<GrantState>,
+    /// The windows Haiku passed on to a larger model (in memory unless
+    /// [`Self::with_passed_up`]).
+    passed_up: JsonStore<PassedUp>,
     reviewer: ReviewerProvider,
     /// Held for a whole access request, so two clicks cannot race.
     access_busy: Mutex<()>,
@@ -935,6 +939,7 @@ impl FocusMonitor {
             judge,
             state: Mutex::new(MonitorState::default()),
             access_log: JsonStore::in_memory(GrantState::default()),
+            passed_up: JsonStore::in_memory(PassedUp::default()),
             reviewer: claude_reviewer_provider(),
             access_busy: Mutex::new(()),
             blocks: JsonStore::in_memory(SavedBlocks::default()),
@@ -1037,6 +1042,90 @@ impl FocusMonitor {
     pub fn with_access_log(mut self, access_log: JsonStore<GrantState>) -> Self {
         self.access_log = access_log;
         self
+    }
+
+    /// Keep the windows passed on to a larger model in `store`.
+    pub fn with_passed_up(mut self, store: JsonStore<PassedUp>) -> Self {
+        self.passed_up = store;
+        self
+    }
+
+    /// The windows passed on to a larger model that the user has not settled yet.
+    pub fn passed_up(&self, now: DateTime<Utc>) -> Vec<PassedWindow> {
+        self.passed_up.get().open(now)
+    }
+
+    /// The user wrote a rule for the windows `ids`, or needs none.
+    pub fn settle_passed_up(&self, ids: &[String]) -> std::io::Result<()> {
+        self.passed_up.update(|passed| {
+            for window in &mut passed.windows {
+                window.settled |= ids.contains(&window.id);
+            }
+        })
+    }
+
+    /// Note the windows of one check that a larger model was asked about: `asked` holds for
+    /// each (`None`: the front window, else its id in `others`) how often per larger model.
+    fn note_passed_up(
+        &self,
+        config: &AiFocusConfig,
+        foreground: &Foreground,
+        others: &[OtherWindow],
+        asked: &HashMap<Option<usize>, [u32; 2]>,
+        judgement: &Judgement,
+    ) {
+        if asked.is_empty() {
+            return;
+        }
+        let now = Utc::now();
+        let task = config
+            .task
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .unwrap_or_default();
+        let saved = self.passed_up.update(|passed| {
+            for (window, [to_sonnet, to_opus]) in asked {
+                let seen = match window {
+                    None => Some((
+                        foreground.process_name.clone(),
+                        foreground.title.clone(),
+                        judgement.verdict,
+                        judgement.reason.clone(),
+                    )),
+                    Some(id) => others
+                        .iter()
+                        .find(|other| other.id == *id)
+                        .zip(judgement.others.iter().find(|other| other.id == *id))
+                        .map(|(other, verdict)| {
+                            (
+                                other.process_name.clone(),
+                                other.title.clone(),
+                                verdict.verdict,
+                                verdict.reason.clone(),
+                            )
+                        }),
+                };
+                let Some((process_name, title, verdict, reason)) = seen else {
+                    continue;
+                };
+                passed.note(PassedWindow {
+                    id: format!("e{}", now.timestamp_millis()),
+                    process_name,
+                    title: truncate(&title, MAX_TITLE_CHARS),
+                    task: truncate(task, MAX_TITLE_CHARS),
+                    to_sonnet: *to_sonnet,
+                    to_opus: *to_opus,
+                    last_at: now,
+                    verdict,
+                    reason,
+                    settled: false,
+                });
+            }
+        });
+        if let Err(error) = saved {
+            warn!("could not note the windows passed to a larger model: {error}");
+        }
     }
 
     /// Count token usage in `usage` and honour the daily budget. The same recorder
@@ -1576,6 +1665,12 @@ impl FocusMonitor {
             }
         })?;
         if let Some(pass) = &pass {
+            // What the user keeps private is not kept for the reflection either.
+            self.passed_up.update(|passed| {
+                passed
+                    .windows
+                    .retain(|window| !pass.covers(&config, &window.process_name, &window.title));
+            })?;
             info!("not looked at during this to-do: {}", pass.target.label());
             let mut state = self.state.lock();
             state.unblock_matching(&pass.target);
@@ -1680,6 +1775,9 @@ impl FocusMonitor {
         };
         let mut decided: Option<Judgement> = None;
         let mut last_error = None;
+        // Which windows each larger model was asked about, because the ones before found them
+        // off task.
+        let mut asked: HashMap<Option<usize>, [u32; 2]> = HashMap::new();
         for (tier, model) in CHECK_TIERS.iter().enumerate() {
             let tier_config = AiFocusConfig {
                 model: model.to_string(),
@@ -1699,7 +1797,20 @@ impl FocusMonitor {
                 }
             };
             let merged = match decided.take() {
-                Some(earlier) => settle(earlier, judgement),
+                Some(earlier) => {
+                    let mut count = |window: Option<usize>| {
+                        asked.entry(window).or_default()[tier.clamp(1, 2) - 1] += 1;
+                    };
+                    if judge_front && goes_up(earlier.verdict) {
+                        count(None);
+                    }
+                    earlier
+                        .others
+                        .iter()
+                        .filter(|other| goes_up(other.verdict))
+                        .for_each(|other| count(Some(other.id)));
+                    settle(earlier, judgement)
+                }
                 None => judgement,
             };
             // A listed window the answer left out is not settled either.
@@ -1722,7 +1833,10 @@ impl FocusMonitor {
             }
         }
         match (decided, last_error) {
-            (Some(judgement), _) => Ok(judgement),
+            (Some(judgement), _) => {
+                self.note_passed_up(config, foreground, others, &asked, &judgement);
+                Ok(judgement)
+            }
             (None, Some(error)) => Err(error),
             (None, None) => Err(JudgeError::BadResponse("no model answered".into())),
         }
@@ -3464,6 +3578,14 @@ mod tests {
         monitor.step(second);
         assert_eq!(calls(), [(haiku.clone(), false), (sonnet.clone(), true)]);
         assert!(monitor.state().process_blocks().is_empty());
+        // Kept for the user, who may write a rule for it.
+        let passed = monitor.passed_up(Utc::now());
+        assert_eq!(passed.len(), 1);
+        assert_eq!(
+            (passed[0].to_sonnet, passed[0].to_opus, passed[0].verdict),
+            (1, 0, Verdict::OnTask)
+        );
+        assert_eq!(passed[0].task, "thesis");
         // Haiku unsure: no larger model is asked, nothing is blocked, and the window is
         // judged again (by Haiku first) after the check interval.
         set(&haiku, Verdict::Unsure);

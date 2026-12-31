@@ -5625,6 +5625,24 @@ fn a_reflection_finds_the_rules_to_mend_and_empties_what_the_user_mended() {
         vec![first.id.clone(), second.id.clone()]
     );
     assert_eq!(answer.not_ruled[0].evidence, vec![third.id.clone()]);
+    // The user will not write the second rule: it goes, and the AI hears of it next time.
+    fixture
+        .planner
+        .refuse_proposal(now, "p2", "그때그때 다름")
+        .unwrap();
+    assert!(fixture.planner.refuse_proposal(now, "p2", "").is_err());
+    fixture
+        .planner
+        .propose_rules(now, today - chrono::Duration::days(6), today)
+        .unwrap();
+    let asked = fixture.advisor.saw_rules.lock().clone();
+    assert!(
+        asked.contains("- usage_rule: 공부 영상 규칙이 없음; owner's reason: \"그때그때 다름\""),
+        "{asked}"
+    );
+    let refusal = fixture.planner.status().reflection_refusals[0].id.clone();
+    fixture.planner.forget_refusal(&refusal).unwrap();
+    assert!(fixture.planner.status().reflection_refusals.is_empty());
     // Done: the items behind the rule the user mended leave the box; the others stay.
     fixture
         .planner
@@ -5644,6 +5662,32 @@ fn a_reflection_finds_the_rules_to_mend_and_empties_what_the_user_mended() {
     );
     // And the reminder waits for its next time.
     assert!(fixture.planner.reflection_due(now).is_none());
+    // Refusing a rule drops the items only it rests on.
+    for (later, note) in [(3, "하나"), (4, "둘")] {
+        fixture
+            .planner
+            .add_reflection(
+                now + chrono::Duration::milliseconds(later),
+                input(ReflectionKind::Pick, "메일 정리", note),
+            )
+            .unwrap();
+    }
+    fixture
+        .planner
+        .propose_rules(now, today - chrono::Duration::days(6), today)
+        .unwrap();
+    let before = fixture.planner.status();
+    let evidence = before.reflection_proposals.as_ref().unwrap().proposals[0]
+        .evidence
+        .clone();
+    assert!(!evidence.is_empty());
+    fixture.planner.refuse_proposal(now, "p1", "").unwrap();
+    let after = fixture.planner.status().reflections;
+    assert_eq!(after.len(), before.reflections.len() - evidence.len());
+    assert!(after.iter().all(|item| !evidence.contains(&item.id)));
+    // With the last one refused, nothing is left to write.
+    fixture.planner.refuse_proposal(now, "p2", "").unwrap();
+    assert!(fixture.planner.status().reflection_proposals.is_none());
 }
 
 #[test]

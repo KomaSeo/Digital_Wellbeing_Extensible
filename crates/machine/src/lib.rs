@@ -119,6 +119,15 @@ pub fn usage_path_for(user: &str) -> PathBuf {
     usage_dir().join(file.file_name().unwrap_or_default())
 }
 
+/// The windows a larger model was asked about for `user` (see `ai_window_check::PassedUp`); they
+/// stay on this PC.
+pub fn passed_up_path_for(user: &str) -> PathBuf {
+    let file = grants_path_for(user);
+    data_dir()
+        .join("passed_up")
+        .join(file.file_name().unwrap_or_default())
+}
+
 /// Blocks in force for `user` (resumed when the agent restarts).
 pub fn blocks_path_for(user: &str) -> PathBuf {
     let file = grants_path_for(user);

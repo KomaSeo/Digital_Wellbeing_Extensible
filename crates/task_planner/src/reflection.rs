@@ -314,6 +314,38 @@ pub struct ReflectionProposals {
     pub not_ruled: Vec<NotRuled>,
 }
 
+/// Refusals kept at most (the oldest go first).
+const MAX_REFUSALS: usize = 30;
+
+/// Responsibility: Remember a rule the AI pointed at that the user will not write (the owner:
+/// "고쳐야할 규칙 제안 받고 유저가 쓰기를 거절하는 경우도 써줘"), so the AI does not point at it again.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RefusedProposal {
+    /// `n<milliseconds>`; the list merges by it in a sync.
+    pub id: String,
+    pub at: DateTime<Utc>,
+    pub kind: ProposalKind,
+    pub title: String,
+    #[serde(default)]
+    pub current: String,
+    #[serde(default)]
+    pub which: String,
+    #[serde(default)]
+    pub todo_id: String,
+    /// The user's reason; may be empty.
+    #[serde(default)]
+    pub reason: String,
+}
+
+impl RefusedProposal {
+    /// Put this one in `refusals`, newest last.
+    pub(crate) fn keep_in(self, refusals: &mut Vec<RefusedProposal>) {
+        refusals.push(self);
+        let extra = refusals.len().saturating_sub(MAX_REFUSALS);
+        refusals.drain(..extra);
+    }
+}
+
 /// Responsibility: Carry what the AI sees when it looks for rules that need mending.
 pub struct RulesRequest<'a> {
     pub now_local: &'a str,
@@ -326,6 +358,8 @@ pub struct RulesRequest<'a> {
     pub to: NaiveDate,
     pub timetable: &'a [TimetableEntry],
     pub items: &'a [ReflectionItem],
+    /// The rules the owner refused to mend before.
+    pub refused: &'a [RefusedProposal],
 }
 
 /// Responsibility: Hold the AI's answer as it wrote it.
@@ -387,6 +421,10 @@ Prefer one rule that covers several corrections to one per correction. It must f
 from the corrections: from a pattern, or from a note that states a general wish. A \
 correction seen once without such a note points at no rule: put it in `not_ruled` with \
 why. Every correction is either evidence of a rule or in `not_ruled`.
+
+The owner may have refused to mend some rules (listed with their reasons). Do not point at \
+the same rule for the same matter again; put corrections that show only that in `not_ruled`. \
+Point at it again only when the corrections show a clearly different problem.
 
 Write `title` (one short line: what the rule gets wrong or leaves open) and `why` (one or \
 two sentences: what in the corrections shows it) in the language of the owner's rules \
@@ -463,6 +501,27 @@ pub(crate) fn rules_text(request: &RulesRequest) -> String {
             line
         })
         .collect();
+    let refused: Vec<String> = request
+        .refused
+        .iter()
+        .map(|refusal| {
+            let place = serde_json::to_value(refusal.kind).unwrap_or_default();
+            let mut line = format!("- {}", place.as_str().unwrap_or_default());
+            for (label, text) in [("", &refusal.which), ("to-do ", &refusal.todo_id)] {
+                if !text.trim().is_empty() {
+                    line.push_str(&format!(" [{label}{}]", text.trim()));
+                }
+            }
+            line.push_str(&format!(": {}", refusal.title.trim()));
+            if !refusal.current.trim().is_empty() {
+                line.push_str(&format!("; the sentence: \"{}\"", refusal.current.trim()));
+            }
+            if !refusal.reason.trim().is_empty() {
+                line.push_str(&format!("; owner's reason: \"{}\"", refusal.reason.trim()));
+            }
+            line
+        })
+        .collect();
     let or_none = |lines: Vec<String>| {
         if lines.is_empty() {
             "(none)".to_string()
@@ -473,7 +532,8 @@ pub(crate) fn rules_text(request: &RulesRequest) -> String {
     format!(
         "Now: {now}\n\nAppointment rules:\n{appointment}\n\nProgram usage rules:\n{usage}\n\n\
          Planner instructions the owner changed:\n{instructions}\n\n\
-         What was done from {from} to {to}:\n{timetable}\n\nThe owner's corrections:\n{items}",
+         What was done from {from} to {to}:\n{timetable}\n\n\
+         Rules the owner refused to mend:\n{refused}\n\nThe owner's corrections:\n{items}",
         now = request.now_local,
         appointment = if request.appointment_rules.trim().is_empty() {
             "(none)"
@@ -485,6 +545,7 @@ pub(crate) fn rules_text(request: &RulesRequest) -> String {
         from = request.from,
         to = request.to,
         timetable = or_none(timetable),
+        refused = or_none(refused),
         items = or_none(items),
     )
 }
