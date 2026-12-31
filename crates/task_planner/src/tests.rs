@@ -1112,13 +1112,12 @@ fn the_todo_change_question_carries_the_rules_and_the_item() {
 }
 
 #[test]
-fn a_question_starts_with_the_cached_rules_and_list_and_ends_with_what_changes() {
+fn a_question_starts_with_the_rules_and_list_and_ends_with_what_changes() {
     let open = vec![todo("a"), todo("b")];
     let first = crate::advisor::question("rules", &open, "Now: 14:05".into());
     let second = crate::advisor::question("rules", &open, "Now: 14:40".into());
-    // The cached start is the same for both calls and marked for an hour.
+    // The start is the same for both calls.
     assert_eq!(first[0], second[0]);
-    assert_eq!(first[0]["cache_control"]["ttl"], "1h");
     let start = first[0]["text"].as_str().unwrap();
     assert!(
         start.contains("rules") && start.contains("\n[a] "),
@@ -1126,11 +1125,8 @@ fn a_question_starts_with_the_cached_rules_and_list_and_ends_with_what_changes()
     );
     // The time comes after it.
     assert!(!start.contains("14:05"));
-    assert!(first[1].get("cache_control").is_none());
-    // The to-do change review sends the same question without the cache mark.
-    let unmarked = crate::advisor::uncached(first.clone());
-    assert_eq!(unmarked[0]["text"], first[0]["text"]);
-    assert!(unmarked
+    // Nothing is written to the prompt cache: that cost more than it saved.
+    assert!(first
         .iter()
         .all(|block| block.get("cache_control").is_none()));
     let pick = crate::advisor::pick_text(&PickRequest {

@@ -765,11 +765,7 @@ impl Advisor for ClaudeAdvisor {
             AiCall::TodoReview,
             "to-do change review",
             request.instructions,
-            uncached(question(
-                request.life_rules,
-                request.open,
-                todo_change_text(request),
-            )),
+            question(request.life_rules, request.open, todo_change_text(request)),
             todo_review_schema(),
             &self.effort,
         )
@@ -814,11 +810,11 @@ impl Advisor for ClaudeAdvisor {
         self.client.structured(
             &self.purpose("reflection rules"),
             crate::reflection::RULES_PROMPT,
-            uncached(question(
+            question(
                 request.life_rules,
                 request.open,
                 crate::reflection::rules_text(request),
-            )),
+            ),
             crate::reflection::rules_schema(),
             &self.effort,
         )
@@ -1265,10 +1261,9 @@ to-dos' notes (how to do the work) are not listed.";
 /// does not change (the owner's life rules and the open to-dos), then `text`, the part that
 /// changes every time (the time, the request, the activity).
 ///
-/// The first block is marked for the prompt cache for an hour: the list is most of what a
-/// question costs, and the next question of the same kind within the hour reads it at a
-/// twentieth of the price (a write costs twice). Questions of one kind share their
-/// instructions (`system`) too, so the whole start of the prompt matches.
+/// Not marked for the prompt cache: questions of one kind come too rarely with an unchanged
+/// list, so most calls only paid for writing it (twice the input price; the owner's December
+/// 2026 usage read 8% of what could be cached).
 pub(crate) fn question(life_rules: &str, open: &[TodoItem], text: String) -> Vec<Value> {
     vec![
         json!({
@@ -1278,22 +1273,9 @@ pub(crate) fn question(life_rules: &str, open: &[TodoItem], text: String) -> Vec
                 rules_text(life_rules),
                 todos_text(open)
             ),
-            "cache_control": { "type": "ephemeral", "ttl": "1h" },
         }),
         text_block(text),
     ]
-}
-
-/// `content` without its prompt-cache mark. For the to-do change review (the owner: "일단 할
-/// 일 변경 심사는 캐시 쓰지 마봐"): an approved change alters the list, so the next review
-/// rarely finds the cache and mostly pays the cache write (twice the input price).
-pub(crate) fn uncached(mut content: Vec<Value>) -> Vec<Value> {
-    for block in &mut content {
-        if let Some(fields) = block.as_object_mut() {
-            fields.remove("cache_control");
-        }
-    }
-    content
 }
 
 /// The owner's life rules as a section of the question; nothing when empty.

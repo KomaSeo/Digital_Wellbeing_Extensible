@@ -32,17 +32,17 @@ pub fn start_of_hour(time: DateTime<Utc>) -> DateTime<Utc> {
 }
 
 /// (input, output, cache read) in US dollars per million tokens. Cache writes cost 1.25×
-/// input (kept five minutes) or 2× (kept an hour). Prices as of November 2026; check the Claude pricing page when they change.
+/// input (kept five minutes) or 2× (kept an hour). Prices as of December 2026; check the Claude pricing page when they change.
 fn prices(model: &str) -> (f64, f64, f64) {
     match model {
         "claude-fable-5-2" | "claude-mythos-5-2" => (8.0, 40.0, 0.20),
         "claude-fable-5-1" | "claude-mythos-5-1" => (10.0, 50.0, 0.25),
         "claude-fable-5" => (10.0, 50.0, 1.0),
-        "claude-opus-5-5" => (4.0, 20.0, 0.20),
+        "claude-opus-5-6" | "claude-opus-5-5" => (4.0, 20.0, 0.20),
         "claude-opus-5" | "claude-opus-4-8" | "claude-opus-4-7" | "claude-opus-4-6" => {
             (5.0, 25.0, 0.50)
         }
-        "claude-sonnet-5-5" => (2.0, 10.0, 0.10),
+        "claude-sonnet-5-6" | "claude-sonnet-5-5" => (2.0, 10.0, 0.10),
         "claude-sonnet-5" => (2.0, 10.0, 0.20),
         "claude-sonnet-4-6" => (3.0, 15.0, 0.30),
         "claude-haiku-5-5" => (0.10, 0.50, 0.01),
@@ -414,6 +414,7 @@ mod tests {
             ..Default::default()
         };
         assert!((usage.cost_usd("claude-opus-5-5") - 6.0).abs() < 1e-9);
+        assert!((usage.cost_usd("claude-opus-5-6") - 6.0).abs() < 1e-9);
         assert!((usage.cost_usd("claude-haiku-5-5") - 0.15).abs() < 1e-9);
         // Unknown models are counted at the highest rate.
         assert!((usage.cost_usd("claude-new") - 15.0).abs() < 1e-9);
