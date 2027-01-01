@@ -189,7 +189,7 @@ fn under_switch(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui)) {
 }
 
 /// "매일 05:00에 20분" for an entry of [`CheatConfig::charges`].
-fn charge_text(text: &str) -> String {
+pub(super) fn charge_text(text: &str) -> String {
     task_planner::parse_charge(text).map_or_else(
         || text.to_string(),
         |(weekdays, time, minutes)| {
@@ -201,58 +201,6 @@ fn charge_text(text: &str) -> String {
             )
         },
     )
-}
-
-/// One change of the cheat settings as the user reads it.
-pub(super) fn edit_text(edit: &Edit) -> String {
-    let Some((_, [field])) = edit.path().split_first() else {
-        return edit.describe();
-    };
-    let listed = |items: &[Value]| -> String {
-        items
-            .iter()
-            .filter_map(Value::as_str)
-            .map(|item| match field.as_str() {
-                "charges" => charge_text(item),
-                "hours" => strict_span_text(item),
-                _ => item.to_string(),
-            })
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    let name = match field.as_str() {
-        "mode" => "방식",
-        "charges" => "충전",
-        "carry_over" => "안 쓴 시간 모아 두기",
-        "carry_limit_minutes" => "가장 많이 모을 수 있는 시간",
-        "hours_limited" => "정한 시간에만 쓰기",
-        "hours" => "쓸 수 있는 시간",
-        "use_limited" => "한 번에 쓰는 시간을 제한하기",
-        "use_minutes" => "한 번에 쓰는 시간",
-        "rest_minutes" => "다시 시작할 때까지 쉬는 시간",
-        "times" => "저절로 시작하는 시간대",
-        _ => return edit.describe(),
-    };
-    match edit {
-        Edit::AddItems { items, .. } => format!("{name} 더하기: {}", listed(items)),
-        Edit::RemoveItems { items, .. } => format!("{name} 빼기: {}", listed(items)),
-        Edit::Set { value, .. } => {
-            let value_text = match value {
-                Value::Bool(true) => "켬".to_string(),
-                Value::Bool(false) => "끔".to_string(),
-                Value::Number(minutes) => minutes_text(minutes.as_i64().unwrap_or_default()),
-                Value::String(mode) => match mode.as_str() {
-                    "off" => "끄기".to_string(),
-                    "charge" => "충전해서 쓰기".to_string(),
-                    "times" => "정해진 시간대에 저절로 시작".to_string(),
-                    _ => mode.clone(),
-                },
-                _ => return edit.describe(),
-            };
-            format!("{name} → {value_text}")
-        }
-        _ => edit.describe(),
-    }
 }
 
 /// What a week under `cheat` gives, in a tinted box.
@@ -687,22 +635,5 @@ mod tests {
         rows[1].time_text = "5시".into();
         assert!(rows[1].problem().is_some());
         assert_eq!(charges_of(&rows), ["0123456 05:00 20"]);
-    }
-
-    #[test]
-    fn changes_are_said_in_the_users_words() {
-        let edit = Edit::AddItems {
-            path: vec!["cheat".into(), "charges".into()],
-            items: vec![json!("0123456 18:00 15"), json!("56 10:00 90")],
-        };
-        assert_eq!(
-            edit_text(&edit),
-            "충전 더하기: 매일 18:00에 15분, 주말 10:00에 1시간 30분"
-        );
-        let edit = Edit::Set {
-            path: vec!["cheat".into(), "carry_over".into()],
-            value: json!(true),
-        };
-        assert_eq!(edit_text(&edit), "안 쓴 시간 모아 두기 → 켬");
     }
 }

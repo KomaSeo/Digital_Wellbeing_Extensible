@@ -44,10 +44,12 @@ use task_planner::{
 
 mod cheat;
 mod devices;
+mod edit_text;
 mod programs;
 mod strict_hours;
 mod usage_views;
 
+use cheat::charge_text;
 use devices::{device_label, sync_ui};
 pub(crate) use usage_views::{escalation_ui, usage_ui};
 
@@ -661,7 +663,7 @@ impl SettingsTab {
         if let Some(sync) = sync {
             self.phones_ui(ui, sync);
         }
-        if self.reservations_ui(ui) {
+        if self.reservations_ui(ui, sync) {
             // Answered or withdrawn: the drafts are rebased on what is now true.
             self.fetched_at = None;
             self.refresh();
@@ -2846,19 +2848,22 @@ impl SettingsTab {
                 .iter()
                 .any(|path| value_at(&current[index], path) != value_at(&defaults[index], path));
         if !edits.is_empty() {
-            // As the agent compares: defaults filled in.
-            let in_force = snapshot
-                .files
-                .get(block.file)
-                .cloned()
-                .unwrap_or(Value::Null);
-            let in_force = machine::settings::normalize(block.file, &in_force).unwrap_or(in_force);
+            let in_force = in_force(snapshot, block.file);
             let waiting = if protected {
                 waiting_edits(block, &edits, &current[index], Some(snapshot))
             } else {
                 Vec::new()
             };
-            for edit in &edits {
+            // Against what was applied or scheduled last, as the edits are.
+            let texts = edit_text::edit_texts(
+                &edits,
+                &drafts.loaded[index],
+                edit_text::Names {
+                    snapshot,
+                    sync: None,
+                },
+            );
+            for (edit, text) in edits.iter().zip(texts) {
                 let fixes_the_lockdown = block.file == "ai_focus"
                     && self
                         .fix_now
@@ -2871,16 +2876,9 @@ impl SettingsTab {
                 } else {
                     (GREEN, "적용하면 바로")
                 };
-                let described = if block.id == USAGE_RULES.id {
-                    usage_rule_edit_text(edit, &current[index], &in_force)
-                } else if block.id == CHEAT.id {
-                    cheat::edit_text(edit)
-                } else {
-                    redact(&edit.describe())
-                };
                 ui.horizontal_wrapped(|ui| {
                     ui.colored_label(color, when);
-                    ui.small(described);
+                    ui.small(text);
                 });
             }
             let held_back = waiting.iter().any(|edit| {
@@ -3077,7 +3075,11 @@ impl SettingsTab {
 
     /// The scheduled updates, with the question for each one that is due, and a withdraw
     /// button. Returns whether one was answered or withdrawn.
-    fn reservations_ui(&mut self, ui: &mut egui::Ui) -> bool {
+    fn reservations_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        sync: Option<&agent_api::user_api::SyncStatus>,
+    ) -> bool {
         let Some(snapshot) = self.latest.clone() else {
             return false;
         };
@@ -3122,24 +3124,16 @@ impl SettingsTab {
                     .default_open(reservation.question_due(now))
                     .id_salt(("changes", &reservation.id))
                     .show(ui, |ui| {
-                        for edit in &reservation.edits {
-                            let of_cheat_time =
-                                reservation.name == CHEAT.file && in_block(edit.path(), &CHEAT);
-                            ui.label(if of_cheat_time {
-                                cheat::edit_text(edit)
-                            } else {
-                                appointment_edit_text(
-                                    edit,
-                                    snapshot.files.get("planner").unwrap_or(&Value::Null),
-                                )
-                                .or_else(|| {
-                                    always_allowed_edit_text(
-                                        edit,
-                                        snapshot.files.get("planner").unwrap_or(&Value::Null),
-                                    )
-                                })
-                                .unwrap_or_else(|| redact(&edit.describe()))
-                            });
+                        let in_force = in_force(&snapshot, &reservation.name);
+                        for text in edit_text::edit_texts(
+                            &reservation.edits,
+                            &in_force,
+                            edit_text::Names {
+                                snapshot: &snapshot,
+                                sync,
+                            },
+                        ) {
+                            ui.label(text);
                         }
                     });
                 if reservation.question_due(now) {
@@ -3225,80 +3219,10 @@ impl SettingsTab {
     }
 }
 
-/// What `edit` does to an appointment, in the user's words and time; `None` for other edits.
-fn appointment_edit_text(edit: &Edit, planner: &Value) -> Option<String> {
-    let Edit::PutListItem { path, id, item } = edit else {
-        return None;
-    };
-    if path != &["appointments"] {
-        return None;
-    }
-    let listed = planner["appointments"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|appointment| appointment["id"] == json!(id))
-        .and_then(|appointment| {
-            serde_json::from_value::<task_planner::Appointment>(appointment.clone()).ok()
-        });
-    let text = |appointment: &task_planner::Appointment| {
-        let mut text = format!(
-            "\"{}\" {}",
-            appointment.title,
-            crate::todo::appointment_time_text(appointment.start, appointment.end)
-        );
-        if appointment.repeats() {
-            text.push_str(&format!(
-                ", {} 반복",
-                weekdays_text(&appointment.repeat_weekdays)
-            ));
-        }
-        if !appointment.notes.is_empty() {
-            text.push_str(&format!(" (메모: {})", appointment.notes));
-        }
-        text
-    };
-    let Some(item) = item else {
-        return Some(match &listed {
-            Some(removed) => format!("약속 지우기: {}", text(removed)),
-            None => "약속 지우기(이미 목록에 없는 약속)".to_string(),
-        });
-    };
-    let changed = serde_json::from_value::<task_planner::Appointment>(item.clone()).ok()?;
-    Some(match &listed {
-        Some(before) => format!("약속 고치기: {} → {}", text(before), text(&changed)),
-        None => format!("약속 추가: {}", text(&changed)),
-    })
-}
-
-/// What `edit` does to the to-dos that start without the AI, with their titles; `None` for
-/// other edits.
-fn always_allowed_edit_text(edit: &Edit, planner: &Value) -> Option<String> {
-    let (Edit::AddItems { path, items } | Edit::RemoveItems { path, items }) = edit else {
-        return None;
-    };
-    if path != &["always_allowed"] {
-        return None;
-    }
-    let titles: Vec<String> = items
-        .iter()
-        .map(|todo_id| {
-            planner["todos"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|todo| &todo["id"] == todo_id)
-                .and_then(|todo| todo["title"].as_str())
-                .map_or("(이미 목록에 없는 할 일)".to_string(), |title| {
-                    format!("\"{title}\"")
-                })
-        })
-        .collect();
-    let titles = titles.join(", ");
-    Some(match edit {
-        Edit::AddItems { .. } => format!("AI 심사 없이 시작할 수 있게 하기: {titles}"),
-        _ => format!("다시 AI 심사를 받고 시작하게 하기: {titles}"),
-    })
+/// The file `name` in force, as the agent compares it: defaults filled in.
+fn in_force(snapshot: &SettingsSnapshot, name: &str) -> Value {
+    let file = snapshot.files.get(name).cloned().unwrap_or(Value::Null);
+    machine::settings::normalize(name, &file).unwrap_or(file)
 }
 
 /// How often and when the confirmation questions come: "2시간 간격으로 3번", "1시간 뒤 1번".
@@ -3590,16 +3514,8 @@ fn via_label(via: &str) -> String {
         "to-do tab" => "할 일 탭".to_string(),
         "claude desktop" => "Claude Desktop".to_string(),
         "phone" => "휴대폰".to_string(),
+        "reflection" => "돌아보기 탭".to_string(),
         other => other.to_string(),
-    }
-}
-
-/// Hide an API key in an edit's description.
-fn redact(line: &str) -> String {
-    if line.starts_with("api_key") {
-        "api_key = (새 키)".into()
-    } else {
-        line.to_string()
     }
 }
 
@@ -3661,45 +3577,6 @@ fn nearest_morning_day(now: chrono::NaiveDateTime) -> chrono::NaiveDate {
 
 /// The list of program usage rules: when each applies and what it says, a button to take it
 /// off, and one to add a rule (the owner: "프로그램 사용 규칙은 리스트 형식").
-/// One change to the program usage rules in words, e.g. "규칙 추가·바꿈: 취미 생활일 경우 → 노래 듣는 걸 허용"
-/// (the generic line would show the rule's JSON).
-/// Also for the privacy rules, which have the same form.
-fn usage_rule_edit_text(edit: &Edit, draft: &Value, in_force: &Value) -> String {
-    let list = edit.path().first().map_or("", String::as_str);
-    let rule_text = |item: &Value| {
-        format!(
-            "{} → {}",
-            item.get("when")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim(),
-            item.get("rule")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim()
-        )
-    };
-    let find = |file: &Value, wanted: &str| {
-        file.get(list)
-            .and_then(Value::as_array)
-            .and_then(|rules| {
-                rules
-                    .iter()
-                    .find(|rule| rule.get("id").and_then(Value::as_str) == Some(wanted))
-            })
-            .map(rule_text)
-            .unwrap_or_else(|| wanted.to_string())
-    };
-    match edit {
-        Edit::PutListItem {
-            item: Some(item), ..
-        } => format!("규칙 추가·바꿈: {}", rule_text(item)),
-        Edit::PutListItem { id, item: None, .. } => format!("규칙 지움: {}", find(in_force, id)),
-        Edit::MergeListItem { id, .. } => format!("규칙 바꿈: {}", find(draft, id)),
-        _ => edit.describe(),
-    }
-}
-
 fn usage_rules_ui(
     ui: &mut egui::Ui,
     rules: &mut Vec<task_planner::UsageRule>,
@@ -3821,62 +3698,6 @@ mod nearest_morning_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn an_always_allowed_to_do_is_shown_by_its_title() {
-        let edit = |path: &str| Edit::AddItems {
-            path: vec![path.into()],
-            items: vec![json!("t1")],
-        };
-        let planner = json!({ "todos": [{ "id": "t1", "title": "씻기" }] });
-        assert_eq!(
-            always_allowed_edit_text(&edit("always_allowed"), &planner).unwrap(),
-            "AI 심사 없이 시작할 수 있게 하기: \"씻기\""
-        );
-        assert!(always_allowed_edit_text(&edit("dismissed"), &planner).is_none());
-    }
-
-    #[test]
-    fn a_scheduled_appointment_is_shown_in_words() {
-        let start = Local::now()
-            .date_naive()
-            .and_hms_opt(12, 0, 0)
-            .and_then(|noon| noon.and_local_timezone(Local).earliest())
-            .unwrap()
-            .with_timezone(&Utc);
-        let appointment = |title: &str, minutes: i64, repeat_weekdays: Vec<u8>| {
-            json!({
-                "id": "a1", "title": title, "start": start,
-                "end": start + chrono::Duration::minutes(minutes),
-                "repeat_weekdays": repeat_weekdays,
-            })
-        };
-        let edit = |item: Option<Value>| Edit::PutListItem {
-            path: vec!["appointments".into()],
-            id: "a1".into(),
-            item,
-        };
-        let text = |edit: &Edit, planner: &Value| appointment_edit_text(edit, planner).unwrap();
-        let added = text(
-            &edit(Some(appointment("수업", 60, vec![0, 2]))),
-            &Value::Null,
-        );
-        assert!(added.starts_with("약속 추가: \"수업\" "), "{added}");
-        assert!(added.ends_with(" 12:00–13:00, 월·수 반복"), "{added}");
-        let planner = json!({ "appointments": [appointment("수업", 60, Vec::new())] });
-        let changed = text(&edit(Some(appointment("수업", 90, Vec::new()))), &planner);
-        assert!(changed.starts_with("약속 고치기: "), "{changed}");
-        assert!(changed.contains("13:00 → "), "{changed}");
-        assert!(changed.ends_with("12:00–13:30"), "{changed}");
-        assert!(text(&edit(None), &planner).starts_with("약속 지우기: \"수업\""));
-        // A to-do is not an appointment.
-        let todo = Edit::PutListItem {
-            path: vec!["todos".into()],
-            id: "t1".into(),
-            item: None,
-        };
-        assert!(appointment_edit_text(&todo, &planner).is_none());
-    }
 
     /// A group has one 적용 button, so its settings must be one item (`SettingsFile::items`):
     /// they take effect together. Only the update list and its switch are apart: the owner
